@@ -1,0 +1,259 @@
+package app.kiri.email.ui.settings
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MailOutline
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.kiri.email.R
+import app.kiri.email.ui.KiriViewModel
+import app.kiri.email.ui.components.BackTopBar
+import app.kiri.email.ui.components.ListRow
+import app.kiri.email.ui.components.SEGMENT_GAP
+import app.kiri.email.ui.components.SectionHeader
+import app.kiri.email.ui.components.segmentShape
+import app.kiri.email.ui.syncStatusText
+
+/**
+ * Settings in grouped cards, in the same style as Notes' Settings: the mailbox and sign out,
+ * background sync choices (WorkManager), the last sync, a plain summary of the security design,
+ * and the app version. Turning on notifications asks for Android's notification permission.
+ */
+@Composable
+fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
+    val ui by viewModel.ui.collectAsStateWithLifecycle()
+    val account = ui.account ?: return
+    val settings = ui.settings
+    val context = LocalContext.current
+    var confirmSignOut by remember { mutableStateOf(false) }
+    var notifyDenied by remember { mutableStateOf(false) }
+
+    fun notificationsAllowed(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            notifyDenied = false
+            viewModel.setNotifyNewMail(true)
+        } else {
+            notifyDenied = true
+        }
+    }
+    val onNotifyChange: (Boolean) -> Unit = { enabled ->
+        when {
+            !enabled -> {
+                notifyDenied = false
+                viewModel.setNotifyNewMail(false)
+            }
+            notificationsAllowed() -> {
+                notifyDenied = false
+                viewModel.setNotifyNewMail(true)
+            }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            else -> viewModel.setNotifyNewMail(true)
+        }
+    }
+
+    val version = remember {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull().orEmpty()
+    }
+
+    if (confirmSignOut) {
+        AlertDialog(
+            onDismissRequest = { confirmSignOut = false },
+            title = { Text(stringResource(R.string.sign_out_title)) },
+            text = { Text(stringResource(R.string.sign_out_body)) },
+            confirmButton = {
+                TextButton(onClick = { confirmSignOut = false; viewModel.signOut() }) {
+                    Text(stringResource(R.string.settings_sign_out), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmSignOut = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
+
+    Scaffold(topBar = { BackTopBar(stringResource(R.string.settings_title), onBack = onBack) }) { padding ->
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + 24.dp),
+            verticalArrangement = Arrangement.spacedBy(SEGMENT_GAP),
+        ) {
+            item { SectionHeader(stringResource(R.string.section_mailbox)) }
+            item {
+                ListRow(
+                    icon = Icons.Outlined.Person,
+                    title = account.displayName,
+                    summary = account.email,
+                    shape = segmentShape(0, 3),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+            item {
+                ListRow(
+                    icon = Icons.Outlined.MailOutline,
+                    title = stringResource(R.string.servers_title),
+                    summary = stringResource(
+                        R.string.account_servers,
+                        "${account.imapHost}:${account.imapPort} ${account.imapTls.label}",
+                        "${account.smtpHost}:${account.smtpPort} ${account.smtpTls.label}",
+                    ),
+                    shape = segmentShape(1, 3),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+            item {
+                ListRow(
+                    icon = Icons.AutoMirrored.Outlined.Logout,
+                    title = stringResource(R.string.settings_sign_out),
+                    summary = stringResource(R.string.settings_sign_out_summary),
+                    summaryColor = MaterialTheme.colorScheme.error,
+                    shape = segmentShape(2, 3),
+                    onClick = { confirmSignOut = true },
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+
+            item { SectionHeader(stringResource(R.string.section_sync)) }
+            item {
+                ListRow(
+                    icon = Icons.Outlined.Sync,
+                    title = stringResource(R.string.settings_background_title),
+                    summary = stringResource(R.string.settings_background_summary),
+                    shape = segmentShape(0, 4),
+                    onClick = { viewModel.setBackgroundSync(!settings.backgroundSync) },
+                    trailing = {
+                        Switch(checked = settings.backgroundSync, onCheckedChange = viewModel::setBackgroundSync)
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+            item {
+                ListRow(
+                    icon = Icons.Outlined.Wifi,
+                    title = stringResource(R.string.settings_wifi_title),
+                    summary = stringResource(R.string.settings_wifi_summary),
+                    shape = segmentShape(1, 4),
+                    onClick = if (settings.backgroundSync) ({ viewModel.setWifiOnly(!settings.wifiOnly) }) else null,
+                    trailing = {
+                        Switch(
+                            checked = settings.wifiOnly,
+                            onCheckedChange = viewModel::setWifiOnly,
+                            enabled = settings.backgroundSync,
+                        )
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+            item {
+                ListRow(
+                    icon = Icons.Outlined.Notifications,
+                    title = stringResource(R.string.settings_notify_title),
+                    summary = stringResource(if (notifyDenied) R.string.settings_notify_blocked else R.string.settings_notify_summary),
+                    summaryColor = if (notifyDenied) MaterialTheme.colorScheme.error else null,
+                    shape = segmentShape(2, 4),
+                    onClick = { onNotifyChange(!settings.notifyNewMail) },
+                    trailing = {
+                        Switch(checked = settings.notifyNewMail, onCheckedChange = onNotifyChange)
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+            item {
+                ListRow(
+                    icon = Icons.Outlined.Sync,
+                    title = stringResource(R.string.sync_last_title),
+                    summary = syncStatusText(settings, ui.syncing, context),
+                    shape = segmentShape(3, 4),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+
+            item { SectionHeader(stringResource(R.string.section_security)) }
+            item {
+                ListRow(
+                    icon = Icons.Outlined.Lock,
+                    title = stringResource(R.string.security_storage_title),
+                    summary = stringResource(R.string.security_storage_summary),
+                    shape = segmentShape(0, 4),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+            item {
+                ListRow(
+                    icon = Icons.Outlined.Code,
+                    title = stringResource(R.string.security_html_title),
+                    summary = stringResource(R.string.security_html_summary),
+                    shape = segmentShape(1, 4),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+            item {
+                ListRow(
+                    icon = Icons.Outlined.Lock,
+                    title = stringResource(R.string.security_tls_title),
+                    summary = stringResource(R.string.security_tls_summary),
+                    shape = segmentShape(2, 4),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+            item {
+                ListRow(
+                    icon = Icons.Outlined.CloudOff,
+                    title = stringResource(R.string.security_gms_title),
+                    summary = stringResource(R.string.security_gms_summary),
+                    shape = segmentShape(3, 4),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+
+            item { SectionHeader(stringResource(R.string.section_about)) }
+            item {
+                ListRow(
+                    icon = Icons.Outlined.Info,
+                    title = stringResource(R.string.about_title),
+                    summary = stringResource(R.string.about_body, version),
+                    shape = segmentShape(0, 1),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+        }
+    }
+}

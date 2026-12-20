@@ -1,17 +1,17 @@
-# How Letter works
+# How Kiri works
 
 A plain-language guide to the app: what each part does and where it lives. File paths are
-inside `app/src/main/java/app/mail/letter/`.
+inside `app/src/main/java/app/kiri/email/`.
 
 ## The big picture
 
-Letter does not have a mail server of its own. It talks directly to the mail provider you
+Kiri does not have a mail server of its own. It talks directly to the mail provider you
 already use, with two old, widely supported rules: **IMAP** for reading mail from the inbox and
 **SMTP** for sending mail. Both run inside a TLS connection, so the username, password and
 mail are encrypted on the way.
 
-Everything Letter keeps on the phone lives in one encrypted database. The key that opens it is
-itself locked by a key that Android Keystore made and will not export. Letter does not use any
+Everything Kiri keeps on the phone lives in one encrypted database. The key that opens it is
+itself locked by a key that Android Keystore made and will not export. Kiri does not use any
 Google service: no Google sign-in, no Firebase, no push service.
 
 ## Screens
@@ -24,7 +24,7 @@ Google service: no Google sign-in, no Firebase, no push service.
 | Message | Subject, sender, recipients, date, cleaned body, Reply and Reply all | `ui/message/MessageScreen.kt` |
 | Compose | To, Cc, Bcc, subject, body; Send; discard check | `ui/compose/ComposeScreen.kt` |
 | Settings | Account, sign out, WorkManager sync choices, notifications, last sync, security summary, version | `ui/settings/SettingsScreen.kt` |
-| App shell | Loading, storage error, welcome or signed-in screens, back stack, link handling | `ui/LetterApp.kt` |
+| App shell | Loading, storage error, welcome or signed-in screens, back stack, link handling | `ui/KiriApp.kt` |
 
 Shared pieces are in `ui/components/`: grouped cards and shapes (`Lists.kt`, `TopBars.kt`),
 the search pill and search field (`SearchPill.kt`), message rows and avatars (`MailRow.kt`),
@@ -37,7 +37,7 @@ and the HTML text renderer (`MailHtmlView.kt`). Colours and Google Sans Flex are
 | --- | --- |
 | Shared objects, WorkManager worker, scheduler and notification | `background/SyncWorker.kt` |
 | Keystore wrapping for the database key and account passwords | `data/SecureStore.kt` |
-| Encrypted SQLCipher database and its queries | `data/LetterDatabase.kt` |
+| Encrypted SQLCipher database and its queries | `data/KiriDatabase.kt` |
 | Sync, load, send, sign in and sign out | `data/MailRepository.kt` |
 | User settings and last sync result (DataStore) | `data/Settings.kt` |
 | IMAP connection and wire helpers | `mail/ImapClient.kt`, `mail/ImapWire.kt` |
@@ -47,13 +47,13 @@ and the HTML text renderer (`MailHtmlView.kt`). Colours and Google Sans Flex are
 | Reply, reply all and `mailto:` links | `mail/Reply.kt` |
 | TLS sockets | `mail/Net.kt` |
 | Provider server suggestions | `mail/Presets.kt` |
-| Everything the screens show | `ui/LetterViewModel.kt` |
+| Everything the screens show | `ui/KiriViewModel.kt` |
 
 ## Signing in
 
-You type your email address and a password or app password. Letter suggests IMAP and SMTP
+You type your email address and a password or app password. Kiri suggests IMAP and SMTP
 servers for common domains (Gmail, Outlook, Yahoo, iCloud, Fastmail, GMX, mail.com); any field
-can be edited. Before saving, Letter logs in to the IMAP server, finds the Sent mailbox, and
+can be edited. Before saving, Kiri logs in to the IMAP server, finds the Sent mailbox, and
 logs in to the SMTP server. If either fails, nothing is saved and no password is kept.
 
 After the check passes, the password is encrypted with the Keystore key and stored in private
@@ -69,11 +69,11 @@ A sync opens a TLS connection, selects the Inbox and asks for all UIDs. It keeps
 messages that left the inbox are removed. If the server says the mailbox's UIDVALIDITY value
 changed, the local Inbox copy is cleared first because old UIDs now mean different messages.
 
-After headers are saved, Letter fetches full bodies for up to 25 recent messages under 1.5 MB
+After headers are saved, Kiri fetches full bodies for up to 25 recent messages under 1.5 MB
 each and 8 MB in total. These can be read offline. Older or larger messages (up to 8 MB) are
 fetched when you open them; anything over 8 MB is refused with a short notice.
 
-Background sync is a single periodic WorkManager job named `letter-inbox-sync`, about every
+Background sync is a single periodic WorkManager job named `kiri-inbox-sync`, about every
 15 minutes, with a network rule (any connection, or unmetered only). WorkManager uses Android's
 JobScheduler, so there is no push service, no always-on connection and no UnifiedPush. The
 first sync after adding an account only sets a baseline, so old mail does not cause a
@@ -82,7 +82,7 @@ The notification never shows who wrote or what the subject is. Tapping it opens 
 
 ## Reading mail safely
 
-A message body is parsed on a background thread. Letter reads the MIME tree up to a limited
+A message body is parsed on a background thread. Kiri reads the MIME tree up to a limited
 depth and number of parts, skips attachments, and keeps the best plain-text and HTML parts.
 Encoded words, base64 and quoted-printable are decoded with size caps.
 
@@ -112,14 +112,14 @@ can add a header through an address, subject or message ID. The body is base64 e
 addresses go only to the SMTP envelope (`RCPT TO`), never into the message headers. Lines that
 start with a dot are doubled for SMTP DATA.
 
-Letter sends through SMTP over TLS with AUTH PLAIN or AUTH LOGIN. It only sends credentials
-after TLS is active. On success the message is saved in the local Sent folder; Letter then
+Kiri sends through SMTP over TLS with AUTH PLAIN or AUTH LOGIN. It only sends credentials
+after TLS is active. On success the message is saved in the local Sent folder; Kiri then
 tries to append the same message to the server's Sent mailbox. If that append fails, the send
 still counts as done because the message already left.
 
 ## What is stored
 
-The SQLCipher file `letter.db` holds three tables:
+The SQLCipher file `kiri.db` holds three tables:
 
 - `accounts`: server settings and display name. No password.
 - `messages`: headers, flags, preview, cleaned body text and cleaned HTML. Local Sent messages
@@ -141,7 +141,7 @@ again.
 | Internet | IMAP and SMTP connections |
 | Network state | WorkManager waits for the network type you choose |
 | Notifications | Optional; asked only when you turn on new-mail notifications |
-| Wake lock, receive boot completed, foreground service | Added by the WorkManager library, not by Letter's own code, so a scheduled sync can run and be rescheduled after a reboot |
+| Wake lock, receive boot completed, foreground service | Added by the WorkManager library, not by Kiri's own code, so a scheduled sync can run and be rescheduled after a reboot |
 | Dynamic receiver permission (signature level) | Added by AndroidX; only this app's signed copy can send it |
 
 There is no storage, contacts, location, camera or Google services permission. Screenshots and

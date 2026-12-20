@@ -7,4 +7,4 @@
 -dontwarn org.jspecify.annotations.**
 
 # WorkManager loads its worker by class name from the manifest and Room-like reflection.
--keep class app.mail.letter.background.SyncWorker { <init>(...); }
+-keep class app.kiri.email.background.SyncWorker { <init>(...); }

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Dev builds only (overrides the main config). They also trust certificate authorities
-     that the user installs on the phone, so Letter Dev can be tested against a local test
+     that the user installs on the phone, so Kiri Dev can be tested against a local test
      mail server. Release and debug-style release builds trust only the system authorities. -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false">

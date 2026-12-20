@@ -7,12 +7,12 @@ plugins {
 val versionLines = rootProject.file("version.txt").readLines().map { it.trim() }
 
 android {
-    namespace = "app.mail.letter"
+    namespace = "app.kiri.email"
     // Material 3 Expressive (1.5) needs compileSdk 37 and AGP 9.1+.
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "app.mail.letter"
+        applicationId = "app.kiri.email"
         minSdk = 31 // Wallpaper colours, as in Notes and Contacts
         targetSdk = 36 // Android 16
         versionCode = versionLines[0].toInt()
@@ -99,8 +99,8 @@ dependencies {
     testImplementation(libs.junit)
 }
 
-// APKs are named letter-dev.apk / letter-release.apk.
-base.archivesName.set("letter")
+// APKs are named kiri-dev.apk / kiri-release.apk.
+base.archivesName.set("kiri")
 
 // A failing unit test prints what was expected and what came out, so CI can show it.
 tasks.withType<Test>().configureEach {

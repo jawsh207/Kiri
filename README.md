@@ -1,6 +1,6 @@
-# Letter
+# Kiri
 
-A secure email client for Android 16+ that works without Google services. Letter connects
+A secure email client for Android 16+ that works without Google services. Kiri connects
 straight to your own mailbox over IMAP and SMTP, keeps mail encrypted on the phone, and draws
 HTML with native Compose text instead of a WebView.
 
@@ -13,7 +13,7 @@ other push service.
 ## What works in 0.1.0
 
 - **Add an account.** Email address, app password, display name, IMAP and SMTP servers. Common
-  providers fill in their servers from the email domain; every field can be changed. Letter
+  providers fill in their servers from the email domain; every field can be changed. Kiri
   checks both sign-ins before it saves anything.
 - **Inbox and Sent.** The newest 200 inbox headers sync with the server. Read and star flags
   follow the server. New message, reply and reply all send over SMTP TLS; a copy goes to Sent
@@ -32,7 +32,7 @@ other push service.
 
 ### Not in 0.1.0 yet
 
-- **OAuth 2.0 sign-in.** Letter uses IMAP/SMTP passwords and app passwords only. Gmail needs
+- **OAuth 2.0 sign-in.** Kiri uses IMAP/SMTP passwords and app passwords only. Gmail needs
   2-step verification and an app password. Outlook.com usually requires OAuth now, so it may
   not accept an app password. OAuth 2.0 with PKCE in a Custom Tab is the next sign-in step.
 - **Attachments** are not downloaded or shown. Encrypted (S/MIME, PGP) parts show a short
@@ -45,19 +45,19 @@ other push service.
 
 ## Security design
 
-| Area | What Letter does |
+| Area | What Kiri does |
 | --- | --- |
 | Storage | SQLCipher encrypts the whole database. Its random 256-bit passphrase and each account password are wrapped with a non-exportable AES-256-GCM key in Android Keystore. `PRAGMA secure_delete` and `cipher_memory_security` are on. |
 | Backups | `allowBackup=false`, no cloud backup, no device transfer, no Android Auto Backup rules that include data. |
 | Connections | IMAP over implicit TLS or STARTTLS; SMTP over implicit TLS or STARTTLS. TLS 1.3/1.2 only. Hostname checked. Release builds trust system CAs only; dev builds also trust user-installed CAs so a local test server can be used. Credentials are sent only after TLS is active. |
 | HTML | Never rendered in a WebView. Jsoup cleans with an allowlist; remote content is removed; Compose text renders the rest. No JavaScript, no remote images, no CSS. |
 | Links | Only `http`, `https` and `mailto`. Others are stripped while cleaning and checked again before opening. |
-| Intents | Letter's own manifest exports only `MainActivity` (the launcher). WorkManager adds `SystemJobService` (protected by `BIND_JOB_SERVICE`, system only) and `DiagnosticsReceiver` (protected by `DUMP`, system and shell only); its other services and receivers are not exported. The notification uses an explicit immutable PendingIntent. |
+| Intents | Kiri's own manifest exports only `MainActivity` (the launcher). WorkManager adds `SystemJobService` (protected by `BIND_JOB_SERVICE`, system only) and `DiagnosticsReceiver` (protected by `DUMP`, system and shell only); its other services and receivers are not exported. The notification uses an explicit immutable PendingIntent. |
 | Screen privacy | `FLAG_SECURE` blocks screenshots and the recent-apps preview. Notifications use `VISIBILITY_PRIVATE`. |
 | Input | Header values are cleaned and encoded. Addresses are validated. SMTP RCPT uses envelope addresses, so Bcc never appears in headers. |
 | Limits | Every header, line, literal, part, MIME depth, body and database list has a size cap. |
 | Build | Release builds use R8 with resource shrinking. No Google Play services, Firebase, FCM, Play Integrity, Crashlytics or trackers. |
-| Permissions | Letter asks for `INTERNET`, `ACCESS_NETWORK_STATE` and (optional) `POST_NOTIFICATIONS` only. WorkManager's library adds `WAKE_LOCK`, `RECEIVE_BOOT_COMPLETED` and `FOREGROUND_SERVICE` so scheduled sync can run and restart after a reboot, plus a signature-level `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`. |
+| Permissions | Kiri asks for `INTERNET`, `ACCESS_NETWORK_STATE` and (optional) `POST_NOTIFICATIONS` only. WorkManager's library adds `WAKE_LOCK`, `RECEIVE_BOOT_COMPLETED` and `FOREGROUND_SERVICE` so scheduled sync can run and restart after a reboot, plus a signature-level `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`. |
 
 There is no logging of mail content or passwords. SQLCipher's logger is set to a no-op target.
 Secrets are never written to Compose saved state.
@@ -68,12 +68,12 @@ You need JDK 21 and the Android SDK with platform 37 and build-tools 37. `compil
 `targetSdk = 36` (Android 16), `minSdk = 31` (Android 12), as in Notes and Contacts.
 
 ```sh
-./gradlew :app:assembleDev        # "Letter Dev" (app.mail.letter.dev)
-./gradlew :app:assembleRelease    # "Letter" (app.mail.letter)
+./gradlew :app:assembleDev        # "Kiri Dev" (app.kiri.email.dev)
+./gradlew :app:assembleRelease    # "Kiri" (app.kiri.email)
 ./gradlew :app:testDebugUnitTest  # unit tests
 ```
 
-The app id is `app.mail.letter` and the app name is `Letter`. Change them in
+The app id is `app.kiri.email` and the app name is `Kiri`. Change them in
 `app/build.gradle.kts` and `strings.xml` if you want other names. `version.txt` holds the
 version code and name; `CHANGELOG.md` holds the release notes.
 

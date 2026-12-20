@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Letter"
+rootProject.name = "Kiri"
 include(":app")

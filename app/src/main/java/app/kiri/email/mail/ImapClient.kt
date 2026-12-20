@@ -1,0 +1,287 @@
+package app.kiri.email.mail
+
+import app.kiri.email.data.Account
+import app.kiri.email.data.TlsMode
+import java.io.BufferedInputStream
+import java.io.Closeable
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.Socket
+
+/** One message header from a UID FETCH. */
+data class FetchedHeader(
+    val uid: Long,
+    val flags: Set<String>,
+    val sizeBytes: Long,
+    val internalDate: String?,
+    val headerBytes: ByteArray,
+)
+
+/** One raw message body from a UID FETCH. */
+data class FetchedBody(val uid: Long, val bytes: ByteArray)
+
+/** The selected mailbox's state. */
+data class SelectInfo(val exists: Int, val uidValidity: Long)
+
+/**
+ * A small IMAP4rev1 client for one account, written for Kiri. It only opens TLS
+ * connections (implicit TLS or STARTTLS), logs in with the account's app password, and
+ * implements just what the inbox, reading and Sent copy need. Every line and literal has a
+ * size limit. Commands are sent one at a time and each response must end with its tag.
+ */
+class ImapClient(
+    private val account: Account,
+    private val password: String,
+    private val sockets: TlsSockets = SecureSocket,
+) : Closeable {
+    private lateinit var socket: Socket
+    private lateinit var input: BufferedInputStream
+    private lateinit var output: OutputStream
+    private var nextTag = 1
+    private var authenticated = false
+    private val capabilities = mutableSetOf<String>()
+
+    fun connect() {
+        networkCall {
+            val target = when (account.imapTls) {
+                TlsMode.Implicit -> sockets.connectTls(account.imapHost, account.imapPort)
+                TlsMode.StartTls -> sockets.openTcp(account.imapHost, account.imapPort)
+            }
+            attach(target)
+            val greeting = readLogicalLine().text
+            when {
+                greeting.startsWith("* PREAUTH", ignoreCase = true) -> authenticated = true
+                greeting.startsWith("* OK", ignoreCase = true) -> authenticated = false
+                else -> throw MailException(MailErrorKind.Protocol)
+            }
+            capability()
+            if (account.imapTls == TlsMode.StartTls) {
+                command("STARTTLS")
+                val upgraded = sockets.upgrade(socket, account.imapHost, account.imapPort)
+                attach(upgraded)
+                capabilities.clear()
+                capability()
+            }
+            if (!authenticated) {
+                command("LOGIN ${ImapWire.quote(account.email)} ${ImapWire.quote(password)}", noIsAuth = true)
+                authenticated = true
+            }
+        }
+    }
+
+    /** Lists the special-use Sent mailbox, falling back to "Sent". */
+    fun findSentFolder(): String {
+        val lines = command("LIST \"\" \"*\"").untagged.map { it.text }
+        return ImapWire.sentFolderFromList(lines) ?: "Sent"
+    }
+
+    fun select(folder: String): SelectInfo {
+        val lines = command("SELECT ${ImapWire.quote(folder)}").untagged.map { it.text }
+        return SelectInfo(
+            exists = ImapWire.parseExists(lines) ?: 0,
+            uidValidity = ImapWire.parseUidValidity(lines) ?: 0L,
+        )
+    }
+
+    /** All UIDs in the selected mailbox, in ascending order. */
+    fun searchAll(): List<Long> =
+        ImapWire.parseSearch(command("UID SEARCH ALL").untagged.map { it.text })
+
+    /** Fetches selected headers, flags, size and server date for [uids]. Never marks as read. */
+    fun fetchHeaders(uids: List<Long>): List<FetchedHeader> {
+        if (uids.isEmpty()) return emptyList()
+        val fields = "FROM TO CC SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES"
+        val out = mutableListOf<FetchedHeader>()
+        for (chunk in uids.chunked(40)) {
+            val response = command(
+                "UID FETCH ${chunk.joinToString(",")} (UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER.FIELDS ($fields)])",
+            )
+            for (line in response.untagged) {
+                if (!line.text.contains("FETCH", ignoreCase = true)) continue
+                val meta = ImapWire.parseFetchMeta(line.text) ?: continue
+                out += FetchedHeader(meta.uid, meta.flags, meta.sizeBytes, meta.internalDate, line.literals.firstOrNull() ?: ByteArray(0))
+            }
+        }
+        return out
+    }
+
+    /** Fetches full raw messages without marking them as read. The caller caps total size. */
+    fun fetchBodies(uids: List<Long>): List<FetchedBody> {
+        if (uids.isEmpty()) return emptyList()
+        val out = mutableListOf<FetchedBody>()
+        for (chunk in uids.chunked(5)) {
+            val response = command("UID FETCH ${chunk.joinToString(",")} (UID BODY.PEEK[])")
+            for (line in response.untagged) {
+                if (!line.text.contains("FETCH", ignoreCase = true)) continue
+                val uid = UID.find(line.text)?.groupValues?.get(1)?.toLongOrNull() ?: continue
+                val bytes = line.literals.firstOrNull() ?: continue
+                out += FetchedBody(uid, bytes)
+            }
+        }
+        return out
+    }
+
+    /** Sets the server's \Seen flag for one UID in the selected mailbox. */
+    fun markSeen(uid: Long) {
+        command("UID STORE $uid +FLAGS.SILENT (\\Seen)")
+    }
+
+    /** Appends a sent message to [folder]. The message is sent as one IMAP literal. */
+    fun append(folder: String, message: ByteArray) {
+        networkCall {
+            if (message.size > MAX_APPEND_BYTES) throw MailException(MailErrorKind.TooLarge)
+            val tag = newTag()
+            write("$tag APPEND ${ImapWire.quote(folder)} (\\Seen) {${message.size}}\r\n")
+            var done: LogicalLine? = null
+            while (done == null) {
+                val line = readLogicalLine()
+                val text = line.text
+                if (text.startsWith("+")) {
+                    output.write(message)
+                    output.write(CRLF)
+                    output.flush()
+                    val response = readResponse(tag)
+                    if (!response.status.equals("OK", ignoreCase = true)) throw MailException(MailErrorKind.Protocol)
+                    return@networkCall
+                }
+                if (text.startsWith("$tag ")) done = line
+            }
+            // The server refused before accepting the literal.
+            if (!done!!.text.startsWith("$tag OK", ignoreCase = true)) throw MailException(MailErrorKind.Protocol)
+        }
+    }
+
+    override fun close() {
+        try {
+            if (::socket.isInitialized && socket.isConnected && !socket.isClosed) {
+                val tag = newTag()
+                write("$tag LOGOUT\r\n")
+            }
+        } catch (_: Exception) {
+            // Closing anyway.
+        } finally {
+            runCatching { socket.close() }
+        }
+    }
+
+    // ---- Wire handling -------------------------------------------------------------------
+
+    private class LogicalLine(val text: String, val literals: List<ByteArray>)
+
+    private class ImapResponse(
+        val untagged: List<LogicalLine>,
+        val status: String,
+    )
+
+    private fun attach(target: Socket) {
+        socket = target
+        input = BufferedInputStream(target.getInputStream(), 16 * 1024)
+        output = target.getOutputStream()
+    }
+
+    private fun newTag(): String = "A%04d".format(nextTag++)
+
+    private fun write(text: String) {
+        output.write(text.toByteArray(Charsets.UTF_8))
+        output.flush()
+    }
+
+    private fun command(text: String, noIsAuth: Boolean = false): ImapResponse {
+        val tag = newTag()
+        write("$tag $text\r\n")
+        val response = readResponse(tag)
+        return when (response.status.uppercase()) {
+            "OK" -> response
+            "NO" -> throw MailException(if (noIsAuth) MailErrorKind.Auth else MailErrorKind.Protocol)
+            else -> throw MailException(MailErrorKind.Protocol)
+        }
+    }
+
+    private fun readResponse(tag: String): ImapResponse {
+        val untagged = mutableListOf<LogicalLine>()
+        while (true) {
+            if (untagged.size > MAX_RESPONSE_LINES) throw MailException(MailErrorKind.Protocol)
+            val line = readLogicalLine()
+            val text = line.text
+            if (text.startsWith("$tag ") || text == tag) {
+                val rest = text.removePrefix(tag).trim()
+                val status = rest.substringBefore(' ').trim()
+                if (status.isEmpty()) throw MailException(MailErrorKind.Protocol)
+                return ImapResponse(untagged, status)
+            }
+            untagged += line
+        }
+    }
+
+    private fun readLogicalLine(): LogicalLine {
+        val text = StringBuilder()
+        val literals = mutableListOf<ByteArray>()
+        var totalLiterals = 0
+        while (true) {
+            val line = readRawLine()
+            val literal = LITERAL.find(line)
+            if (literal != null) {
+                text.append(line, 0, literal.range.first)
+                val size = literal.groupValues[1].toIntOrNull() ?: throw MailException(MailErrorKind.Protocol)
+                if (size < 0 || size > MAX_LITERAL_BYTES) throw MailException(MailErrorKind.TooLarge)
+                totalLiterals += size
+                if (totalLiterals > MAX_LITERAL_BYTES) throw MailException(MailErrorKind.TooLarge)
+                literals += readExactly(size)
+            } else {
+                text.append(line)
+                break
+            }
+        }
+        return LogicalLine(text.toString(), literals)
+    }
+
+    /** Reads one CRLF- or LF-ended line. The line end is not included in the result. */
+    private fun readRawLine(): String {
+        val bytes = java.io.ByteArrayOutputStream(128)
+        while (true) {
+            val value = input.read()
+            if (value < 0) {
+                if (bytes.size() == 0) throw MailException(MailErrorKind.Network)
+                break
+            }
+            if (value == '\n'.code) break
+            if (value != '\r'.code) {
+                if (bytes.size() >= MAX_LINE_BYTES) throw MailException(MailErrorKind.Protocol)
+                bytes.write(value)
+            }
+        }
+        return String(bytes.toByteArray(), Charsets.ISO_8859_1)
+    }
+
+    private fun readExactly(count: Int): ByteArray {
+        val bytes = ByteArray(count)
+        var read = 0
+        while (read < count) {
+            val got = input.read(bytes, read, count - read)
+            if (got < 0) throw MailException(MailErrorKind.Network)
+            read += got
+        }
+        return bytes
+    }
+
+    private fun capability() {
+        capabilities.clear()
+        val lines = command("CAPABILITY").untagged.map { it.text }
+        for (line in lines) {
+            if (line.startsWith("* CAPABILITY", ignoreCase = true)) {
+                line.removePrefix("* CAPABILITY").removePrefix("* capability").trim()
+                    .split(' ').filter { it.isNotEmpty() }.forEach { capabilities += it.uppercase() }
+            }
+        }
+    }
+
+    private companion object {
+        const val MAX_LINE_BYTES = 64 * 1024
+        const val MAX_RESPONSE_LINES = 10_000
+        const val MAX_LITERAL_BYTES = 10 * 1024 * 1024
+        const val MAX_APPEND_BYTES = 5 * 1024 * 1024
+        val CRLF = "\r\n".toByteArray(Charsets.US_ASCII)
+        val LITERAL = Regex("\\{(\\d+)\\}$")
+        val UID = Regex("\\bUID (\\d+)")
+    }
+}

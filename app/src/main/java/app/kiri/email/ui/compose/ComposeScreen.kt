@@ -1,0 +1,275 @@
+package app.kiri.email.ui.compose
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import app.kiri.email.R
+import app.kiri.email.data.ComposeSeed
+import app.kiri.email.data.OutgoingDraft
+import app.kiri.email.mail.Addresses
+import app.kiri.email.mail.mailErrorRes
+import app.kiri.email.ui.KiriViewModel
+import app.kiri.email.ui.components.BackTopBar
+import app.kiri.email.ui.components.ErrorBanner
+import kotlinx.coroutines.launch
+
+/**
+ * Writes and sends a new message, a reply or a reply all. The draft lives in memory only: it
+ * is not saved to saved state or disk. Leaving with unsent changes asks before discarding.
+ * Sending checks every address, sends over SMTP TLS and keeps a copy in Sent.
+ */
+@Composable
+fun ComposeScreen(
+    viewModel: KiriViewModel,
+    seed: ComposeSeed,
+    onBack: () -> Unit,
+    onSent: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    // Mail content stays in plain memory, not in saveable state that Android may write out.
+    var to by remember(seed) { mutableStateOf(seed.to) }
+    var cc by remember(seed) { mutableStateOf(seed.cc) }
+    var bcc by remember(seed) { mutableStateOf(seed.bcc) }
+    var subject by remember(seed) { mutableStateOf(seed.subject) }
+    var body by remember(seed) { mutableStateOf(seed.body) }
+    var showCcBcc by remember(seed) { mutableStateOf(seed.cc.isNotBlank() || seed.bcc.isNotBlank()) }
+    var sending by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var askDiscard by remember { mutableStateOf(false) }
+
+    val dirty = to != seed.to || cc != seed.cc || bcc != seed.bcc || subject != seed.subject || body != seed.body
+    val requestBack: () -> Unit = { if (dirty && !sending) askDiscard = true else if (!sending) onBack() }
+    // While sending, keep the screen (and the send coroutine) alive even if Back is pressed.
+    BackHandler(enabled = !askDiscard) { requestBack() }
+
+    fun submit() {
+        if (sending) return
+        val toList = Addresses.parseUserList(to)
+        val ccList = Addresses.parseUserList(cc)
+        val bccList = Addresses.parseUserList(bcc)
+        if (toList == null || ccList == null || bccList == null) {
+            error = context.getString(R.string.error_address)
+            return
+        }
+        if (toList.isEmpty() && ccList.isEmpty() && bccList.isEmpty()) {
+            error = context.getString(R.string.error_recipients)
+            return
+        }
+        error = null
+        sending = true
+        val draft = OutgoingDraft(
+            to = toList,
+            cc = ccList,
+            bcc = bccList,
+            subject = subject.replace('\n', ' ').trim(),
+            body = body,
+            inReplyTo = seed.inReplyTo.takeIf { it.isNotBlank() },
+            references = seed.references.takeIf { it.isNotBlank() },
+        )
+        scope.launch {
+            val result = viewModel.send(draft)
+            sending = false
+            result.onSuccess { onSent() }
+                .onFailure { error = context.getString(mailErrorRes(it)) }
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            BackTopBar(
+                title = stringResource(R.string.compose_title),
+                onBack = { requestBack() },
+                actions = {
+                    if (sending) {
+                        Row(Modifier.padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        }
+                    } else {
+                        TextButton(onClick = { submit() }) {
+                            Icon(Icons.AutoMirrored.Rounded.Send, null, Modifier.padding(end = 6.dp).size(18.dp))
+                            Text(stringResource(R.string.send))
+                        }
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            Modifier.fillMaxSize()
+                .padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding())
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+        ) {
+            val message = error
+            if (message != null) {
+                ErrorBanner(message, Modifier.padding(top = 8.dp))
+            }
+            Spacer(Modifier.height(8.dp))
+            Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceBright, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    ComposeField(
+                        label = stringResource(R.string.field_to),
+                        value = to,
+                        onValueChange = { to = it.replace('\n', ' '); error = null },
+                        enabled = !sending,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+                    )
+                    ComposeDivider()
+                    if (showCcBcc) {
+                        ComposeField(
+                            label = stringResource(R.string.field_cc),
+                            value = cc,
+                            onValueChange = { cc = it.replace('\n', ' '); error = null },
+                            enabled = !sending,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+                        )
+                        ComposeDivider()
+                        ComposeField(
+                            label = stringResource(R.string.field_bcc),
+                            value = bcc,
+                            onValueChange = { bcc = it.replace('\n', ' '); error = null },
+                            enabled = !sending,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+                        )
+                        ComposeDivider()
+                    }
+                    ComposeField(
+                        label = stringResource(R.string.field_subject),
+                        value = subject,
+                        onValueChange = { subject = it.replace('\n', ' '); error = null },
+                        enabled = !sending,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
+                        trailing = {
+                            if (!showCcBcc) {
+                                TextButton(onClick = { showCcBcc = true }, enabled = !sending) {
+                                    Text(stringResource(R.string.show_cc_bcc))
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceBright, modifier = Modifier.fillMaxWidth()) {
+                Box(Modifier.padding(16.dp)) {
+                    val scheme = MaterialTheme.colorScheme
+                    if (body.isEmpty()) {
+                        Text(
+                            stringResource(R.string.field_body),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = scheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        )
+                    }
+                    BasicTextField(
+                        value = body,
+                        onValueChange = { body = it; error = null },
+                        enabled = !sending,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
+                        cursorBrush = SolidColor(scheme.primary),
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 220.dp),
+                    )
+                }
+            }
+            if (sending) {
+                Text(
+                    stringResource(R.string.sending),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 16.dp).align(Alignment.CenterHorizontally),
+                )
+            }
+            Spacer(Modifier.height(32.dp))
+        }
+    }
+
+    if (askDiscard) {
+        AlertDialog(
+            onDismissRequest = { askDiscard = false },
+            title = { Text(stringResource(R.string.discard_title)) },
+            text = { Text(stringResource(R.string.discard_body)) },
+            confirmButton = {
+                TextButton(onClick = { askDiscard = false; onBack() }) { Text(stringResource(R.string.discard)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { askDiscard = false }) { Text(stringResource(R.string.keep_editing)) }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ComposeDivider() {
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+}
+
+@Composable
+private fun ComposeField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    enabled: Boolean,
+    keyboardOptions: KeyboardOptions,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            enabled = enabled,
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant),
+            cursorBrush = SolidColor(scheme.primary),
+            keyboardOptions = keyboardOptions,
+            modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
+        )
+        if (trailing != null) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End) { trailing() }
+        }
+    }
+}

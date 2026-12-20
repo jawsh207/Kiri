@@ -1,7 +1,7 @@
 name: Build APK
 
-# Test builds run the unit tests and build the `dev` variant ("Letter Dev",
-# app.mail.letter.dev). Pushing a version tag (v0.1.0, v1.2.3, ...) builds the
+# Test builds run the unit tests and build the `dev` variant ("Kiri Dev",
+# app.kiri.email.dev). Pushing a version tag (v0.1.0, v1.2.3, ...) builds the
 # `release` variant and attaches it to a GitHub Release. Signing secrets follow
 # Notes and Contacts: DEV_KEYSTORE_BASE64 / DEV_KEYSTORE_PASSWORD (alias
 # letter-dev) and RELEASE_KEYSTORE_BASE64 / RELEASE_KEYSTORE_PASSWORD (alias letter).
@@ -93,7 +93,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: letter-${{ env.VARIANT }}-apk
+          name: kiri-${{ env.VARIANT }}-apk
           path: app/build/outputs/apk/${{ env.VARIANT }}/*.apk
           if-no-files-found: error
 
@@ -113,6 +113,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          name: Letter ${{ env.RELEASE_TAG }}
+          name: Kiri ${{ env.RELEASE_TAG }}
           files: app/build/outputs/apk/release/*.apk
           body_path: ${{ runner.temp }}/notes.md

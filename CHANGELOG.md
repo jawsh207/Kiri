@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to Letter are listed here. Releases use the version from `version.txt`.
+All notable changes to Kiri are listed here. Releases use the version from `version.txt`.
 
 ## 0.1.0
 

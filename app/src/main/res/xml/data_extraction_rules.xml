@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Letter stores mail and keys only on this phone. Nothing is backed up or transferred by
+<!-- Kiri stores mail and keys only on this phone. Nothing is backed up or transferred by
      Android's backup service, and android:allowBackup is false as well. -->
 <data-extraction-rules>
     <cloud-backup>

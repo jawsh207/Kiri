@@ -1,5 +1,5 @@
 <resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
-    <string name="app_name">Letter</string>
+    <string name="app_name">Kiri</string>
 
     <!-- Common -->
     <string name="back">Back</string>
@@ -16,7 +16,7 @@
     <string name="keep_editing">Keep editing</string>
 
     <!-- First run -->
-    <string name="setup_title">Welcome to Letter</string>
+    <string name="setup_title">Welcome to Kiri</string>
     <string name="setup_body">Private email on your phone. Connect your existing mailbox in a minute.</string>
     <string name="setup_point_services">No Google services</string>
     <string name="setup_point_services_body">Works without Google Play services. No trackers, no Google sign-in and no push services.</string>
@@ -34,12 +34,12 @@
     <string name="field_password">Password or app password</string>
     <string name="show_password">Show password</string>
     <string name="hide_password">Hide password</string>
-    <string name="password_note_generic">Use an app password if your provider offers one. Letter does not support OAuth sign-in yet.</string>
+    <string name="password_note_generic">Use an app password if your provider offers one. Kiri does not support OAuth sign-in yet.</string>
     <string name="password_note_gmail">Gmail needs 2-step verification and an app password. Your normal Google password will not work.</string>
     <string name="password_note_outlook">Outlook usually requires OAuth sign-in now. An app password may not work.</string>
     <string name="password_note_app">Use an app-specific password from your provider. Your normal password may not work.</string>
     <string name="section_servers">Mail servers</string>
-    <string name="server_note">Letter only connects over TLS. Ask your provider if you do not know these settings.</string>
+    <string name="server_note">Kiri only connects over TLS. Ask your provider if you do not know these settings.</string>
     <string name="imap_host">IMAP host</string>
     <string name="imap_port">IMAP port</string>
     <string name="imap_security">IMAP security</string>
@@ -73,7 +73,7 @@
     <string name="inbox_empty_title">Your inbox is empty</string>
     <string name="inbox_empty_body">New mail will appear here. Pull down to check again.</string>
     <string name="sent_empty_title">No sent messages yet</string>
-    <string name="sent_empty_body">Messages you send from Letter show up here.</string>
+    <string name="sent_empty_body">Messages you send from Kiri show up here.</string>
     <string name="no_results_title">No matching messages</string>
     <string name="no_results_body">Try a different word, or clear the search.</string>
     <string name="sync_failed_title">Could not sync mail</string>
@@ -84,8 +84,8 @@
     <string name="unread">Unread</string>
     <string name="starred">Starred</string>
     <string name="no_recipient">(No recipient)</string>
-    <string name="storage_error">Letter could not open its encrypted storage.</string>
-    <string name="storage_error_body">Close the app and open it again. If this keeps happening, clear Letter\'s storage in system settings and add your account again.</string>
+    <string name="storage_error">Kiri could not open its encrypted storage.</string>
+    <string name="storage_error_body">Close the app and open it again. If this keeps happening, clear Kiri\'s storage in system settings and add your account again.</string>
 
     <!-- Message -->
     <string name="message_title">Message</string>
@@ -149,7 +149,7 @@
     <string name="security_gms_title">No Google services</string>
     <string name="security_gms_summary">No trackers, no Google sign-in and no push services.</string>
     <string name="section_about">About</string>
-    <string name="about_title">Letter</string>
+    <string name="about_title">Kiri</string>
     <string name="about_body">Version %1$s · Apache 2.0 license</string>
 
     <!-- Notifications -->
