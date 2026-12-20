@@ -1,0 +1,633 @@
+package app.mail.letter.mail
+
+import app.mail.letter.data.Account
+import app.mail.letter.data.TlsMode
+import java.io.BufferedInputStream
+import java.io.Closeable
+import java.io.File
+import java.io.FileInputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketException
+import java.security.KeyStore
+import java.util.Base64
+import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLServerSocket
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManagerFactory
+
+/**
+ * Test certificates and TLS contexts. A throwaway PKCS12 file is made with keytool, once per
+ * test run. The same file is the server's key and the client's only trusted root.
+ */
+object TestTls {
+    private const val STORE_PASS = "changeit"
+
+    private val goodStore: File by lazy { makeStore("localhost", "dns:localhost,ip:127.0.0.1") }
+
+    /** A certificate for a name that does not match localhost, to test hostname checks. */
+    private val wrongStore: File by lazy { makeStore("other.example", "dns:other.example") }
+
+    private fun makeStore(cn: String, san: String): File {
+        val file = File.createTempFile("letter-tls-", ".p12")
+        file.delete()
+        file.deleteOnExit()
+        val keytool = File(System.getProperty("java.home"), "bin/keytool").absolutePath
+        val command = listOf(
+            keytool, "-genkeypair", "-alias", "server", "-keyalg", "RSA", "-keysize", "2048",
+            "-validity", "30", "-dname", "CN=$cn", "-ext", "SAN=$san",
+            "-storetype", "PKCS12", "-keystore", file.absolutePath,
+            "-storepass", STORE_PASS, "-keypass", STORE_PASS, "-noprompt",
+        )
+        val process = ProcessBuilder(command).redirectErrorStream(true).start()
+        val output = process.inputStream.bufferedReader().readText()
+        check(process.waitFor() == 0) { "keytool failed: $output" }
+        return file
+    }
+
+    fun serverContext(wrongHost: Boolean = false): SSLContext {
+        val keys = KeyStore.getInstance("PKCS12")
+        FileInputStream(if (wrongHost) wrongStore else goodStore).use { keys.load(it, STORE_PASS.toCharArray()) }
+        val keyManagers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+        keyManagers.init(keys, STORE_PASS.toCharArray())
+        return SSLContext.getInstance("TLS").apply { init(keyManagers.keyManagers, null, null) }
+    }
+
+    fun clientContext(wrongHost: Boolean = false): SSLContext {
+        val keys = KeyStore.getInstance("PKCS12")
+        FileInputStream(if (wrongHost) wrongStore else goodStore).use { keys.load(it, STORE_PASS.toCharArray()) }
+        val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+        trust.init(keys)
+        return SSLContext.getInstance("TLS").apply { init(null, trust.trustManagers, null) }
+    }
+
+    /** Client sockets that trust the test certificate, as the app trusts the system store. */
+    fun sockets(wrongHost: Boolean = false): TlsSockets = TlsSockets { clientContext(wrongHost) }
+
+    /** An account for the local test servers. With [smtp] the port and TLS mode are for SMTP. */
+    fun account(host: String, port: Int, tls: TlsMode, smtp: Boolean = false) = Account(
+        id = "id",
+        email = FakeImapServer.USER,
+        displayName = "Test User",
+        imapHost = host,
+        imapPort = if (smtp) 993 else port,
+        imapTls = if (smtp) TlsMode.Implicit else tls,
+        smtpHost = host,
+        smtpPort = if (smtp) port else 465,
+        smtpTls = if (smtp) tls else TlsMode.Implicit,
+        sentFolder = "Sent",
+        createdAt = 0L,
+    )
+}
+
+/** A socket with line and byte helpers that the fake servers use. */
+internal class Wire(private val socket: Socket) {
+    private var input = BufferedInputStream(socket.getInputStream(), 16 * 1024)
+    private var output: OutputStream = socket.getOutputStream()
+
+    fun replaceSocket(next: Socket) {
+        input = BufferedInputStream(next.getInputStream(), 16 * 1024)
+        output = next.getOutputStream()
+    }
+
+    /** Reads one line up to LF and returns it without the CR/LF, or null at end of stream. */
+    fun readLine(): String? {
+        val bytes = java.io.ByteArrayOutputStream()
+        while (true) {
+            val value = input.read()
+            if (value < 0) return if (bytes.size() == 0) null else String(bytes.toByteArray(), Charsets.ISO_8859_1)
+            if (value == '\n'.code) break
+            if (value != '\r'.code) bytes.write(value)
+        }
+        return String(bytes.toByteArray(), Charsets.ISO_8859_1)
+    }
+
+    fun readBytes(count: Int): ByteArray {
+        val bytes = ByteArray(count)
+        var read = 0
+        while (read < count) {
+            val got = input.read(bytes, read, count - read)
+            if (got < 0) break
+            read += got
+        }
+        return bytes
+    }
+
+    fun write(text: String) {
+        output.write(text.toByteArray(Charsets.ISO_8859_1))
+        output.flush()
+    }
+
+    fun write(bytes: ByteArray) {
+        output.write(bytes)
+        output.flush()
+    }
+}
+
+/** Upgrades an accepted plain socket to a server-side TLS socket after STARTTLS. */
+internal fun upgradeServer(socket: Socket, context: SSLContext): SSLSocket {
+    val ssl = context.socketFactory.createSocket(socket, null, socket.port, true) as SSLSocket
+    ssl.useClientMode = false
+    ssl.startHandshake()
+    return ssl
+}
+
+/** Splits an IMAP command line into tokens. Quoted strings are unescaped. */
+internal fun imapTokens(line: String): List<String> {
+    val out = mutableListOf<String>()
+    var i = 0
+    while (i < line.length) {
+        val ch = line[i]
+        if (ch == ' ') { i++; continue }
+        if (ch == '"') {
+            val text = StringBuilder()
+            i++
+            while (i < line.length && line[i] != '"') {
+                if (line[i] == '\\' && i + 1 < line.length) i++
+                text.append(line[i])
+                i++
+            }
+            i++
+            out += text.toString()
+        } else if (ch == '(') {
+            val end = line.indexOf(')', i)
+            val stop = if (end < 0) line.length else end + 1
+            out += line.substring(i, stop)
+            i = stop
+        } else {
+            var j = i
+            while (j < line.length && line[j] != ' ') j++
+            out += line.substring(i, j)
+            i = j
+        }
+    }
+    return out
+}
+
+/**
+ * A small fake IMAP server that speaks enough IMAP4rev1 for [ImapClient]: CAPABILITY, LOGIN,
+ * STARTTLS, LIST, SELECT, UID SEARCH, UID FETCH (headers and bodies), UID STORE, APPEND and
+ * LOGOUT. It is stateful, so tests can check what the client sent and what was stored.
+ */
+class FakeImapServer(
+    val tls: TlsMode = TlsMode.Implicit,
+    private val context: SSLContext = TestTls.serverContext(),
+    private val wrongHostContext: SSLContext? = null,
+) : Closeable {
+    class StoredMessage(val uid: Long, val raw: ByteArray, val flags: MutableSet<String>, val internalDate: String) {
+        fun headerBytes(): ByteArray {
+            val text = String(raw, Charsets.ISO_8859_1)
+            val split = text.indexOf("\r\n\r\n")
+            val headers = if (split >= 0) text.substring(0, split) + "\r\n\r\n" else text
+            return headers.toByteArray(Charsets.ISO_8859_1)
+        }
+    }
+
+    val messages = Collections.synchronizedList(mutableListOf<StoredMessage>())
+    val appended = Collections.synchronizedList(mutableListOf<ByteArray>())
+    val commands = Collections.synchronizedList(mutableListOf<String>())
+    val loginPasswords = Collections.synchronizedList(mutableListOf<String>())
+    val failure = AtomicReference<Throwable?>(null)
+
+    @Volatile var user: String = USER
+    @Volatile var password: String = PASSWORD
+    @Volatile var sentMailbox: String? = "Sent Items"
+    @Volatile var uidValidity: Long = 42L
+    @Volatile var rejectLogin: Boolean = false
+    @Volatile var loginOverTls: Boolean? = null
+    @Volatile var plaintextLoginRefused: Boolean = false
+    @Volatile var tlsActive: Boolean = tls == TlsMode.Implicit
+    @Volatile var scriptedReject: Boolean = false
+
+    private val listener: ServerSocket
+    val port: Int
+    private val acceptThread: Thread
+
+    init {
+        val raw = if (tls == TlsMode.Implicit) {
+            (wrongHostContext ?: context).serverSocketFactory.createServerSocket(0, 5, InetAddress.getByName("127.0.0.1")) as SSLServerSocket
+        } else {
+            ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
+        }
+        listener = raw
+        port = raw.localPort
+        acceptThread = Thread {
+            try {
+                while (!listener.isClosed) {
+                    val socket = listener.accept()
+                    Thread { runSession(socket) }.apply { isDaemon = true }.start()
+                }
+            } catch (_: Throwable) {
+                // Listener was closed.
+            }
+        }.apply { isDaemon = true; name = "fake-imap-accept" }
+        acceptThread.start()
+    }
+
+    private fun runSession(accepted: Socket) {
+        try {
+            val wire = Wire(accepted)
+            if (tls == TlsMode.Implicit && accepted is SSLSocket) accepted.startHandshake()
+            wire.write("* OK [CAPABILITY IMAP4rev1 STARTTLS AUTH=PLAIN] Fake IMAP ready\r\n")
+            while (true) {
+                val line = wire.readLine() ?: break
+                commands += line
+                val tokens = imapTokens(line)
+                if (tokens.size < 2) continue
+                val tag = tokens[0]
+                val command = tokens[1].uppercase()
+                when {
+                    scriptedReject -> {
+                        wire.write("$tag NO Scripted failure\r\n")
+                    }
+                    command == "CAPABILITY" -> {
+                        val caps = if (tls == TlsMode.StartTls && !tlsActive) "IMAP4rev1 STARTTLS" else "IMAP4rev1 AUTH=PLAIN"
+                        wire.write("* CAPABILITY $caps\r\n$tag OK CAPABILITY completed\r\n")
+                    }
+                    command == "STARTTLS" -> {
+                        wire.write("$tag OK Begin TLS negotiation now\r\n")
+                        wire.replaceSocket(upgradeServer(accepted, wrongHostContext ?: context))
+                        tlsActive = true
+                    }
+                    command == "LOGIN" -> {
+                        val givenUser = tokens.getOrNull(2).orEmpty()
+                        val givenPassword = tokens.getOrNull(3).orEmpty()
+                        loginPasswords += givenPassword
+                        if (tls == TlsMode.StartTls && !tlsActive) {
+                            plaintextLoginRefused = true
+                            wire.write("$tag NO STARTTLS required first\r\n")
+                        } else if (rejectLogin || givenUser != user || givenPassword != password) {
+                            loginOverTls = tlsActive
+                            wire.write("$tag NO [AUTHENTICATIONFAILED] Invalid credentials\r\n")
+                        } else {
+                            loginOverTls = tlsActive
+                            wire.write("$tag OK [CAPABILITY IMAP4rev1] Logged in\r\n")
+                        }
+                    }
+                    command == "LIST" -> {
+                        wire.write("* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n")
+                        if (sentMailbox != null) wire.write("* LIST (\\HasNoChildren \\Sent) \"/\" \"$sentMailbox\"\r\n")
+                        wire.write("$tag OK LIST completed\r\n")
+                    }
+                    command == "SELECT" -> {
+                        wire.write("* ${messages.size} EXISTS\r\n")
+                        wire.write("* OK [UIDVALIDITY $uidValidity] UIDs valid\r\n")
+                        wire.write("* FLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft)\r\n")
+                        wire.write("$tag OK [READ-WRITE] SELECT completed\r\n")
+                    }
+                    command == "UID" -> {
+                        val sub = tokens.getOrNull(2)?.uppercase()
+                        when (sub) {
+                            "SEARCH" -> {
+                                val uids = sortedMessages().map { it.uid }.joinToString(" ")
+                                wire.write("* SEARCH${if (uids.isEmpty()) "" else " $uids"}\r\n")
+                                wire.write("$tag OK SEARCH completed\r\n")
+                            }
+                            "FETCH" -> handleFetch(wire, tag, tokens.getOrNull(3).orEmpty(), line)
+                            "STORE" -> {
+                                val uid = tokens.getOrNull(3)?.toLongOrNull()
+                                val message = messages.firstOrNull { it.uid == uid }
+                                if (message != null && line.contains("\\Seen", ignoreCase = true)) message.flags += "\\Seen"
+                                wire.write("$tag OK STORE completed\r\n")
+                            }
+                            else -> wire.write("$tag BAD Unknown UID command\r\n")
+                        }
+                    }
+                    command == "APPEND" -> {
+                        val folder = tokens.getOrNull(2)
+                        val literal = Regex("\\{(\\d+)\\}$").find(line)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                        if (folder == null) {
+                            wire.write("$tag BAD Missing folder\r\n")
+                        } else {
+                            wire.write("+ Ready for literal data\r\n")
+                            val data = wire.readBytes(literal)
+                            wire.readLine()
+                            appended += data
+                            wire.write("$tag OK [APPENDUID $uidValidity 100] APPEND completed\r\n")
+                        }
+                    }
+                    command == "LOGOUT" -> {
+                        wire.write("* BYE Fake IMAP logging out\r\n$tag OK LOGOUT completed\r\n")
+                        break
+                    }
+                    else -> wire.write("$tag BAD Unknown command\r\n")
+                }
+            }
+        } catch (error: Throwable) {
+            // A failed TLS handshake or a client that hangs up is expected in error tests.
+            if (!listener.isClosed && error !is SSLException && error !is SocketException) {
+                failure.compareAndSet(null, error)
+            }
+        }
+    }
+
+    private fun sortedMessages(): List<StoredMessage> = synchronized(messages) { messages.sortedBy { it.uid } }
+
+    private fun handleFetch(wire: Wire, tag: String, set: String, commandLine: String) {
+        val wanted = set.split(',').mapNotNull { it.trim().toLongOrNull() }.toSet()
+        val headersOnly = commandLine.contains("HEADER.FIELDS", ignoreCase = true)
+        var seq = 0
+        for (message in sortedMessages()) {
+            seq++
+            if (message.uid !in wanted) continue
+            if (headersOnly) {
+                val fields = Regex("HEADER\\.FIELDS \\(([^)]*)\\)", RegexOption.IGNORE_CASE).find(commandLine)
+                    ?.groupValues?.get(1)?.split(' ')?.map { it.trim().uppercase() }?.filter { it.isNotEmpty() }.orEmpty()
+                val headerBytes = filterHeaders(message.headerBytes(), fields)
+                val flags = message.flags.joinToString(" ")
+                wire.write("* $seq FETCH (UID ${message.uid} FLAGS ($flags) RFC822.SIZE ${message.raw.size} INTERNALDATE \"${message.internalDate}\" BODY[HEADER.FIELDS (${fields.joinToString(" ")})] {${headerBytes.size}}\r\n")
+                wire.write(headerBytes)
+                wire.write(")\r\n")
+            } else {
+                wire.write("* $seq FETCH (UID ${message.uid} BODY[] {${message.raw.size}}\r\n")
+                wire.write(message.raw)
+                wire.write(")\r\n")
+            }
+        }
+        wire.write("$tag OK FETCH completed\r\n")
+    }
+
+    private fun filterHeaders(headerBytes: ByteArray, fields: List<String>): ByteArray {
+        val text = String(headerBytes, Charsets.ISO_8859_1)
+        val lines = text.split("\r\n")
+        val kept = mutableListOf<String>()
+        var keep = false
+        for (line in lines) {
+            if (line.isEmpty()) break
+            if (line[0] == ' ' || line[0] == '\t') {
+                if (keep) kept += line
+                continue
+            }
+            val name = line.substringBefore(':').trim().uppercase()
+            keep = name in fields
+            if (keep) kept += line
+        }
+        return (kept.joinToString("\r\n") + "\r\n\r\n").toByteArray(Charsets.ISO_8859_1)
+    }
+
+    fun addMessage(uid: Long, raw: String, flags: Set<String> = emptySet(), internalDate: String = "17-Jun-2025 10:30:00 +0000") {
+        messages += StoredMessage(uid, raw.toByteArray(Charsets.ISO_8859_1), flags.toMutableSet(), internalDate)
+    }
+
+    /** Waits briefly for the server thread to record [needle] in its command log. */
+    fun awaitCommand(needle: String, timeoutMs: Long = 2000): Boolean {
+        val until = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < until) {
+            if (synchronized(commands) { commands.any { it.contains(needle, ignoreCase = true) } }) return true
+            Thread.sleep(10)
+        }
+        return false
+    }
+
+    fun assertOk() {
+        failure.get()?.let { throw AssertionError("Fake IMAP server failed", it) }
+    }
+
+    override fun close() {
+        runCatching { listener.close() }
+        assertOk()
+    }
+
+    companion object {
+        const val USER = "me@example.com"
+        const val PASSWORD = "app password 123"
+    }
+}
+
+/**
+ * A small fake SMTP server for [SmtpClient]: EHLO/HELO, STARTTLS, AUTH PLAIN and LOGIN,
+ * MAIL FROM, RCPT TO, DATA (with dot un-stuffing), RSET and QUIT. It records the envelope,
+ * the delivered message and the raw DATA command so tests can check what went on the wire.
+ */
+class FakeSmtpServer(
+    val tls: TlsMode = TlsMode.Implicit,
+    private val context: SSLContext = TestTls.serverContext(),
+    private val wrongHostContext: SSLContext? = null,
+) : Closeable {
+    @Volatile var user: String = FakeImapServer.USER
+    @Volatile var password: String = FakeImapServer.PASSWORD
+    @Volatile var mechanisms: List<String> = listOf("PLAIN", "LOGIN")
+    @Volatile var rejectAuth: Boolean = false
+    @Volatile var plainNeedsChallenge: Boolean = false
+    @Volatile var rejectedRecipients: Set<String> = emptySet()
+    @Volatile var tlsActive: Boolean = tls == TlsMode.Implicit
+    @Volatile var authOverTls: Boolean? = null
+    @Volatile var plaintextAuthRefused: Boolean = false
+    @Volatile var envelopeFrom: String? = null
+    @Volatile var envelopeTo: List<String> = emptyList()
+    @Volatile var delivered: ByteArray? = null
+    @Volatile var rawData: String? = null
+    @Volatile var sawStuffedDotLine: Boolean = false
+    @Volatile var sawDataEndMarker: Boolean = false
+    @Volatile var sawRset: Boolean = false
+    @Volatile var sawQuit: Boolean = false
+    @Volatile var greetingOverride: String? = null
+
+    val commands = Collections.synchronizedList(mutableListOf<String>())
+    val failure = AtomicReference<Throwable?>(null)
+
+    private val listener: ServerSocket
+    val port: Int
+
+    init {
+        val raw = if (tls == TlsMode.Implicit) {
+            (wrongHostContext ?: context).serverSocketFactory.createServerSocket(0, 5, InetAddress.getByName("127.0.0.1")) as SSLServerSocket
+        } else {
+            ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
+        }
+        listener = raw
+        port = raw.localPort
+        Thread {
+            try {
+                while (!listener.isClosed) {
+                    val socket = listener.accept()
+                    Thread { runSession(socket) }.apply { isDaemon = true }.start()
+                }
+            } catch (_: Throwable) {
+                // Listener was closed.
+            }
+        }.apply { isDaemon = true; name = "fake-smtp-accept" }.start()
+    }
+
+    private fun runSession(accepted: Socket) {
+        try {
+            if (tls == TlsMode.Implicit && accepted is SSLSocket) accepted.startHandshake()
+            val wire = Wire(accepted)
+            wire.write(greetingOverride ?: "220 fake.smtp ESMTP Fake SMTP ready\r\n")
+            var currentRecipients = mutableListOf<String>()
+            var currentFrom: String? = null
+            while (true) {
+                val line = wire.readLine() ?: break
+                commands += line
+                val upper = line.uppercase()
+                when {
+                    upper.startsWith("EHLO") -> {
+                        val lines = mutableListOf("fake.smtp greets you", "SIZE 5242880", "8BITMIME")
+                        if (tls == TlsMode.StartTls && !tlsActive) {
+                            lines += "STARTTLS"
+                        } else {
+                            if (mechanisms.isNotEmpty()) lines += "AUTH ${mechanisms.joinToString(" ")}"
+                        }
+                        val text = buildString {
+                            for ((index, item) in lines.withIndex()) {
+                                append("250")
+                                append(if (index == lines.lastIndex) " " else "-")
+                                append(item)
+                                append("\r\n")
+                            }
+                        }
+                        wire.write(text)
+                    }
+                    upper.startsWith("HELO") -> wire.write("250 fake.smtp\r\n")
+                    upper == "STARTTLS" -> {
+                        if (tls != TlsMode.StartTls || tlsActive) {
+                            wire.write("454 4.7.0 TLS not available\r\n")
+                        } else {
+                            wire.write("220 2.0.0 Ready to start TLS\r\n")
+                            wire.replaceSocket(upgradeServer(accepted, wrongHostContext ?: context))
+                            tlsActive = true
+                        }
+                    }
+                    upper.startsWith("AUTH ") -> {
+                        if (tls == TlsMode.StartTls && !tlsActive) {
+                            plaintextAuthRefused = true
+                            wire.write("538 5.7.11 Encryption required for requested authentication mechanism\r\n")
+                        } else {
+                            authOverTls = tlsActive
+                            handleAuth(wire, line)
+                        }
+                    }
+                    upper.startsWith("MAIL FROM:") -> {
+                        currentFrom = extractAddress(line.substringAfter(":"))
+                        currentRecipients = mutableListOf()
+                        wire.write("250 2.1.0 Sender OK\r\n")
+                    }
+                    upper.startsWith("RCPT TO:") -> {
+                        val address = extractAddress(line.substringAfter(":"))
+                        if (address in rejectedRecipients) {
+                            wire.write("550 5.1.1 Mailbox unavailable\r\n")
+                        } else {
+                            currentRecipients += address
+                            wire.write("250 2.1.5 Recipient OK\r\n")
+                        }
+                    }
+                    upper == "DATA" -> {
+                        wire.write("354 End data with <CR><LF>.<CR><LF>\r\n")
+                        val raw = StringBuilder()
+                        val message = java.io.ByteArrayOutputStream()
+                        while (true) {
+                            val dataLine = wire.readLine() ?: break
+                            if (dataLine == ".") {
+                                sawDataEndMarker = true
+                                break
+                            }
+                            raw.append(dataLine).append("\r\n")
+                            val clean = if (dataLine.startsWith("..")) {
+                                sawStuffedDotLine = true
+                                dataLine.substring(1)
+                            } else if (dataLine.startsWith(".")) {
+                                dataLine.substring(1)
+                            } else {
+                                dataLine
+                            }
+                            message.write((clean + "\r\n").toByteArray(Charsets.ISO_8859_1))
+                        }
+                        envelopeFrom = currentFrom
+                        envelopeTo = currentRecipients.toList()
+                        rawData = raw.toString()
+                        delivered = message.toByteArray()
+                        wire.write("250 2.0.0 Message queued\r\n")
+                    }
+                    upper == "RSET" -> {
+                        sawRset = true
+                        currentFrom = null
+                        currentRecipients = mutableListOf()
+                        wire.write("250 2.0.0 Reset\r\n")
+                    }
+                    upper == "QUIT" -> {
+                        sawQuit = true
+                        wire.write("221 2.0.0 Bye\r\n")
+                        break
+                    }
+                    else -> wire.write("502 5.5.2 Command not recognized\r\n")
+                }
+            }
+        } catch (error: Throwable) {
+            // A failed TLS handshake or a client that hangs up is expected in error tests.
+            if (!listener.isClosed && error !is SSLException && error !is SocketException) {
+                failure.compareAndSet(null, error)
+            }
+        }
+    }
+
+    private fun extractAddress(rest: String): String {
+        val open = rest.indexOf('<')
+        val close = rest.indexOf('>', open + 1)
+        return if (open >= 0 && close > open) rest.substring(open + 1, close).trim() else rest.trim()
+    }
+
+    private fun handleAuth(wire: Wire, line: String) {
+        val parts = line.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val mechanism = parts.getOrNull(1)?.uppercase().orEmpty()
+        if (mechanism !in mechanisms) {
+            wire.write("504 5.5.4 Unrecognized authentication type\r\n")
+            return
+        }
+        if (mechanism == "PLAIN") {
+            val initial = parts.getOrNull(2)
+            val tokenLine = if (initial == null || plainNeedsChallenge) {
+                wire.write("334 \r\n")
+                wire.readLine().orEmpty().trim()
+            } else {
+                initial
+            }
+            val decoded = String(Base64.getDecoder().decode(tokenLine), Charsets.UTF_8)
+            checkPlain(wire, decoded)
+            return
+        }
+        if (mechanism == "LOGIN") {
+            wire.write("334 VXNlcm5hbWU6\r\n")
+            val userLine = wire.readLine().orEmpty().trim()
+            commands += "<login-user>"
+            wire.write("334 UGFzc3dvcmQ6\r\n")
+            val passwordLine = wire.readLine().orEmpty().trim()
+            commands += "<login-password>"
+            val givenUser = String(Base64.getDecoder().decode(userLine), Charsets.UTF_8)
+            val givenPassword = String(Base64.getDecoder().decode(passwordLine), Charsets.UTF_8)
+            if (!rejectAuth && givenUser == user && givenPassword == password) {
+                wire.write("235 2.7.0 Authentication successful\r\n")
+            } else {
+                wire.write("535 5.7.8 Authentication credentials invalid\r\n")
+            }
+            return
+        }
+        wire.write("504 5.5.4 Unrecognized authentication type\r\n")
+    }
+
+    private fun checkPlain(wire: Wire, decoded: String) {
+        val pieces = decoded.split('\u0000')
+        val givenUser = pieces.getOrNull(1).orEmpty()
+        val givenPassword = pieces.getOrNull(2).orEmpty()
+        if (!rejectAuth && pieces.size == 3 && givenUser == user && givenPassword == password) {
+            wire.write("235 2.7.0 Authentication successful\r\n")
+        } else {
+            wire.write("535 5.7.8 Authentication credentials invalid\r\n")
+        }
+    }
+
+    fun assertOk() {
+        failure.get()?.let { throw AssertionError("Fake SMTP server failed", it) }
+    }
+
+    override fun close() {
+        runCatching { listener.close() }
+        assertOk()
+    }
+}

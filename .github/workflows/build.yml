@@ -1,0 +1,118 @@
+name: Build APK
+
+# Test builds run the unit tests and build the `dev` variant ("Letter Dev",
+# app.mail.letter.dev). Pushing a version tag (v0.1.0, v1.2.3, ...) builds the
+# `release` variant and attaches it to a GitHub Release. Signing secrets follow
+# Notes and Contacts: DEV_KEYSTORE_BASE64 / DEV_KEYSTORE_PASSWORD (alias
+# letter-dev) and RELEASE_KEYSTORE_BASE64 / RELEASE_KEYSTORE_PASSWORD (alias letter).
+
+on:
+  push:
+    branches: [main, release]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Check Android SDK
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:?Android SDK not found on this runner}"
+          SDKMANAGER=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -1)
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up signing
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          DEV_KEYSTORE_BASE64: ${{ secrets.DEV_KEYSTORE_BASE64 }}
+          DEV_KEYSTORE_PASSWORD: ${{ secrets.DEV_KEYSTORE_PASSWORD }}
+        run: |
+          if [ "$IS_RELEASE" = "true" ]; then
+            KEY="$RELEASE_KEYSTORE_BASE64"; PASS="$RELEASE_KEYSTORE_PASSWORD"; ALIAS=letter; VARIANT=release
+            if [ -z "$KEY" ]; then
+              echo "::error::RELEASE_KEYSTORE_BASE64 is not set; refusing to build an unsigned release."
+              exit 1
+            fi
+          else
+            KEY="$DEV_KEYSTORE_BASE64"; PASS="$DEV_KEYSTORE_PASSWORD"; ALIAS=letter-dev; VARIANT=dev
+          fi
+          echo "VARIANT=$VARIANT" >> "$GITHUB_ENV"
+          PASS=$(printf '%s' "$PASS" | tr -d '\r\n')
+          KEY=$(printf '%s' "$KEY" | tr -d '[:space:]')
+          if [ -n "$KEY" ]; then
+            printf '%s' "$KEY" | base64 -d > "$RUNNER_TEMP/signing.jks"
+            if ! keytool -list -keystore "$RUNNER_TEMP/signing.jks" -storepass "$PASS" > /dev/null 2>&1; then
+              echo "::error::The ${VARIANT^^} keystore or its password is wrong. Check the secrets."
+              exit 1
+            fi
+            {
+              echo "ORG_GRADLE_PROJECT_RELEASE_STORE_FILE=$RUNNER_TEMP/signing.jks"
+              echo "ORG_GRADLE_PROJECT_RELEASE_STORE_PASSWORD=$PASS"
+              echo "ORG_GRADLE_PROJECT_RELEASE_KEY_ALIAS=$ALIAS"
+              echo "ORG_GRADLE_PROJECT_RELEASE_KEY_PASSWORD=$PASS"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::warning::No DEV_KEYSTORE_BASE64 secret set; this test build is signed with a throwaway key."
+          fi
+
+      - name: Test and build APK
+        run: |
+          set -o pipefail
+          TASK=":app:assemble${VARIANT^}"
+          ./gradlew :app:testDebugUnitTest "$TASK" --console=plain 2>&1 | tee build.log
+          if grep -q 'FAILED' build.log && [ "${PIPESTATUS[0]}" != "0" ]; then exit 1; fi
+
+      - name: Show signing certificate
+        run: |
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          APK=$(ls app/build/outputs/apk/$VARIANT/*.apk | head -1)
+          FP=$("$APKSIGNER" verify --print-certs "$APK" | grep -m1 'SHA-256 digest' | sed 's/.*: //')
+          echo "::notice title=${VARIANT} signing certificate SHA-256::$FP"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: letter-${{ env.VARIANT }}-apk
+          path: app/build/outputs/apk/${{ env.VARIANT }}/*.apk
+          if-no-files-found: error
+
+      - name: Read version
+        if: env.IS_RELEASE == 'true'
+        run: |
+          VERSION=$(sed -n 2p version.txt | tr -d '[:space:]')
+          echo "RELEASE_TAG=v$VERSION" >> "$GITHUB_ENV"
+          awk -v h="## $VERSION" '$0==h{f=1;next} /^## /{f=0} f' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if [ ! -s "$RUNNER_TEMP/notes.md" ]; then
+            echo "::error::CHANGELOG.md has no '## $VERSION' section for this release."
+            exit 1
+          fi
+
+      - name: Publish GitHub Release
+        if: env.IS_RELEASE == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: Letter ${{ env.RELEASE_TAG }}
+          files: app/build/outputs/apk/release/*.apk
+          body_path: ${{ runner.temp }}/notes.md

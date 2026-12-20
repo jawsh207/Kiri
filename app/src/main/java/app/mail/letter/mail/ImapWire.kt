@@ -1,0 +1,98 @@
+package app.mail.letter.mail
+
+/** The metadata part of one FETCH response. */
+data class FetchMeta(
+    val uid: Long,
+    val flags: Set<String>,
+    val sizeBytes: Long,
+    val internalDate: String?,
+)
+
+/**
+ * Small IMAP helpers that do not touch a socket, so unit tests can check them directly.
+ * Anything that could break out of an IMAP quoted string is rejected.
+ */
+object ImapWire {
+    private val UID = Regex("\\bUID (\\d+)")
+    private val FLAGS = Regex("\\bFLAGS \\(([^)]*)\\)")
+    private val SIZE = Regex("\\bRFC822\\.SIZE (\\d+)")
+    private val INTERNALDATE = Regex("\\bINTERNALDATE \"([^\"]+)\"")
+    private val UIDVALIDITY = Regex("\\[UIDVALIDITY (\\d+)]", RegexOption.IGNORE_CASE)
+
+    /** Quotes one IMAP string argument. Refuses control characters that could add a command. */
+    fun quote(value: String): String {
+        if (value.any { it == '\r' || it == '\n' || it == '\u0000' }) throw MailException(MailErrorKind.Protocol)
+        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+    }
+
+    fun parseFlags(text: String): Set<String> =
+        text.split(' ').map { it.trim().uppercase() }.filter { it.isNotEmpty() }.toSet()
+
+    fun parseUidValidity(lines: List<String>): Long? =
+        lines.firstNotNullOfOrNull { UIDVALIDITY.find(it)?.groupValues?.get(1)?.toLongOrNull() }
+
+    fun parseExists(lines: List<String>): Int? =
+        lines.firstNotNullOfOrNull { Regex("^\\* (\\d+) EXISTS", RegexOption.IGNORE_CASE).find(it)?.groupValues?.get(1)?.toIntOrNull() }
+
+    fun parseSearch(lines: List<String>): List<Long> =
+        lines.filter { it.startsWith("* SEARCH", ignoreCase = true) }
+            .flatMap { line -> line.substringAfter("SEARCH", "").trim().split(' ').mapNotNull { it.toLongOrNull() } }
+
+    fun parseFetchMeta(text: String): FetchMeta? {
+        val uid = UID.find(text)?.groupValues?.get(1)?.toLongOrNull() ?: return null
+        val flags = FLAGS.find(text)?.groupValues?.get(1)?.let(::parseFlags).orEmpty()
+        val size = SIZE.find(text)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+        val date = INTERNALDATE.find(text)?.groupValues?.get(1)
+        return FetchMeta(uid, flags, size, date)
+    }
+
+    /** Finds the special-use `\Sent` mailbox in LIST responses, or null when there is none. */
+    fun sentFolderFromList(lines: List<String>): String? {
+        for (line in lines) {
+            if (!line.startsWith("* LIST", ignoreCase = true)) continue
+            val open = line.indexOf('(')
+            val close = line.indexOf(')', open + 1)
+            if (open < 0 || close < 0) continue
+            val flags = line.substring(open + 1, close).split(' ')
+            if (flags.none { it.equals("\\Sent", ignoreCase = true) }) continue
+            val rest = line.substring(close + 1).trim()
+            val name = mailboxName(rest) ?: continue
+            if (name.isNotBlank()) return name
+        }
+        return null
+    }
+
+    /** Reads the mailbox name from `"delimiter" "name"` or `NIL name`. */
+    private fun mailboxName(rest: String): String? {
+        var at = 0
+        // Delimiter: NIL or a quoted string.
+        if (rest.startsWith("NIL", ignoreCase = true)) {
+            at = 3
+        } else if (rest.startsWith("\"")) {
+            at = endOfQuoted(rest, 0) ?: return null
+        } else {
+            at = rest.indexOf(' ').takeIf { it >= 0 } ?: return null
+        }
+        while (at < rest.length && rest[at] == ' ') at++
+        if (at >= rest.length) return null
+        if (rest[at] == '"') {
+            val end = endOfQuoted(rest, at) ?: return null
+            val inner = rest.substring(at + 1, end - 1)
+            return inner.replace("\\\"", "\"").replace("\\\\", "\\")
+        }
+        return rest.substring(at).trim().ifEmpty { null }
+    }
+
+    private fun endOfQuoted(text: String, start: Int): Int? {
+        var i = start + 1
+        var escaped = false
+        while (i < text.length) {
+            val ch = text[i]
+            if (escaped) escaped = false
+            else if (ch == '\\') escaped = true
+            else if (ch == '"') return i + 1
+            i++
+        }
+        return null
+    }
+}

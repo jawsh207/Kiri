@@ -1,0 +1,534 @@
+package app.mail.letter.mail
+
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
+import java.time.Instant
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Base64
+import java.util.Locale
+
+/** The headers Letter uses from a message. */
+data class ParsedHeaders(
+    val subject: String,
+    val fromName: String,
+    val fromAddress: String,
+    val to: String,
+    val cc: String,
+    val messageId: String,
+    val inReplyTo: String,
+    val references: String,
+    val dateMillis: Long?,
+)
+
+/** The cleaned content of a message. */
+data class ParsedContent(
+    val text: String,
+    val html: String,
+    val remoteBlocked: Boolean,
+    val unsupported: String?,
+    val preview: String,
+)
+
+data class ParsedMessage(val headers: ParsedHeaders, val content: ParsedContent)
+
+/**
+ * A small, defensive MIME reader. It handles the parts mail actually uses: headers, address
+ * lists, encoded words, multipart trees, base64 and quoted-printable, and text/plain or
+ * text/html bodies. Attachments and encrypted parts are skipped; HTML is cleaned with
+ * [HtmlSanitizer]. Every size has a limit so a hostile message cannot exhaust memory.
+ */
+object MimeParser {
+    const val MAX_HEADER_BYTES = 256 * 1024
+    const val MAX_HEADERS = 500
+    const val MAX_DEPTH = 8
+    const val MAX_PARTS = 64
+    const val MAX_PART_BYTES = 4 * 1024 * 1024
+    const val MAX_TEXT_CHARS = 1_000_000
+    const val MAX_PREVIEW_CHARS = 160
+    const val ENCRYPTED_NOTICE = "This message is encrypted. Letter cannot read it yet."
+
+    private const val MAX_ID_CHARS = 2000
+    private val CONTROL = Regex("[\\p{Cc}]")
+    private val SPACES = Regex("\\s+")
+    private val COMMENT = Regex("\\([^()]*\\)")
+    private val HEADER_DATE = DateTimeFormatter.RFC_1123_DATE_TIME
+    private val INTERNAL_DATE = DateTimeFormatter.ofPattern("d-MMM-yyyy HH:mm:ss Z", Locale.US)
+
+    /** Parses just the header block. Used for the inbox list, where bodies are not fetched. */
+    fun parseHeaders(headerBytes: ByteArray): ParsedHeaders {
+        val split = splitHeaderBody(headerBytes)
+        return headersFrom(parseHeaderMap(split.headerBytes))
+    }
+
+    /** Parses a complete message: headers plus the best text and cleaned HTML body. */
+    fun parse(raw: ByteArray): ParsedMessage {
+        val split = splitHeaderBody(raw)
+        val headers = headersFrom(parseHeaderMap(split.headerBytes))
+        val acc = Accumulator()
+        if (split.bodyBytes.isNotEmpty()) walk(raw, acc, 0)
+        val unsupported = acc.unsupported
+        var text = sanitizePlainText(acc.plain).trim()
+        val html = acc.html
+        if (text.isEmpty() && html.isNotEmpty()) text = collapse(HtmlSanitizer.toPlainText(html)).take(MAX_TEXT_CHARS)
+        if (text.isEmpty() && html.isEmpty() && unsupported != null) text = unsupported
+        val preview = collapse(text).take(MAX_PREVIEW_CHARS)
+        return ParsedMessage(headers, ParsedContent(text, html, acc.remoteBlocked, unsupported, preview))
+    }
+
+    /** Decodes RFC 2047 encoded words (`=?UTF-8?B?...?=`) in a header value. */
+    fun decodeWords(value: String): String {
+        if (!value.contains("=?")) return value
+        val out = StringBuilder()
+        var i = 0
+        var lastWasWord = false
+        while (i < value.length) {
+            val start = value.indexOf("=?", i)
+            if (start < 0) {
+                out.append(value, i, value.length)
+                break
+            }
+            val gap = value.substring(i, start)
+            if (!(lastWasWord && gap.isBlank())) out.append(gap)
+            val end = value.indexOf("?=", start + 2)
+            if (end < 0) {
+                out.append(value, start, value.length)
+                break
+            }
+            val token = value.substring(start, end + 2)
+            val parts = token.substring(2, token.length - 2).split('?')
+            val decoded = if (parts.size == 3 && parts[0].isNotEmpty() && parts[1].length == 1) {
+                decodeWordPart(parts[0], parts[1][0], parts[2])
+            } else {
+                null
+            }
+            if (decoded == null) {
+                out.append(token)
+                lastWasWord = false
+            } else {
+                out.append(decoded)
+                lastWasWord = true
+            }
+            i = end + 2
+        }
+        return out.toString()
+    }
+
+    /** Decoded header text with control characters and line breaks flattened to spaces. */
+    fun cleanHeaderText(value: String): String =
+        decodeWords(value).filter { it == '\t' || it.code >= 0x20 }.replace(SPACES, " ").trim()
+
+    /** Parses an RFC 5322 Date header into epoch milliseconds, or null. */
+    fun parseHeaderDate(value: String?): Long? {
+        if (value.isNullOrBlank()) return null
+        val clean = COMMENT.replace(value, " ").trim()
+        return try {
+            ZonedDateTime.parse(clean, HEADER_DATE).toInstant().toEpochMilli()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Parses an IMAP INTERNALDATE such as `17-Jul-2025 02:44:25 +0000`. */
+    fun parseInternalDate(value: String?): Long? {
+        if (value.isNullOrBlank()) return null
+        return try {
+            ZonedDateTime.parse(value.trim(), INTERNAL_DATE).toInstant().toEpochMilli()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun collapse(text: String): String = text.replace(SPACES, " ").trim()
+
+    // ---- Headers -------------------------------------------------------------------------
+
+    private data class Split(val headerBytes: ByteArray, val bodyBytes: ByteArray)
+
+    private fun splitHeaderBody(raw: ByteArray): Split {
+        val limit = minOf(raw.size, MAX_HEADER_BYTES)
+        var i = 0
+        while (i < limit) {
+            if (i + 3 < raw.size && raw[i] == 13.toByte() && raw[i + 1] == 10.toByte() && raw[i + 2] == 13.toByte() && raw[i + 3] == 10.toByte()) {
+                return Split(raw.copyOfRange(0, i), raw.copyOfRange(i + 4, raw.size))
+            }
+            if (i + 1 < raw.size && raw[i] == 10.toByte() && raw[i + 1] == 10.toByte()) {
+                return Split(raw.copyOfRange(0, i), raw.copyOfRange(i + 2, raw.size))
+            }
+            i++
+        }
+        return Split(raw.copyOfRange(0, limit), ByteArray(0))
+    }
+
+    private fun decodeHeaderBytes(bytes: ByteArray): String {
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        return try {
+            decoder.decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (_: CharacterCodingException) {
+            String(bytes, Charsets.ISO_8859_1)
+        }
+    }
+
+    private fun parseHeaderMap(headerBytes: ByteArray): Map<String, List<String>> {
+        if (headerBytes.isEmpty()) return emptyMap()
+        val lines = decodeHeaderBytes(headerBytes).split('\n')
+        val map = LinkedHashMap<String, MutableList<String>>()
+        var currentName: String? = null
+        var currentValue = StringBuilder()
+        fun commit() {
+            val name = currentName ?: return
+            if (map.size < MAX_HEADERS) {
+                val value = currentValue.toString().trim()
+                map.getOrPut(name) { mutableListOf() }.apply { if (size < 8) add(value.take(32 * 1024)) }
+            }
+            currentName = null
+            currentValue = StringBuilder()
+        }
+        for (rawLine in lines) {
+            val line = rawLine.trimEnd('\r')
+            if (line.isEmpty()) break
+            if ((line.startsWith(" ") || line.startsWith("\t")) && currentName != null) {
+                if (currentValue.length < 32 * 1024) currentValue.append(' ').append(line.trim())
+                continue
+            }
+            commit()
+            val colon = line.indexOf(':')
+            if (colon <= 0) continue
+            currentName = line.substring(0, colon).trim().lowercase(Locale.US)
+            currentValue.append(line.substring(colon + 1).trim())
+        }
+        commit()
+        return map
+    }
+
+    private fun headersFrom(map: Map<String, List<String>>): ParsedHeaders {
+        fun first(name: String): String = map[name]?.firstOrNull().orEmpty()
+        val fromList = parseAddressHeader(first("from"))
+        val from = fromList.firstOrNull()
+        val to = parseAddressHeader(first("to"))
+        val cc = parseAddressHeader(first("cc"))
+        val date = parseHeaderDate(first("date"))
+        return ParsedHeaders(
+            subject = cleanHeaderText(first("subject")),
+            fromName = from?.name.orEmpty(),
+            fromAddress = from?.address.orEmpty(),
+            to = Addresses.formatList(to),
+            cc = Addresses.formatList(cc),
+            messageId = cleanMessageId(first("message-id")),
+            inReplyTo = cleanMessageId(first("in-reply-to")),
+            references = cleanReferences(first("references")),
+            dateMillis = date,
+        )
+    }
+
+    private fun parseAddressHeader(value: String): List<MailAddress> =
+        Addresses.parseList(value).map { address ->
+            address.copy(name = cleanHeaderText(address.name))
+        }
+
+    fun cleanMessageId(value: String): String {
+        if (value.isBlank()) return ""
+        val match = Regex("<[^<>\\s]{1,900}>").find(value)
+        val candidate = match?.value ?: value.trim()
+        return candidate.filter { it.code in 0x21..0x7e }.take(1000)
+    }
+
+    private fun cleanReferences(value: String): String {
+        if (value.isBlank()) return ""
+        val ids = Regex("<[^<>\\s]{1,900}>").findAll(value).map { it.value }.toList()
+        return if (ids.isNotEmpty()) ids.joinToString(" ").take(MAX_ID_CHARS) else cleanMessageId(value)
+    }
+
+    // ---- Bodies --------------------------------------------------------------------------
+
+    private class Accumulator {
+        var plain: String = ""
+        var html: String = ""
+        var remoteBlocked: Boolean = false
+        var unsupported: String? = null
+        var parts: Int = 0
+    }
+
+    private data class ContentType(val type: String, val params: Map<String, String>)
+
+    private fun parseContentType(value: String?): ContentType {
+        if (value.isNullOrBlank()) return ContentType("text/plain", emptyMap())
+        val pieces = splitParameters(value)
+        val type = pieces.firstOrNull()?.trim()?.lowercase(Locale.US).orEmpty().ifEmpty { "text/plain" }
+        val params = LinkedHashMap<String, String>()
+        for (piece in pieces.drop(1)) {
+            val eq = piece.indexOf('=')
+            if (eq <= 0) continue
+            val key = piece.substring(0, eq).trim().lowercase(Locale.US)
+            val raw = piece.substring(eq + 1).trim()
+            params[key] = if (raw.length >= 2 && raw.startsWith("\"") && raw.endsWith("\"")) {
+                raw.substring(1, raw.length - 1).replace("\\\"", "\"").replace("\\\\", "\\")
+            } else {
+                raw
+            }
+        }
+        return ContentType(type, params)
+    }
+
+    private fun splitParameters(value: String): List<String> {
+        val out = mutableListOf<String>()
+        val current = StringBuilder()
+        var quoted = false
+        var escaped = false
+        for (ch in value) {
+            when {
+                escaped -> { current.append(ch); escaped = false }
+                ch == '\\' && quoted -> { current.append(ch); escaped = true }
+                ch == '"' -> { quoted = !quoted; current.append(ch) }
+                ch == ';' && !quoted -> { out += current.toString(); current.clear() }
+                else -> current.append(ch)
+            }
+        }
+        out += current.toString()
+        return out
+    }
+
+    private fun walk(bytes: ByteArray, acc: Accumulator, depth: Int) {
+        if (depth > MAX_DEPTH || acc.parts >= MAX_PARTS) return
+        val split = splitHeaderBody(bytes)
+        val headers = parseHeaderMap(split.headerBytes)
+        val contentType = parseContentType(headers["content-type"]?.firstOrNull())
+        val disposition = headers["content-disposition"]?.firstOrNull().orEmpty()
+        if (disposition.substringBefore(';').trim().equals("attachment", ignoreCase = true)) return
+        if (contentType.type == "multipart/encrypted") {
+            if (acc.unsupported == null) acc.unsupported = ENCRYPTED_NOTICE
+            return
+        }
+        if (contentType.type.startsWith("multipart/")) {
+            val boundary = contentType.params["boundary"]
+            if (boundary.isNullOrBlank() || boundary.length > 200) return
+            val parts = splitMultipart(split.bodyBytes, boundary)
+            for ((index, part) in parts.withIndex()) {
+                if (acc.parts >= MAX_PARTS) break
+                if (contentType.type == "multipart/signed" && index > 0) break
+                acc.parts++
+                walk(part, acc, depth + 1)
+            }
+            return
+        }
+        if (split.bodyBytes.size > MAX_PART_BYTES) return
+        val charset = charsetFor(contentType.params["charset"])
+        when (contentType.type) {
+            "text/plain" -> {
+                if (acc.plain.isNotBlank()) return
+                val text = decodeBody(split.bodyBytes, headers, charset)
+                if (text.isNotBlank()) acc.plain = text.take(MAX_TEXT_CHARS)
+            }
+            "text/html" -> {
+                if (acc.html.isNotBlank()) return
+                val rawHtml = decodeBody(split.bodyBytes, headers, charset)
+                if (rawHtml.isNotBlank()) {
+                    val clean = HtmlSanitizer.sanitize(rawHtml)
+                    if (clean.remoteBlocked) acc.remoteBlocked = true
+                    if (clean.html.isNotBlank()) acc.html = clean.html
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun decodeBody(body: ByteArray, headers: Map<String, List<String>>, charset: Charset): String {
+        val encoding = headers["content-transfer-encoding"]?.firstOrNull()?.trim()?.lowercase(Locale.US).orEmpty()
+        val decoded: ByteArray = when (encoding) {
+            "base64" -> decodeBase64(String(body, Charsets.ISO_8859_1)) ?: return ""
+            "quoted-printable" -> decodeQuotedPrintable(body)
+            else -> body
+        }
+        val limited = if (decoded.size > MAX_PART_BYTES) decoded.copyOf(MAX_PART_BYTES) else decoded
+        return String(limited, charset)
+    }
+
+    private fun sanitizePlainText(text: String): String = buildString(text.length) {
+        var i = 0
+        while (i < text.length) {
+            val ch = text[i]
+            when {
+                ch == '\r' -> { if (i + 1 < text.length && text[i + 1] == '\n') i++; append('\n') }
+                ch == '\n' || ch == '\t' -> append(ch)
+                ch.code < 0x20 || ch.code == 0x7f -> Unit
+                ch == '\uFFFD' -> append(ch)
+                Character.isSurrogate(ch) -> append(ch)
+                Character.getType(ch) == Character.CONTROL.toInt() || Character.getType(ch) == Character.FORMAT.toInt() -> append(' ')
+                else -> append(ch)
+            }
+            i++
+        }
+    }
+
+    private fun charsetFor(name: String?): Charset {
+        val key = name?.substringBefore('*')?.trim()?.lowercase(Locale.US).orEmpty()
+        val known: Charset? = when (key) {
+            "", "utf-8", "utf8" -> Charsets.UTF_8
+            "us-ascii", "ascii" -> Charsets.US_ASCII
+            "iso-8859-1", "latin1", "latin-1" -> Charsets.ISO_8859_1
+            "iso-8859-2" -> charsetOrNull("ISO-8859-2")
+            "iso-8859-15" -> charsetOrNull("ISO-8859-15")
+            "windows-1251" -> charsetOrNull("windows-1251")
+            "windows-1252" -> charsetOrNull("windows-1252")
+            "koi8-r" -> charsetOrNull("KOI8-R")
+            "shift_jis", "shift-jis", "sjis" -> charsetOrNull("Shift_JIS")
+            "euc-jp" -> charsetOrNull("EUC-JP")
+            "gb2312", "gbk" -> charsetOrNull("GBK")
+            "big5" -> charsetOrNull("Big5")
+            else -> null
+        }
+        return known ?: Charsets.UTF_8
+    }
+
+    private fun charsetOrNull(name: String): Charset? = try {
+        Charset.forName(name)
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun decodeWordPart(charsetName: String, encoding: Char, payload: String): String? {
+        val bytes: ByteArray = when (encoding) {
+            'B', 'b' -> decodeBase64(payload) ?: return null
+            'Q', 'q' -> decodeQWord(payload)
+            else -> return null
+        }
+        return String(bytes, charsetFor(charsetName))
+    }
+
+    private fun decodeQWord(text: String): ByteArray {
+        val out = ByteArrayOutputStream(text.length)
+        var i = 0
+        while (i < text.length) {
+            val ch = text[i]
+            if (ch == '_') {
+                out.write(' '.code)
+                i++
+            } else if (ch == '=' && i + 2 < text.length) {
+                val hi = hex(text[i + 1])
+                val lo = hex(text[i + 2])
+                if (hi >= 0 && lo >= 0) {
+                    out.write(hi * 16 + lo)
+                    i += 3
+                } else {
+                    out.write(ch.code)
+                    i++
+                }
+            } else {
+                out.write(ch.code and 0xFF)
+                i++
+            }
+        }
+        return out.toByteArray()
+    }
+
+    /** Base64 that tolerates missing padding and whitespace, but refuses nonsense. */
+    fun decodeBase64(text: String): ByteArray? {
+        val cleaned = buildString(text.length) {
+            for (ch in text) {
+                when (ch) {
+                    ' ', '\t', '\r', '\n' -> Unit
+                    in 'A'..'Z', in 'a'..'z', in '0'..'9', '+', '/', '=' -> append(ch)
+                    else -> return null
+                }
+            }
+        }
+        if (cleaned.isEmpty()) return ByteArray(0)
+        val body = cleaned.trimEnd('=')
+        if (body.length % 4 == 1) return null
+        val padded = body + "=".repeat((4 - body.length % 4) % 4)
+        return try {
+            Base64.getDecoder().decode(padded)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
+    private fun decodeQuotedPrintable(body: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream(body.size)
+        var i = 0
+        while (i < body.size) {
+            val b = body[i].toInt() and 0xFF
+            if (b == '='.code) {
+                if (i + 2 < body.size && body[i + 1] == 13.toByte() && body[i + 2] == 10.toByte()) {
+                    i += 3
+                    continue
+                }
+                if (i + 1 < body.size && body[i + 1] == 10.toByte()) {
+                    i += 2
+                    continue
+                }
+                if (i + 2 < body.size) {
+                    val hi = hex(body[i + 1].toInt().toChar())
+                    val lo = hex(body[i + 2].toInt().toChar())
+                    if (hi >= 0 && lo >= 0) {
+                        out.write(hi * 16 + lo)
+                        i += 3
+                        continue
+                    }
+                }
+            }
+            if (out.size() < MAX_PART_BYTES) out.write(b)
+            i++
+        }
+        return out.toByteArray()
+    }
+
+    private fun hex(ch: Char): Int = when (ch) {
+        in '0'..'9' -> ch - '0'
+        in 'A'..'F' -> ch - 'A' + 10
+        in 'a'..'f' -> ch - 'a' + 10
+        else -> -1
+    }
+
+    /** Splits a multipart body at lines `--boundary` and `--boundary--`. */
+    fun splitMultipart(body: ByteArray, boundary: String): List<ByteArray> {
+        val delimiter = "--$boundary".toByteArray(Charsets.ISO_8859_1)
+        val closing = "--$boundary--".toByteArray(Charsets.ISO_8859_1)
+        val parts = mutableListOf<ByteArray>()
+        var partStart = -1
+        var pos = 0
+        while (pos <= body.size) {
+            var lineEnd = pos
+            while (lineEnd < body.size && body[lineEnd] != 10.toByte()) lineEnd++
+            val next = if (lineEnd < body.size) lineEnd + 1 else body.size
+            var contentEnd = lineEnd
+            if (contentEnd > pos && body[contentEnd - 1] == 13.toByte()) contentEnd--
+            var trimmedEnd = contentEnd
+            while (trimmedEnd > pos && (body[trimmedEnd - 1] == 32.toByte() || body[trimmedEnd - 1] == 9.toByte())) trimmedEnd--
+            val length = trimmedEnd - pos
+            val isDelimiter = length == delimiter.size && startsWithAt(body, pos, delimiter)
+            val isClosing = length == closing.size && startsWithAt(body, pos, closing)
+            if (isDelimiter || isClosing) {
+                if (partStart >= 0) {
+                    var end = pos
+                    if (end >= partStart + 2 && body[end - 2] == 13.toByte() && body[end - 1] == 10.toByte()) {
+                        end -= 2
+                    } else if (end >= partStart + 1 && body[end - 1] == 10.toByte()) {
+                        end -= 1
+                    }
+                    if (end >= partStart) parts += body.copyOfRange(partStart, end)
+                }
+                if (isClosing) {
+                    partStart = -1
+                    break
+                }
+                partStart = next
+            }
+            if (lineEnd >= body.size) break
+            pos = next
+        }
+        if (partStart in 0 until body.size) parts += body.copyOfRange(partStart, body.size)
+        return parts
+    }
+
+    private fun startsWithAt(data: ByteArray, offset: Int, prefix: ByteArray): Boolean {
+        if (offset + prefix.size > data.size) return false
+        for (i in prefix.indices) if (data[offset + i] != prefix[i]) return false
+        return true
+    }
+}

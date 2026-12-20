@@ -1,0 +1,160 @@
+# How Letter works
+
+A plain-language guide to the app: what each part does and where it lives. File paths are
+inside `app/src/main/java/app/mail/letter/`.
+
+## The big picture
+
+Letter does not have a mail server of its own. It talks directly to the mail provider you
+already use, with two old, widely supported rules: **IMAP** for reading mail from the inbox and
+**SMTP** for sending mail. Both run inside a TLS connection, so the username, password and
+mail are encrypted on the way.
+
+Everything Letter keeps on the phone lives in one encrypted database. The key that opens it is
+itself locked by a key that Android Keystore made and will not export. Letter does not use any
+Google service: no Google sign-in, no Firebase, no push service.
+
+## Screens
+
+| Screen | What it does | File |
+| --- | --- | --- |
+| Welcome | Explains the three main points and opens the account form | `ui/setup/SetupScreen.kt` |
+| Add account | Email, app password, display name, IMAP and SMTP servers; checks both sign-ins | `ui/setup/SetupScreen.kt` |
+| Inbox and Sent | Search pill, sync and settings buttons, grouped message cards, pull to refresh, New message button | `ui/home/HomeScreen.kt` |
+| Message | Subject, sender, recipients, date, cleaned body, Reply and Reply all | `ui/message/MessageScreen.kt` |
+| Compose | To, Cc, Bcc, subject, body; Send; discard check | `ui/compose/ComposeScreen.kt` |
+| Settings | Account, sign out, WorkManager sync choices, notifications, last sync, security summary, version | `ui/settings/SettingsScreen.kt` |
+| App shell | Loading, storage error, welcome or signed-in screens, back stack, link handling | `ui/LetterApp.kt` |
+
+Shared pieces are in `ui/components/`: grouped cards and shapes (`Lists.kt`, `TopBars.kt`),
+the search pill and search field (`SearchPill.kt`), message rows and avatars (`MailRow.kt`),
+and the HTML text renderer (`MailHtmlView.kt`). Colours and Google Sans Flex are in
+`ui/theme/Theme.kt`, the same as Notes and Contacts.
+
+## Where the data work happens
+
+| Job | File |
+| --- | --- |
+| Shared objects, WorkManager worker, scheduler and notification | `background/SyncWorker.kt` |
+| Keystore wrapping for the database key and account passwords | `data/SecureStore.kt` |
+| Encrypted SQLCipher database and its queries | `data/LetterDatabase.kt` |
+| Sync, load, send, sign in and sign out | `data/MailRepository.kt` |
+| User settings and last sync result (DataStore) | `data/Settings.kt` |
+| IMAP connection and wire helpers | `mail/ImapClient.kt`, `mail/ImapWire.kt` |
+| SMTP connection and message building | `mail/SmtpClient.kt` |
+| MIME reader, encoded words, addresses | `mail/Mime.kt`, `mail/Addresses.kt` |
+| HTML cleaning and link checks | `mail/Html.kt` |
+| Reply, reply all and `mailto:` links | `mail/Reply.kt` |
+| TLS sockets | `mail/Net.kt` |
+| Provider server suggestions | `mail/Presets.kt` |
+| Everything the screens show | `ui/LetterViewModel.kt` |
+
+## Signing in
+
+You type your email address and a password or app password. Letter suggests IMAP and SMTP
+servers for common domains (Gmail, Outlook, Yahoo, iCloud, Fastmail, GMX, mail.com); any field
+can be edited. Before saving, Letter logs in to the IMAP server, finds the Sent mailbox, and
+logs in to the SMTP server. If either fails, nothing is saved and no password is kept.
+
+After the check passes, the password is encrypted with the Keystore key and stored in private
+app storage. The database passphrase is created the same way. Both are left out of Android
+backup because `allowBackup` is false and the data extraction rules exclude everything.
+
+OAuth sign-in is not in this version. Use an app password from your provider.
+
+## Sync and background work
+
+A sync opens a TLS connection, selects the Inbox and asks for all UIDs. It keeps the newest
+200. Headers, flags, size and server date are fetched in one request per 40 messages. Rows for
+messages that left the inbox are removed. If the server says the mailbox's UIDVALIDITY value
+changed, the local Inbox copy is cleared first because old UIDs now mean different messages.
+
+After headers are saved, Letter fetches full bodies for up to 25 recent messages under 1.5 MB
+each and 8 MB in total. These can be read offline. Older or larger messages (up to 8 MB) are
+fetched when you open them; anything over 8 MB is refused with a short notice.
+
+Background sync is a single periodic WorkManager job named `letter-inbox-sync`, about every
+15 minutes, with a network rule (any connection, or unmetered only). WorkManager uses Android's
+JobScheduler, so there is no push service, no always-on connection and no UnifiedPush. The
+first sync after adding an account only sets a baseline, so old mail does not cause a
+notification. Later syncs notify only when new mail arrived and you turned notifications on.
+The notification never shows who wrote or what the subject is. Tapping it opens the Inbox.
+
+## Reading mail safely
+
+A message body is parsed on a background thread. Letter reads the MIME tree up to a limited
+depth and number of parts, skips attachments, and keeps the best plain-text and HTML parts.
+Encoded words, base64 and quoted-printable are decoded with size caps.
+
+HTML is cleaned with a strict allowlist. Images, styles, scripts, frames, objects, forms, SVG,
+canvas, meta tags and every event attribute are removed. Links keep only `http`, `https` and
+`mailto`, and relative or other links lose their link. The app records whether anything remote
+was removed.
+
+The cleaned HTML is stored in the encrypted database and drawn by `MailHtmlView.kt` using
+Compose text spans. There is no WebView and no JavaScript engine. Headings, bold, italics,
+lists, quotes, tables and links are kept. Links open only after you tap them: web links go to
+your browser, and `mailto:` links open the compose screen. The scheme is checked twice: while
+cleaning and again before opening.
+
+Opening a message marks it read in the database and tells the server in the background. If that
+server update fails, the next sync shows the server's flag again; no mail is lost.
+
+## Sending mail
+
+Compose checks the recipient fields and splits them into addresses. Reply fills the sender (or,
+for your own Sent copy, its recipients), a `Re:` subject, a plain-text quote and the reply
+headers. Reply all keeps the other recipients and drops your own address.
+
+`OutgoingMail` builds a plain-text UTF-8 message. Names and subjects that are not plain ASCII
+are RFC 2047 encoded. Line breaks and control characters are removed from headers so no one
+can add a header through an address, subject or message ID. The body is base64 encoded. Bcc
+addresses go only to the SMTP envelope (`RCPT TO`), never into the message headers. Lines that
+start with a dot are doubled for SMTP DATA.
+
+Letter sends through SMTP over TLS with AUTH PLAIN or AUTH LOGIN. It only sends credentials
+after TLS is active. On success the message is saved in the local Sent folder; Letter then
+tries to append the same message to the server's Sent mailbox. If that append fails, the send
+still counts as done because the message already left.
+
+## What is stored
+
+The SQLCipher file `letter.db` holds three tables:
+
+- `accounts`: server settings and display name. No password.
+- `messages`: headers, flags, preview, cleaned body text and cleaned HTML. Local Sent messages
+  have no server UID.
+- `meta`: the first-sync baseline flag and the last seen UIDVALIDITY for the Inbox.
+
+The database uses `PRAGMA secure_delete = ON` so deleted rows are overwritten, and
+`PRAGMA cipher_memory_security = ON` to reduce secrets in swap. SQLCipher's own logging is
+turned off. DataStore holds only settings and the last sync time/error message.
+
+Signing out removes the account row, its messages and its saved password. Mail on the server
+is not touched. The database file itself stays, encrypted, and is reused if you add an account
+again.
+
+## Permissions
+
+| Permission | Why |
+| --- | --- |
+| Internet | IMAP and SMTP connections |
+| Network state | WorkManager waits for the network type you choose |
+| Notifications | Optional; asked only when you turn on new-mail notifications |
+| Wake lock, receive boot completed, foreground service | Added by the WorkManager library, not by Letter's own code, so a scheduled sync can run and be rescheduled after a reboot |
+| Dynamic receiver permission (signature level) | Added by AndroidX; only this app's signed copy can send it |
+
+There is no storage, contacts, location, camera or Google services permission. Screenshots and
+the recent-apps preview are blocked with `FLAG_SECURE`.
+
+## Tests
+
+Tests in `app/src/test` run on the computer. They cover MIME parsing, HTML cleaning and link
+checks, address parsing, IMAP wire helpers, message building and dot-stuffing, reply and
+mailto building, and provider presets. `ImapClientTest` and `SmtpClientTest` also run the real
+IMAP and SMTP clients against in-process TLS fake servers: implicit TLS and STARTTLS, AUTH
+PLAIN and LOGIN, wrong passwords, untrusted certificates, rejected recipients and chunked
+fetches. They run before every CI build.
+
+Dev builds trust user-installed CAs (release builds do not), so a test certificate can be
+installed on a test device to connect to a local fake server.

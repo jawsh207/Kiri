@@ -1,0 +1,51 @@
+package app.mail.letter.ui
+
+import android.content.Context
+import app.mail.letter.R
+import app.mail.letter.data.AppSettings
+import java.text.DateFormat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Date
+import java.util.Locale
+
+/** "14:05" today, "Yesterday", "3 Dec" this year, or "3 Dec 2024". */
+fun listTime(millis: Long, context: Context, now: Long = System.currentTimeMillis()): String {
+    if (millis <= 0) return ""
+    val zone = ZoneId.systemDefault()
+    val at = Instant.ofEpochMilli(millis).atZone(zone)
+    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    return when (at.toLocalDate()) {
+        today -> DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()).format(at)
+        today.minusDays(1) -> context.getString(R.string.section_yesterday)
+        else -> if (at.year == today.year) {
+            DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()).format(at)
+        } else {
+            DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault()).format(at)
+        }
+    }
+}
+
+/** Full local date and time for the message screen and quoted replies. */
+fun fullTime(millis: Long): String {
+    if (millis <= 0) return ""
+    return DateFormat.getDateTimeInstance(DateFormat.LONG, DateFormat.SHORT, Locale.getDefault()).format(Date(millis))
+}
+
+/** The Settings "Last sync" line: never, syncing, relative time, or the last error. */
+fun syncStatusText(settings: AppSettings, syncing: Boolean, context: Context, now: Long = System.currentTimeMillis()): String {
+    if (syncing) return context.getString(R.string.sync_working)
+    val error = settings.lastSyncError
+    if (!error.isNullOrBlank()) return context.getString(R.string.sync_failed_short, error)
+    val at = settings.lastSuccessAt
+    if (at <= 0L) return context.getString(R.string.sync_never)
+    val elapsed = (now - at).coerceAtLeast(0L)
+    val minutes = elapsed / 60_000L
+    return when {
+        minutes < 1 -> context.getString(R.string.sync_just_now)
+        minutes < 60 -> context.getString(R.string.sync_minutes_ago, minutes.toInt())
+        minutes < 24 * 60 -> context.getString(R.string.sync_hours_ago, (minutes / 60).toInt())
+        else -> context.getString(R.string.sync_days_ago, (minutes / (24 * 60)).toInt())
+    }
+}

@@ -1,0 +1,160 @@
+<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
+    <string name="app_name">Letter</string>
+
+    <!-- Common -->
+    <string name="back">Back</string>
+    <string name="cancel">Cancel</string>
+    <string name="ok">OK</string>
+    <string name="settings">Settings</string>
+    <string name="loading">Loading…</string>
+    <string name="retry">Try again</string>
+    <string name="send">Send</string>
+    <string name="sending">Sending…</string>
+    <string name="reply">Reply</string>
+    <string name="reply_all">Reply all</string>
+    <string name="discard">Discard</string>
+    <string name="keep_editing">Keep editing</string>
+
+    <!-- First run -->
+    <string name="setup_title">Welcome to Letter</string>
+    <string name="setup_body">Private email on your phone. Connect your existing mailbox in a minute.</string>
+    <string name="setup_point_services">No Google services</string>
+    <string name="setup_point_services_body">Works without Google Play services. No trackers, no Google sign-in and no push services.</string>
+    <string name="setup_point_encrypted">Encrypted on your phone</string>
+    <string name="setup_point_encrypted_body">Mail, account details and the database are encrypted on this device.</string>
+    <string name="setup_point_control">Your mail, your provider</string>
+    <string name="setup_point_control_body">Connects straight to your IMAP and SMTP servers over TLS.</string>
+    <string name="setup_add_account">Add account</string>
+
+    <!-- Add account -->
+    <string name="add_account_title">Add account</string>
+    <string name="section_account">Your account</string>
+    <string name="field_display_name">Display name (optional)</string>
+    <string name="field_email">Email address</string>
+    <string name="field_password">Password or app password</string>
+    <string name="show_password">Show password</string>
+    <string name="hide_password">Hide password</string>
+    <string name="password_note_generic">Use an app password if your provider offers one. Letter does not support OAuth sign-in yet.</string>
+    <string name="password_note_gmail">Gmail needs 2-step verification and an app password. Your normal Google password will not work.</string>
+    <string name="password_note_outlook">Outlook usually requires OAuth sign-in now. An app password may not work.</string>
+    <string name="password_note_app">Use an app-specific password from your provider. Your normal password may not work.</string>
+    <string name="section_servers">Mail servers</string>
+    <string name="server_note">Letter only connects over TLS. Ask your provider if you do not know these settings.</string>
+    <string name="imap_host">IMAP host</string>
+    <string name="imap_port">IMAP port</string>
+    <string name="imap_security">IMAP security</string>
+    <string name="smtp_host">SMTP host</string>
+    <string name="smtp_port">SMTP port</string>
+    <string name="smtp_security">SMTP security</string>
+    <string name="security_tls">TLS</string>
+    <string name="security_starttls">STARTTLS</string>
+    <string name="server_suggested">Use suggested settings</string>
+    <string name="error_email">Enter a valid email address.</string>
+    <string name="error_password">Enter your password.</string>
+    <string name="error_server">Enter both server names and valid ports.</string>
+    <string name="error_credentials">Could not sign in. Check the email address, password and server settings.</string>
+    <string name="error_network">Could not reach the mail server. Check your connection and server settings.</string>
+    <string name="error_certificate">The server\'s security certificate could not be verified.</string>
+    <string name="error_protocol">The mail server gave an unexpected answer.</string>
+    <string name="error_generic">Something went wrong. Try again.</string>
+    <string name="adding_account">Checking servers…</string>
+
+    <!-- Home -->
+    <string name="tab_inbox">Inbox</string>
+    <string name="tab_sent">Sent</string>
+    <string name="search_inbox">Search inbox</string>
+    <string name="search_sent">Search sent mail</string>
+    <string name="clear_search">Clear search</string>
+    <string name="sync_now">Sync now</string>
+    <string name="new_message">New message</string>
+    <string name="section_today">Today</string>
+    <string name="section_yesterday">Yesterday</string>
+    <string name="section_earlier">Earlier</string>
+    <string name="inbox_empty_title">Your inbox is empty</string>
+    <string name="inbox_empty_body">New mail will appear here. Pull down to check again.</string>
+    <string name="sent_empty_title">No sent messages yet</string>
+    <string name="sent_empty_body">Messages you send from Letter show up here.</string>
+    <string name="no_results_title">No matching messages</string>
+    <string name="no_results_body">Try a different word, or clear the search.</string>
+    <string name="sync_failed_title">Could not sync mail</string>
+    <string name="to_prefix">To: %1$s</string>
+    <string name="no_subject">(No subject)</string>
+    <string name="no_sender">Unknown sender</string>
+    <string name="message_sent">Message sent</string>
+    <string name="unread">Unread</string>
+    <string name="starred">Starred</string>
+    <string name="no_recipient">(No recipient)</string>
+    <string name="storage_error">Letter could not open its encrypted storage.</string>
+    <string name="storage_error_body">Close the app and open it again. If this keeps happening, clear Letter\'s storage in system settings and add your account again.</string>
+
+    <!-- Message -->
+    <string name="message_title">Message</string>
+    <string name="message_to">to %1$s</string>
+    <string name="message_cc">cc %1$s</string>
+    <string name="message_loading">Loading message…</string>
+    <string name="message_body_error">Could not load this message.</string>
+    <string name="message_no_body">This message has no text.</string>
+    <string name="message_too_large">This message is too large to load safely.</string>
+    <string name="remote_blocked_note">Remote images and other content were blocked.</string>
+    <string name="scripts_blocked_note">HTML was cleaned. Scripts and remote content are blocked.</string>
+    <string name="link_failed">No app found to open this link.</string>
+    <string name="message_reply_label">On %1$s, %2$s wrote:</string>
+
+    <!-- Compose -->
+    <string name="compose_title">New message</string>
+    <string name="field_to">To</string>
+    <string name="field_cc">Cc</string>
+    <string name="field_bcc">Bcc</string>
+    <string name="field_subject">Subject</string>
+    <string name="show_cc_bcc">Cc/Bcc</string>
+    <string name="field_body">Write your message</string>
+    <string name="error_recipients">Enter at least one valid email address in To, Cc or Bcc.</string>
+    <string name="error_address">Check the email addresses. Separate them with commas.</string>
+    <string name="error_send">Could not send this message. Check your connection and try again.</string>
+    <string name="discard_title">Discard this message?</string>
+    <string name="discard_body">Your message has not been sent.</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="section_mailbox">Mailbox</string>
+    <string name="servers_title">Mail servers</string>
+    <string name="account_servers">IMAP %1$s · SMTP %2$s</string>
+    <string name="settings_sign_out">Sign out</string>
+    <string name="settings_sign_out_summary">Remove this account and all mail saved on this phone.</string>
+    <string name="sign_out_title">Sign out?</string>
+    <string name="sign_out_body">The account and all mail saved on this phone will be removed. Mail on the server stays.</string>
+    <string name="section_sync">Background sync</string>
+    <string name="settings_background_title">Sync in the background</string>
+    <string name="settings_background_summary">WorkManager checks for new mail about every 15 minutes. No Google services are needed.</string>
+    <string name="settings_wifi_title">Only on unmetered networks</string>
+    <string name="settings_wifi_summary">Wait for Wi-Fi or another connection without a usage limit.</string>
+    <string name="settings_notify_title">Notify for new mail</string>
+    <string name="settings_notify_summary">Shows a private notification with no sender or subject.</string>
+    <string name="settings_notify_blocked">Notifications are blocked in system settings.</string>
+    <string name="sync_last_title">Last sync</string>
+    <string name="sync_never">Not yet</string>
+    <string name="sync_working">Syncing now…</string>
+    <string name="sync_failed_short">Failed. %1$s</string>
+    <string name="sync_just_now">Synced just now</string>
+    <string name="sync_minutes_ago">Synced %1$d minutes ago</string>
+    <string name="sync_hours_ago">Synced %1$d hours ago</string>
+    <string name="sync_days_ago">Synced %1$d days ago</string>
+    <string name="section_security">Security</string>
+    <string name="security_storage_title">Encrypted storage</string>
+    <string name="security_storage_summary">Mail, account details and the database are encrypted on this phone.</string>
+    <string name="security_html_title">Remote content blocked</string>
+    <string name="security_html_summary">HTML is cleaned and drawn by the app. No WebView is used.</string>
+    <string name="security_tls_title">Secure connections</string>
+    <string name="security_tls_summary">TLS 1.2 or newer with system certificate checks.</string>
+    <string name="security_gms_title">No Google services</string>
+    <string name="security_gms_summary">No trackers, no Google sign-in and no push services.</string>
+    <string name="section_about">About</string>
+    <string name="about_title">Letter</string>
+    <string name="about_body">Version %1$s · Apache 2.0 license</string>
+
+    <!-- Notifications -->
+    <string name="notification_channel_name">New mail</string>
+    <string name="notification_title">New mail</string>
+    <string name="notification_one">You have a new message.</string>
+    <string name="notification_many">You have %1$d new messages.</string>
+</resources>

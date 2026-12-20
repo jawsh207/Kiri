@@ -1,0 +1,24 @@
+# The Zapstore listing (zapstore.dev). New releases come from this repository's GitHub releases:
+# Zapstore reads each release's notes and its signed letter-release.apk. Change `repository`
+# below if the GitHub repository has a different URL.
+repository: https://github.com/jawsh207/Letter
+release_filter: '^v[0-9]+\.[0-9]+\.[0-9]+$'
+match: '^letter-release\.apk$'
+
+summary: Private email over IMAP and SMTP, encrypted on the phone, without Google services
+description: |
+  A secure email client for Android 12 and up. Letter connects straight to your own IMAP and
+  SMTP servers over TLS, so it works on phones without Google Play services. Background sync
+  uses WorkManager only; there is no UnifiedPush, no FCM and no push service.
+
+  - **Encrypted storage**: the database is encrypted with SQLCipher and a key held by Android
+    Keystore. Account passwords are wrapped the same way.
+  - **Safe reading**: HTML is cleaned and drawn by the app itself, with no WebView. Remote
+    images, scripts and styles are blocked. Links open only after a tap.
+  - **WorkManager sync**: about every 15 minutes, on any network or unmetered only. Optional
+    private notifications never show the sender or subject.
+  - Same look as Notes and Contacts: Material 3 Expressive, wallpaper colours, Google Sans Flex.
+  - No trackers, no Google sign-in, no Google services, Apache 2.0.
+license: Apache-2.0
+website: https://github.com/jawsh207/Letter
+tags: [email, imap, smtp, privacy, security, material-you, no-google]

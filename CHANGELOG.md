@@ -1,0 +1,22 @@
+# Changelog
+
+All notable changes to Letter are listed here. Releases use the version from `version.txt`.
+
+## 0.1.0
+
+First working version.
+
+- Add one mail account with IMAP and SMTP over TLS (implicit TLS or STARTTLS), with server
+  suggestions for common providers and a sign-in check before saving.
+- Inbox sync with the newest 200 headers, flags, offline bodies for recent small mail, and
+  on-demand loading for older mail.
+- Read messages with native Compose text for cleaned HTML. Remote content, scripts, forms,
+  styles and frames are removed; links must use http, https or mailto.
+- Write, reply and reply all over SMTP TLS, with a copy in Sent and a best-effort append to the
+  server's Sent mailbox.
+- Search cached mail, pull to refresh, and sync in the background with WorkManager only
+  (no UnifiedPush, no FCM).
+- Optional private notifications that never show sender, subject or body.
+- Encrypted database (SQLCipher) with a Keystore-wrapped key; Keystore-wrapped account
+  passwords; no Android backup or device transfer; screenshots blocked.
+- Apache 2.0 license, NOTICE, Google Sans Flex OFL text, unit tests and a GitHub Actions build.

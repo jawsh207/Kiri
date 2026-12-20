@@ -1,0 +1,4 @@
+<resources>
+    <!-- Ink blue, behind the white envelope glyph. -->
+    <color name="ic_launcher_background">#3B63D8</color>
+</resources>

@@ -1,0 +1,243 @@
+package app.mail.letter.mail
+
+import app.mail.letter.data.TlsMode
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+/**
+ * Tests [ImapClient] against [FakeImapServer] over real TLS sockets. These catch protocol
+ * mistakes (literal handling, tags, chunking, STARTTLS ordering, login quoting) before a run
+ * on a phone or a real mail server.
+ */
+class ImapClientTest {
+    private val user = FakeImapServer.USER
+    private val password = FakeImapServer.PASSWORD
+
+    private fun expectKind(kind: MailErrorKind, block: () -> Unit) {
+        try {
+            block()
+            fail("Expected MailException($kind)")
+        } catch (error: MailException) {
+            assertEquals(kind, error.kind)
+        }
+    }
+
+    @Test
+    fun implicitTlsFullSessionFetchesReadsMarksAndAppends() {
+        FakeImapServer(TlsMode.Implicit).use { server ->
+            server.sentMailbox = "Sent Items"
+            val rawOne = "From: Alice <alice@example.com>\r\nTo: me@example.com\r\nSubject: Hello there\r\nDate: Tue, 17 Jun 2025 10:30:00 +0000\r\nMessage-ID: <one@example.com>\r\n\r\nFirst body ✓\r\n"
+            val rawTwo = "From: Bob <bob@example.com>\r\nTo: me@example.com\r\nSubject: Second =?UTF-8?B?8J+YgA==?=\r\nMessage-ID: <two@example.com>\r\n\r\nSecond body\r\n"
+            val rawThree = "From: Carol <carol@example.com>\r\nTo: me@example.com\r\nSubject: Third\r\n\r\nThird body\r\n"
+            server.addMessage(5, rawOne, setOf("\\Seen", "\\Flagged"), "17-Jun-2025 10:30:00 +0000")
+            server.addMessage(9, rawTwo, emptySet(), "18-Jun-2025 11:00:00 +0000")
+            server.addMessage(12, rawThree, emptySet(), "19-Jun-2025 12:00:00 +0000")
+
+            val account = TestTls.account("localhost", server.port, TlsMode.Implicit)
+            val sentCopy = "Subject: Re: Hello there\r\n\r\nMy reply\r\n.Leading dot line\r\n".toByteArray(Charsets.ISO_8859_1)
+            ImapClient(account, password, TestTls.sockets()).use { imap ->
+                imap.connect()
+                assertEquals("Sent Items", imap.findSentFolder())
+
+                val info = imap.select("INBOX")
+                assertEquals(3, info.exists)
+                assertEquals(42L, info.uidValidity)
+
+                val uids = imap.searchAll()
+                assertEquals(listOf(5L, 9L, 12L), uids)
+
+                val headers = imap.fetchHeaders(uids)
+                assertEquals(listOf(5L, 9L, 12L), headers.map { it.uid })
+                val first = headers.first { it.uid == 5L }
+                assertEquals(setOf("\\SEEN", "\\FLAGGED"), first.flags)
+                assertEquals(rawOne.toByteArray(Charsets.ISO_8859_1).size.toLong(), first.sizeBytes)
+                assertEquals("17-Jun-2025 10:30:00 +0000", first.internalDate)
+                val parsed = MimeParser.parseHeaders(first.headerBytes)
+                assertEquals("Alice", parsed.fromName)
+                assertEquals("alice@example.com", parsed.fromAddress)
+                assertEquals("Hello there", parsed.subject)
+                assertEquals("<one@example.com>", parsed.messageId)
+
+                val second = headers.first { it.uid == 9L }
+                val parsedTwo = MimeParser.parseHeaders(second.headerBytes)
+                assertEquals("Second \uD83D\uDE00", parsedTwo.subject)
+
+                // PEEK fetch returns the exact stored bytes.
+                val bodies = imap.fetchBodies(listOf(9L))
+                assertEquals(1, bodies.size)
+                assertEquals(9L, bodies.first().uid)
+                assertArrayEquals(rawTwo.toByteArray(Charsets.ISO_8859_1), bodies.first().bytes)
+
+                // The client never sent STORE with \Seen before markSeen.
+                assertFalse(server.commands.any { it.contains("STORE") })
+                imap.markSeen(9L)
+                assertTrue(server.messages.first { it.uid == 9L }.flags.contains("\\Seen"))
+                assertTrue(server.messages.first { it.uid == 5L }.flags.contains("\\Seen"))
+                assertFalse(server.messages.first { it.uid == 12L }.flags.contains("\\Seen"))
+
+                imap.append("Sent Items", sentCopy)
+                assertEquals(1, server.appended.size)
+                assertArrayEquals(sentCopy, server.appended.first())
+            }
+            assertTrue("LOGOUT must be sent on close", server.awaitCommand("LOGOUT"))
+            assertTrue("login must happen over TLS", server.loginOverTls == true)
+            assertEquals(listOf(password), server.loginPasswords.toList())
+            assertTrue(server.commands.first { it.contains("UID FETCH") && it.contains("HEADER.FIELDS") }.contains("BODY.PEEK[HEADER.FIELDS"))
+            assertTrue(server.commands.any { it.contains("UID FETCH") && it.contains("BODY.PEEK[]") })
+            server.assertOk()
+        }
+    }
+
+    @Test
+    fun startTlsIsNegotiatedBeforeLoginAndPassword() {
+        FakeImapServer(TlsMode.StartTls).use { server ->
+            server.addMessage(1, "From: a@example.com\r\nSubject: Hi\r\n\r\nBody\r\n")
+            val account = TestTls.account("localhost", server.port, TlsMode.StartTls)
+            ImapClient(account, password, TestTls.sockets()).use { imap ->
+                imap.connect()
+                assertEquals(listOf(1L), imap.searchAll())
+            }
+            assertTrue("TLS must be active before LOGIN", server.loginOverTls == true)
+            assertFalse("No plaintext LOGIN may be tried first", server.plaintextLoginRefused)
+            assertTrue(server.tlsActive)
+            server.assertOk()
+        }
+    }
+
+    @Test
+    fun wrongPasswordIsReportedAsAuthError() {
+        FakeImapServer(TlsMode.Implicit).use { server ->
+            val account = TestTls.account("localhost", server.port, TlsMode.Implicit)
+            expectKind(MailErrorKind.Auth) {
+                ImapClient(account, "wrong-password", TestTls.sockets()).use { it.connect() }
+            }
+        }
+    }
+
+    @Test
+    fun passwordWithQuotesAndSpacesIsQuotedCorrectly() {
+        FakeImapServer(TlsMode.Implicit).use { server ->
+            server.password = "p a\"s\\s word"
+            server.addMessage(1, "From: a@example.com\r\nSubject: Hi\r\n\r\nBody\r\n")
+            val account = TestTls.account("localhost", server.port, TlsMode.Implicit)
+            ImapClient(account, server.password, TestTls.sockets()).use { imap ->
+                imap.connect()
+                assertEquals(listOf(1L), imap.searchAll())
+            }
+            assertEquals(listOf(server.password), server.loginPasswords.toList())
+            server.assertOk()
+        }
+    }
+
+    @Test
+    fun hostnameMismatchIsCertificateError() {
+        FakeImapServer(TlsMode.Implicit, wrongHostContext = TestTls.serverContext(wrongHost = true)).use { server ->
+            val account = TestTls.account("localhost", server.port, TlsMode.Implicit)
+            expectKind(MailErrorKind.Certificate) {
+                ImapClient(account, password, TestTls.sockets()).use { it.connect() }
+            }
+        }
+    }
+
+    @Test
+    fun untrustedCertificateIsCertificateError() {
+        FakeImapServer(TlsMode.Implicit).use { server ->
+            val account = TestTls.account("localhost", server.port, TlsMode.Implicit)
+            // The client does not trust the test certificate when it only has the system store.
+            expectKind(MailErrorKind.Certificate) {
+                ImapClient(account, password, SecureSocket).use { it.connect() }
+            }
+        }
+    }
+
+    @Test
+    fun serverThatClosesImmediatelyIsNetworkError() {
+        java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { silent ->
+            val account = TestTls.account("localhost", silent.localPort, TlsMode.StartTls)
+            val thread = Thread {
+                runCatching { silent.accept().close() }
+            }.apply { isDaemon = true; start() }
+            expectKind(MailErrorKind.Network) {
+                ImapClient(account, password, TestTls.sockets()).use { it.connect() }
+            }
+            thread.join(1000)
+        }
+    }
+
+    @Test
+    fun fetchHeadersSplitsLargeUidListsIntoChunks() {
+        FakeImapServer(TlsMode.Implicit).use { server ->
+            val uids = (1L..45L).toList()
+            for (uid in uids) server.addMessage(uid, "From: a@example.com\r\nSubject: Message $uid\r\n\r\nBody $uid\r\n")
+            val account = TestTls.account("localhost", server.port, TlsMode.Implicit)
+            ImapClient(account, password, TestTls.sockets()).use { imap ->
+                imap.connect()
+                imap.select("INBOX")
+                val headers = imap.fetchHeaders(uids)
+                assertEquals(45, headers.size)
+                assertEquals(uids, headers.map { it.uid })
+                val fetches = server.commands.filter { it.contains("UID FETCH") }
+                assertEquals(2, fetches.size)
+                assertTrue(fetches[0].contains("1,2,3,"))
+                assertTrue(fetches[1], fetches[1].trim().endsWith("UID FETCH 41,42,43,44,45 (UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES)])"))
+            }
+            server.assertOk()
+        }
+    }
+
+    @Test
+    fun serverNoOnSelectIsProtocolError() {
+        FakeImapServer(TlsMode.Implicit).use { server ->
+            val account = TestTls.account("localhost", server.port, TlsMode.Implicit)
+            ImapClient(account, password, TestTls.sockets()).use { imap ->
+                imap.connect()
+                server.scriptedReject = true
+                expectKind(MailErrorKind.Protocol) { imap.select("INBOX") }
+            }
+        }
+    }
+
+    @Test
+    fun oversizedLiteralIsRejectedAsTooLarge() {
+        val context = TestTls.serverContext()
+        val listener = context.serverSocketFactory.createServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")) as javax.net.ssl.SSLServerSocket
+        val thread = Thread {
+            runCatching {
+                val socket = listener.accept() as javax.net.ssl.SSLSocket
+                val wire = Wire(socket)
+                wire.write("* OK Fake ready\r\n")
+                while (true) {
+                    val line = wire.readLine() ?: break
+                    val tag = line.substringBefore(' ')
+                    when {
+                        line.contains("CAPABILITY") -> wire.write("* CAPABILITY IMAP4rev1\r\n$tag OK done\r\n")
+                        line.contains("LOGIN") -> wire.write("$tag OK logged in\r\n")
+                        line.contains("SELECT") -> wire.write("* 1 EXISTS\r\n$tag OK selected\r\n")
+                        line.contains("UID FETCH") -> {
+                            wire.write("* 1 FETCH (UID 1 BODY[] {20000000}\r\n")
+                            Thread.sleep(200)
+                            break
+                        }
+                        line.contains("LOGOUT") -> { wire.write("$tag OK bye\r\n"); break }
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        try {
+            val account = TestTls.account("localhost", listener.localPort, TlsMode.Implicit)
+            ImapClient(account, password, TestTls.sockets()).use { imap ->
+                imap.connect()
+                imap.select("INBOX")
+                expectKind(MailErrorKind.TooLarge) { imap.fetchBodies(listOf(1L)) }
+            }
+        } finally {
+            runCatching { listener.close() }
+            thread.join(1000)
+        }
+    }
+}
