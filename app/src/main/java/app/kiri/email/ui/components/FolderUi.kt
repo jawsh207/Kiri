@@ -1,6 +1,5 @@
 package app.kiri.email.ui.components
 
-import androidx.annotation.StringRes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Archive
@@ -9,53 +8,65 @@ import androidx.compose.material.icons.outlined.Drafts
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Report
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import app.kiri.email.R
 import app.kiri.email.data.Folder
 
-@StringRes
-fun Folder.labelRes(): Int = when (this) {
-    Folder.Inbox -> R.string.tab_inbox
-    Folder.Sent -> R.string.tab_sent
-    Folder.Outbox -> R.string.folder_outbox
-    Folder.Archive -> R.string.folder_archive
-    Folder.Drafts -> R.string.folder_drafts
-    Folder.Spam -> R.string.folder_spam
-    Folder.Trash -> R.string.folder_trash
+private fun standardLabelRes(folder: Folder): Int? = when (folder.key) {
+    Folder.Inbox.key -> R.string.tab_inbox
+    Folder.Sent.key -> R.string.tab_sent
+    Folder.Outbox.key -> R.string.folder_outbox
+    Folder.Archive.key -> R.string.folder_archive
+    Folder.Drafts.key -> R.string.folder_drafts
+    Folder.Spam.key -> R.string.folder_spam
+    Folder.Trash.key -> R.string.folder_trash
+    else -> null
 }
 
-fun Folder.icon(): ImageVector = when (this) {
-    Folder.Inbox -> Icons.Outlined.Inbox
-    Folder.Sent -> Icons.AutoMirrored.Outlined.Send
-    Folder.Outbox -> Icons.AutoMirrored.Outlined.Send
-    Folder.Archive -> Icons.Outlined.Archive
-    Folder.Drafts -> Icons.Outlined.Drafts
-    Folder.Spam -> Icons.Outlined.Report
-    Folder.Trash -> Icons.Outlined.Delete
+@Composable
+fun Folder.title(): String =
+    standardLabelRes(this)?.let { stringResource(it) } ?: title ?: key
+
+fun Folder.icon(): ImageVector = when (key) {
+    Folder.Inbox.key -> Icons.Outlined.Inbox
+    Folder.Sent.key -> Icons.AutoMirrored.Outlined.Send
+    Folder.Outbox.key -> Icons.AutoMirrored.Outlined.Send
+    Folder.Archive.key -> Icons.Outlined.Archive
+    Folder.Drafts.key -> Icons.Outlined.Drafts
+    Folder.Spam.key -> Icons.Outlined.Report
+    Folder.Trash.key -> Icons.Outlined.Delete
+    else -> Icons.Outlined.Folder
 }
 
-@StringRes
-fun Folder.emptyTitleRes(): Int = when (this) {
-    Folder.Inbox -> R.string.inbox_empty_title
-    Folder.Sent -> R.string.sent_empty_title
-    Folder.Outbox -> R.string.outbox_empty_title
-    Folder.Archive -> R.string.archive_empty_title
-    Folder.Drafts -> R.string.drafts_empty_title
-    Folder.Spam -> R.string.spam_empty_title
-    Folder.Trash -> R.string.trash_empty_title
+private fun standardEmptyTitleRes(folder: Folder): Int? = when (folder.key) {
+    Folder.Inbox.key -> R.string.inbox_empty_title
+    Folder.Sent.key -> R.string.sent_empty_title
+    Folder.Outbox.key -> R.string.outbox_empty_title
+    Folder.Archive.key -> R.string.archive_empty_title
+    Folder.Drafts.key -> R.string.drafts_empty_title
+    Folder.Spam.key -> R.string.spam_empty_title
+    Folder.Trash.key -> R.string.trash_empty_title
+    else -> null
 }
 
-@StringRes
-fun Folder.emptyBodyRes(): Int = when (this) {
-    Folder.Inbox -> R.string.inbox_empty_body
-    Folder.Sent -> R.string.sent_empty_body
-    Folder.Outbox -> R.string.outbox_empty_body
-    Folder.Archive -> R.string.archive_empty_body
-    Folder.Drafts -> R.string.drafts_empty_body
-    Folder.Spam -> R.string.spam_empty_body
-    Folder.Trash -> R.string.trash_empty_body
+private fun standardEmptyBodyRes(folder: Folder): Int? = when (folder.key) {
+    Folder.Inbox.key -> R.string.inbox_empty_body
+    Folder.Sent.key -> R.string.sent_empty_body
+    Folder.Outbox.key -> R.string.outbox_empty_body
+    Folder.Archive.key -> R.string.archive_empty_body
+    Folder.Drafts.key -> R.string.drafts_empty_body
+    Folder.Spam.key -> R.string.spam_empty_body
+    Folder.Trash.key -> R.string.trash_empty_body
+    else -> null
 }
 
-/** Folders in the middle tab, in order. */
-val OTHER_FOLDERS = listOf(Folder.Outbox, Folder.Archive, Folder.Drafts, Folder.Spam, Folder.Trash)
+@Composable
+fun Folder.emptyTitle(): String =
+    standardEmptyTitleRes(this)?.let { stringResource(it) } ?: stringResource(R.string.folder_empty_title)
 
+@Composable
+fun Folder.emptyBody(): String =
+    standardEmptyBodyRes(this)?.let { stringResource(it) } ?: stringResource(R.string.folder_empty_body)

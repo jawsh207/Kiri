@@ -84,6 +84,7 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
                 from_address TEXT NOT NULL,
                 to_addrs TEXT NOT NULL,
                 cc_addrs TEXT NOT NULL,
+                bcc_addrs TEXT NOT NULL DEFAULT '',
                 subject TEXT NOT NULL,
                 preview TEXT NOT NULL,
                 date_millis INTEGER NOT NULL,
@@ -105,7 +106,7 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_list ON messages(account_id, folder, date_millis)")
         db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_uid ON messages(account_id, folder, uid) WHERE uid IS NOT NULL")
         db.execSQL("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
-        db.version = 4
+        db.version = 5
     }
 
     // ---- Accounts ------------------------------------------------------------------------
@@ -156,7 +157,11 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
         try {
             db.delete("messages", "account_id = ?", arrayOf(accountId))
             db.delete("accounts", "id = ?", arrayOf(accountId))
-            db.delete("meta", "key = ? OR key LIKE ? OR key LIKE ?", arrayOf("baseline_$accountId", "uidvalidity_${accountId}_%", "folder_${accountId}_%"))
+            db.delete(
+                "meta",
+                "key = ? OR key LIKE ? OR key LIKE ? OR key = ?",
+                arrayOf("baseline_$accountId", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId"),
+            )
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -182,7 +187,7 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
     @Synchronized
     fun cachedUids(accountId: String, folder: Folder): Map<Long, CachedUid> {
         val out = LinkedHashMap<Long, CachedUid>()
-        db.rawQuery("SELECT uid, has_body FROM messages WHERE account_id = ? AND folder = ? AND uid IS NOT NULL", arrayOf(accountId, folder.name)).use { cursor ->
+        db.rawQuery("SELECT uid, has_body FROM messages WHERE account_id = ? AND folder = ? AND uid IS NOT NULL", arrayOf(accountId, folder.key)).use { cursor ->
             while (cursor.moveToNext()) {
                 val uid = cursor.getLong(0)
                 out[uid] = CachedUid(uid, cursor.getInt(1) != 0)
@@ -222,7 +227,7 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
                 db.execSQL(
                     sql,
                     arrayOf<Any?>(
-                        row.id, row.accountId, row.folder.name, row.uid, row.fromName, row.fromAddress, row.to, row.cc,
+                        row.id, row.accountId, row.folder.key, row.uid, row.fromName, row.fromAddress, row.to, row.cc,
                         row.subject, row.dateMillis, if (row.read) 1 else 0, if (row.starred) 1 else 0,
                         row.messageId, row.inReplyTo, row.references, row.sizeBytes,
                     ),
@@ -247,7 +252,7 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
         if (uids.isEmpty()) return
         db.beginTransaction()
         try {
-            for (uid in uids) db.delete("messages", "account_id = ? AND folder = ? AND uid = ?", arrayOf(accountId, folder.name, uid.toString()))
+            for (uid in uids) db.delete("messages", "account_id = ? AND folder = ? AND uid = ?", arrayOf(accountId, folder.key, uid.toString()))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -268,7 +273,7 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
 
     @Synchronized
     fun clearFolder(accountId: String, folder: Folder) {
-        db.delete("messages", "account_id = ? AND folder = ?", arrayOf(accountId, folder.name))
+        db.delete("messages", "account_id = ? AND folder = ?", arrayOf(accountId, folder.key))
     }
 
     @Synchronized
@@ -277,7 +282,7 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
         val values = ContentValues().apply {
             put("id", id)
             put("account_id", sent.accountId)
-            put("folder", Folder.Sent.name)
+            put("folder", Folder.Sent.key)
             putNull("uid")
             put("from_name", sent.fromName)
             put("from_address", sent.fromAddress)
@@ -303,6 +308,76 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
         return id
     }
 
+    /** Saves a local draft in the Drafts folder. Returns the row id for later updates. */
+    @Synchronized
+    fun saveDraft(accountId: String, draftId: String?, fromName: String, fromAddress: String, seed: ComposeSeed, dateMillis: Long): String {
+        val folderKey = Folder.Drafts.key
+        val existing = draftId != null && db.rawQuery(
+            "SELECT 1 FROM messages WHERE id = ? AND account_id = ? AND folder = ? AND uid IS NULL",
+            arrayOf(draftId, accountId, folderKey),
+        ).use { it.moveToFirst() }
+        val id = if (existing) draftId!! else UUID.randomUUID().toString()
+        val subject = seed.subject.replace('\n', ' ').replace('\r', ' ').trim()
+        val preview = seed.body.replace(Regex("\\s+"), " ").trim().take(160)
+        val values = ContentValues().apply {
+            put("account_id", accountId)
+            put("folder", folderKey)
+            putNull("uid")
+            put("from_name", fromName)
+            put("from_address", fromAddress)
+            put("to_addrs", seed.to)
+            put("cc_addrs", seed.cc)
+            put("bcc_addrs", seed.bcc)
+            put("subject", subject)
+            put("preview", preview)
+            put("date_millis", dateMillis)
+            put("read", 1)
+            put("starred", 0)
+            put("has_body", 1)
+            put("has_html", 0)
+            put("remote_blocked", 0)
+            put("message_id", "")
+            put("in_reply_to", seed.inReplyTo)
+            put("refs", seed.references)
+            put("size_bytes", seed.body.toByteArray(Charsets.UTF_8).size.toLong())
+            put("body_text", seed.body)
+            put("body_html", "")
+            put("remote_images", "")
+        }
+        if (existing) {
+            db.update("messages", values, "id = ?", arrayOf(id))
+        } else {
+            values.put("id", id)
+            db.insertOrThrow("messages", null, values)
+        }
+        return id
+    }
+
+    @Synchronized
+    fun draftSeed(id: String): ComposeSeed? {
+        db.rawQuery(
+            "SELECT to_addrs, cc_addrs, bcc_addrs, subject, body_text, in_reply_to, refs FROM messages WHERE id = ? AND folder = ? AND uid IS NULL",
+            arrayOf(id, Folder.Drafts.key),
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) return null
+            return ComposeSeed(
+                to = cursor.getString(0),
+                cc = cursor.getString(1),
+                bcc = cursor.getString(2),
+                subject = cursor.getString(3),
+                body = cursor.getString(4),
+                inReplyTo = cursor.getString(5),
+                references = cursor.getString(6),
+                draftId = id,
+            )
+        }
+    }
+
+    @Synchronized
+    fun deleteLocalDraft(id: String) {
+        db.delete("messages", "id = ? AND folder = ? AND uid IS NULL", arrayOf(id, Folder.Drafts.key))
+    }
+
     // ---- Reading -------------------------------------------------------------------------
 
     private val summaryColumns =
@@ -317,7 +392,7 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
         val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }.take(8)
         // A String array picks rawQuery(String, String[]). The Object... overload does not bind
         // correctly on SQLCipher for Android (empty result or datatype mismatch on device).
-        val args = mutableListOf<String>(accountId, folder.name)
+        val args = mutableListOf<String>(accountId, folder.key)
         val filter = StringBuilder("account_id = ? AND folder = ?")
         for (word in words) {
             filter.append(" AND (instr(lower(subject), ?) > 0 OR instr(lower(from_name), ?) > 0 OR instr(lower(from_address), ?) > 0 OR instr(lower(to_addrs), ?) > 0 OR instr(lower(cc_addrs), ?) > 0 OR instr(lower(preview), ?) > 0)")
@@ -359,7 +434,7 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
     private fun Cursor.toSummary(): MessageSummary = MessageSummary(
         id = getString(getColumnIndexOrThrow("id")),
         accountId = getString(getColumnIndexOrThrow("account_id")),
-        folder = Folder.valueOf(getString(getColumnIndexOrThrow("folder"))),
+        folder = Folder.fromKey(getString(getColumnIndexOrThrow("folder"))),
         uid = if (isNull(getColumnIndexOrThrow("uid"))) null else getLong(getColumnIndexOrThrow("uid")),
         fromName = getString(getColumnIndexOrThrow("from_name")),
         fromAddress = getString(getColumnIndexOrThrow("from_address")),
@@ -441,19 +516,26 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
                 } finally {
                     database.endTransaction()
                 }
-            } else if (database.version < 4) {
+            } else {
                 database.beginTransaction()
                 try {
-                    if (database.version < 2) {
-                        database.execSQL("ALTER TABLE messages ADD COLUMN remote_images TEXT NOT NULL DEFAULT ''")
+                    if (database.version < 4) {
+                        if (database.version < 2) {
+                            database.execSQL("ALTER TABLE messages ADD COLUMN remote_images TEXT NOT NULL DEFAULT ''")
+                        }
+                        // Version 4 keeps the original HTML styles for the WebView. Drop bodies
+                        // cleaned by older versions so they load again on demand.
+                        database.execSQL(
+                            "UPDATE messages SET has_body = 0, has_html = 0, remote_blocked = 0, body_text = '', body_html = '', remote_images = '' WHERE folder = ?",
+                            arrayOf(Folder.Inbox.key),
+                        )
+                        database.version = 4
                     }
-                    // Version 4 keeps the original HTML styles for the WebView. Drop bodies
-                    // cleaned by older versions so they load again on demand.
-                    database.execSQL(
-                        "UPDATE messages SET has_body = 0, has_html = 0, remote_blocked = 0, body_text = '', body_html = '', remote_images = '' WHERE folder = ?",
-                        arrayOf(Folder.Inbox.name),
-                    )
-                    database.version = 4
+                    if (database.version < 5) {
+                        // Version 5 stores Bcc for local drafts so editing keeps every recipient.
+                        database.execSQL("ALTER TABLE messages ADD COLUMN bcc_addrs TEXT NOT NULL DEFAULT ''")
+                        database.version = 5
+                    }
                     database.setTransactionSuccessful()
                 } finally {
                     database.endTransaction()

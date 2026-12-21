@@ -39,20 +39,35 @@ data class AccountForm(
 
 /**
  * Message folders. Inbox, Archive, Drafts, Spam and Trash sync with the server. Sent keeps
- * local copies of what was sent, and Outbox is local (Kiri sends mail right away).
+ * local copies of what was sent, and Outbox is local (Kiri sends mail right away). Server
+ * folders made by the user use [custom] keys, so they sync and list like other folders.
  */
-enum class Folder {
-    Inbox,
-    Sent,
-    Outbox,
-    Archive,
-    Drafts,
-    Spam,
-    Trash,
-    ;
-
+data class Folder(val key: String, val title: String? = null) {
     val isLocalOnly: Boolean get() = this == Sent || this == Outbox
     val isOther: Boolean get() = this != Inbox && this != Sent
+    val isCustom: Boolean get() = title != null
+
+    companion object {
+        val Inbox = Folder("Inbox")
+        val Sent = Folder("Sent")
+        val Outbox = Folder("Outbox")
+        val Archive = Folder("Archive")
+        val Drafts = Folder("Drafts")
+        val Spam = Folder("Spam")
+        val Trash = Folder("Trash")
+
+        /** Folders that map to a server mailbox found with LIST. */
+        val standardServerFolders = listOf(Archive, Drafts, Spam, Trash)
+        private val standard = listOf(Inbox, Sent, Outbox, Archive, Drafts, Spam, Trash)
+        private const val CUSTOM_PREFIX = "mailbox:"
+
+        fun custom(path: String): Folder = Folder(CUSTOM_PREFIX + path, path)
+
+        fun fromKey(key: String): Folder = when {
+            key.startsWith(CUSTOM_PREFIX) -> custom(key.removePrefix(CUSTOM_PREFIX))
+            else -> standard.firstOrNull { it.key == key } ?: Folder(key)
+        }
+    }
 }
 
 /** Everything a list row needs. The message body is loaded separately. */
@@ -96,6 +111,7 @@ data class ComposeSeed(
     val body: String = "",
     val inReplyTo: String = "",
     val references: String = "",
+    val draftId: String? = null,
 )
 
 /** A message the user has asked to send. */

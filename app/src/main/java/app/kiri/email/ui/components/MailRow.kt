@@ -81,15 +81,16 @@ fun MailRow(
 ) {
     val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
-    val title = if (folder == Folder.Sent) {
+    val outgoing = folder == Folder.Sent || (folder == Folder.Drafts && message.uid == null)
+    val title = if (outgoing) {
         val names = Addresses.parseList(message.to).map { it.name.ifBlank { it.address } }
             .ifEmpty { Addresses.parseList(message.cc).map { it.name.ifBlank { it.address } } }
         stringResource(R.string.to_prefix, names.joinToString(", ").ifBlank { stringResource(R.string.no_recipient) })
     } else {
         message.fromName.ifBlank { message.fromAddress.ifBlank { stringResource(R.string.no_sender) } }
     }
-    val avatarName = if (folder == Folder.Sent) message.to else message.fromName
-    val avatarAddress = if (folder == Folder.Sent) message.to else message.fromAddress
+    val avatarName = if (outgoing) message.to else message.fromName
+    val avatarAddress = if (outgoing) message.to else message.fromAddress
     val unread = !message.read
     val bodyWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal
     val rowModifier = modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick)

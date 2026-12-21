@@ -19,15 +19,24 @@ import androidx.compose.ui.unit.dp
 import app.kiri.email.R
 import app.kiri.email.data.Folder
 
-/** Lets the user move selected mail to a server folder other than its current folder. */
+/**
+ * Lets the user move selected mail to Inbox or any server folder, including folders the user
+ * made on the server. Local-only folders and Drafts are not move targets.
+ */
 @Composable
 fun MoveTargetDialog(
     currentFolder: Folder?,
+    folders: List<Folder>,
     onDismiss: () -> Unit,
     onMove: (Folder) -> Unit,
 ) {
-    val targets = listOf(Folder.Inbox, Folder.Archive, Folder.Drafts, Folder.Spam, Folder.Trash)
-        .filter { it != currentFolder }
+    val targets = buildList {
+        add(Folder.Inbox)
+        for (folder in folders) {
+            if (folder == Folder.Inbox || folder == Folder.Outbox || folder == Folder.Drafts) continue
+            add(folder)
+        }
+    }.filter { it != currentFolder }.distinctBy { it.key }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.move_to)) },
@@ -44,7 +53,7 @@ fun MoveTargetDialog(
                         ) {
                             Icon(target.icon(), null, Modifier.size(20.dp))
                             Spacer(Modifier.width(12.dp))
-                            Text(stringResource(target.labelRes()), style = MaterialTheme.typography.bodyLarge)
+                            Text(target.title(), style = MaterialTheme.typography.bodyLarge)
                         }
                     }
                 }

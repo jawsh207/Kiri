@@ -163,6 +163,12 @@ private fun SignedInApp(viewModel: KiriViewModel) {
                 Screen.Home -> HomeScreen(
                     viewModel = viewModel,
                     onOpenMessage = { id -> stack.add(Screen.Message(id)) },
+                    onOpenDraft = { id ->
+                        scope.launch {
+                            val seed = viewModel.openDraft(id)
+                            if (seed != null) stack.add(Screen.Compose(seed))
+                        }
+                    },
                     onCompose = { stack.add(Screen.Compose(ComposeSeed())) },
                     onOpenSettings = { stack.add(Screen.Settings) },
                 )

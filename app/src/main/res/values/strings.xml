@@ -94,11 +94,13 @@
     <string name="archive_empty_title">No archived messages</string>
     <string name="archive_empty_body">Messages you archive show up here.</string>
     <string name="drafts_empty_title">No drafts</string>
-    <string name="drafts_empty_body">Drafts saved in your mailbox show up here.</string>
+    <string name="drafts_empty_body">Drafts saved in Kiri show up here. Tap a draft to keep writing.</string>
     <string name="spam_empty_title">No spam</string>
     <string name="spam_empty_body">Messages marked as spam show up here.</string>
     <string name="trash_empty_title">Trash is empty</string>
     <string name="trash_empty_body">Deleted messages stay here until you delete them forever.</string>
+    <string name="folder_empty_title">This folder is empty</string>
+    <string name="folder_empty_body">Messages in this folder show up here. Pull down to check again.</string>
     <string name="no_results_title">No matching messages</string>
     <string name="no_results_body">Try a different word, or clear the search.</string>
     <string name="sync_failed_title">Could not sync mail</string>
@@ -128,6 +130,7 @@
 
     <!-- Compose -->
     <string name="compose_title">New message</string>
+    <string name="draft_title">Draft</string>
     <string name="field_to">To</string>
     <string name="field_cc">Cc</string>
     <string name="field_bcc">Bcc</string>

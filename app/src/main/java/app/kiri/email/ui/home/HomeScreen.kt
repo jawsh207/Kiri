@@ -71,15 +71,14 @@ import app.kiri.email.ui.components.EmptyState
 import app.kiri.email.ui.components.ListRow
 import app.kiri.email.ui.components.MailRow
 import app.kiri.email.ui.components.MoveTargetDialog
-import app.kiri.email.ui.components.OTHER_FOLDERS
 import app.kiri.email.ui.components.SearchField
 import app.kiri.email.ui.components.SearchPill
 import app.kiri.email.ui.components.SectionHeader
 import app.kiri.email.ui.components.SEGMENT_GAP
-import app.kiri.email.ui.components.emptyBodyRes
-import app.kiri.email.ui.components.emptyTitleRes
+import app.kiri.email.ui.components.emptyBody
+import app.kiri.email.ui.components.emptyTitle
 import app.kiri.email.ui.components.icon
-import app.kiri.email.ui.components.labelRes
+import app.kiri.email.ui.components.title
 import app.kiri.email.ui.components.segmentShape
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -95,6 +94,7 @@ import java.time.ZoneId
 fun HomeScreen(
     viewModel: KiriViewModel,
     onOpenMessage: (String) -> Unit,
+    onOpenDraft: (String) -> Unit,
     onCompose: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -125,11 +125,16 @@ fun HomeScreen(
             else -> viewModel.selectFolder(Folder.Inbox)
         }
     }
-    val placeholder = when (folder) {
-        Folder.Inbox -> stringResource(R.string.search_inbox)
-        Folder.Sent -> stringResource(R.string.search_sent)
-        else -> stringResource(R.string.search_folder, stringResource(folder.labelRes()))
+    val placeholder = if (folder == Folder.Inbox) {
+        stringResource(R.string.search_inbox)
+    } else if (folder == Folder.Sent) {
+        stringResource(R.string.search_sent)
+    } else {
+        stringResource(R.string.search_folder, folder.title())
     }
+    val selectedSummaries = ui.messages.filter { it.id in selectedIds }
+    val canServerMove = selectedSummaries.isNotEmpty() && selectedSummaries.all { it.uid != null && !it.folder.isLocalOnly }
+    val canArchive = canServerMove && folder != Folder.Archive && ui.folders.any { it == Folder.Archive }
 
     fun runAction(action: suspend () -> Result<Unit>) {
         if (busy) return
@@ -154,6 +159,8 @@ fun HomeScreen(
                     selectionMode -> SelectionTopBar(
                         count = selectedIds.size,
                         folder = folder,
+                        canArchive = canArchive,
+                        canMove = canServerMove,
                         busy = busy,
                         onClose = { selectedIds = emptySet() },
                         onArchive = { runAction { viewModel.archiveMessages(selectedIds.toList()) } },
@@ -255,13 +262,13 @@ fun HomeScreen(
                 if (ui.showFolderList) {
                     item(key = "folders-top") { Spacer(Modifier.height(8.dp)) }
                     itemsIndexed(
-                        items = OTHER_FOLDERS,
-                        key = { _, item -> "folder:${item.name}" },
+                        items = ui.folders,
+                        key = { _, item -> "folder:${item.key}" },
                     ) { index, target ->
                         ListRow(
                             icon = target.icon(),
-                            title = stringResource(target.labelRes()),
-                            shape = segmentShape(index, OTHER_FOLDERS.size),
+                            title = target.title(),
+                            shape = segmentShape(index, ui.folders.size),
                             onClick = { viewModel.selectFolder(target) },
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
@@ -280,8 +287,8 @@ fun HomeScreen(
                             )
                             else -> EmptyState(
                                 icon = folder.icon(),
-                                title = stringResource(folder.emptyTitleRes()),
-                                body = stringResource(folder.emptyBodyRes()),
+                                title = folder.emptyTitle(),
+                                body = folder.emptyBody(),
                                 modifier = Modifier.padding(top = 32.dp),
                             )
                         }
@@ -309,6 +316,8 @@ fun HomeScreen(
                                 onClick = {
                                     if (selectionMode) {
                                         selectedIds = if (selected) selectedIds - message.id else selectedIds + message.id
+                                    } else if (message.folder == Folder.Drafts && message.uid == null) {
+                                        onOpenDraft(message.id)
                                     } else {
                                         onOpenMessage(message.id)
                                     }
@@ -325,6 +334,7 @@ fun HomeScreen(
     if (showMoveDialog) {
         MoveTargetDialog(
             currentFolder = folder,
+            folders = ui.folders,
             onDismiss = { showMoveDialog = false },
             onMove = { target -> runAction { viewModel.moveMessages(selectedIds.toList(), target) } },
         )
@@ -335,13 +345,14 @@ fun HomeScreen(
 private fun SelectionTopBar(
     count: Int,
     folder: Folder,
+    canArchive: Boolean,
+    canMove: Boolean,
     busy: Boolean,
     onClose: () -> Unit,
     onArchive: () -> Unit,
     onDelete: () -> Unit,
     onMove: () -> Unit,
 ) {
-    val canMove = folder != Folder.Sent && folder != Folder.Outbox
     Row(
         Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
             .height(64.dp).padding(horizontal = 4.dp),
@@ -356,7 +367,7 @@ private fun SelectionTopBar(
             maxLines = 1,
             modifier = Modifier.weight(1f).padding(start = 8.dp),
         )
-        if (canMove && folder != Folder.Archive) {
+        if (canArchive) {
             IconButton(onClick = onArchive, enabled = !busy) {
                 Icon(Icons.Outlined.Archive, stringResource(R.string.archive))
             }

@@ -20,7 +20,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -30,6 +29,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,12 +52,14 @@ import app.kiri.email.mail.mailErrorRes
 import app.kiri.email.ui.KiriViewModel
 import app.kiri.email.ui.components.BackTopBar
 import app.kiri.email.ui.components.ErrorBanner
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Writes and sends a new message, a reply or a reply all. The draft lives in memory only: it
- * is not saved to saved state or disk. Leaving with unsent changes asks before discarding.
- * Sending checks every address, sends over SMTP TLS and keeps a copy in Sent.
+ * Writes and sends a new message, a reply, a reply all or an edited local draft. Changes are
+ * saved to the Drafts folder on this phone after a short pause and when Back is pressed. A
+ * sent draft is removed from Drafts. Sending checks every address, sends over SMTP TLS and
+ * keeps a copy in Sent.
  */
 @Composable
 fun ComposeScreen(
@@ -77,12 +79,61 @@ fun ComposeScreen(
     var showCcBcc by remember(seed) { mutableStateOf(seed.cc.isNotBlank() || seed.bcc.isNotBlank()) }
     var sending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var askDiscard by remember { mutableStateOf(false) }
+    var leaving by remember { mutableStateOf(false) }
+    var draftId by remember(seed) { mutableStateOf(seed.draftId) }
+
+    fun hasContent(): Boolean = to.isNotBlank() || cc.isNotBlank() || bcc.isNotBlank() || subject.isNotBlank() || body.isNotBlank()
+    fun seedForSave(): ComposeSeed = ComposeSeed(
+        to = to,
+        cc = cc,
+        bcc = bcc,
+        subject = subject.replace('\n', ' '),
+        body = body,
+        inReplyTo = seed.inReplyTo,
+        references = seed.references,
+        draftId = draftId,
+    )
 
     val dirty = to != seed.to || cc != seed.cc || bcc != seed.bcc || subject != seed.subject || body != seed.body
-    val requestBack: () -> Unit = { if (dirty && !sending) askDiscard = true else if (!sending) onBack() }
+    val requestBack: () -> Unit = {
+        if (!sending && !leaving) {
+            if (!dirty) {
+                onBack()
+            } else {
+                leaving = true
+                scope.launch {
+                    val currentId = draftId
+                    if (hasContent()) {
+                        viewModel.saveDraft(currentId, seedForSave())
+                            .onSuccess { leaving = false; onBack() }
+                            .onFailure { leaving = false; error = context.getString(mailErrorRes(it)) }
+                    } else {
+                        if (currentId != null) {
+                            viewModel.deleteDraft(currentId)
+                            draftId = null
+                        }
+                        leaving = false
+                        onBack()
+                    }
+                }
+            }
+        }
+    }
     // While sending, keep the screen (and the send coroutine) alive even if Back is pressed.
-    BackHandler(enabled = !askDiscard) { requestBack() }
+    BackHandler(enabled = true) { requestBack() }
+
+    // Save as the user types, after a short pause. Empty drafts are removed instead.
+    LaunchedEffect(to, cc, bcc, subject, body, sending, leaving) {
+        if (sending || leaving || !dirty) return@LaunchedEffect
+        delay(900)
+        val currentId = draftId
+        if (hasContent()) {
+            viewModel.saveDraft(currentId, seedForSave()).onSuccess { draftId = it }
+        } else if (currentId != null) {
+            viewModel.deleteDraft(currentId)
+            draftId = null
+        }
+    }
 
     fun submit() {
         if (sending) return
@@ -109,20 +160,25 @@ fun ComposeScreen(
             references = seed.references.takeIf { it.isNotBlank() },
         )
         scope.launch {
+            val savedId = viewModel.saveDraft(draftId, seedForSave()).getOrNull()
+            if (savedId != null) draftId = savedId
             val result = viewModel.send(draft)
             sending = false
-            result.onSuccess { onSent() }
-                .onFailure { error = context.getString(mailErrorRes(it)) }
+            result.onSuccess {
+                val removeId = savedId ?: draftId
+                if (removeId != null) viewModel.deleteDraft(removeId)
+                onSent()
+            }.onFailure { error = context.getString(mailErrorRes(it)) }
         }
     }
 
     Scaffold(
         topBar = {
             BackTopBar(
-                title = stringResource(R.string.compose_title),
+                title = stringResource(if (draftId != null) R.string.draft_title else R.string.compose_title),
                 onBack = { requestBack() },
                 actions = {
-                    if (sending) {
+                    if (sending || leaving) {
                         Row(Modifier.padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                         }
@@ -226,19 +282,6 @@ fun ComposeScreen(
         }
     }
 
-    if (askDiscard) {
-        AlertDialog(
-            onDismissRequest = { askDiscard = false },
-            title = { Text(stringResource(R.string.discard_title)) },
-            text = { Text(stringResource(R.string.discard_body)) },
-            confirmButton = {
-                TextButton(onClick = { askDiscard = false; onBack() }) { Text(stringResource(R.string.discard)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { askDiscard = false }) { Text(stringResource(R.string.keep_editing)) }
-            },
-        )
-    }
 }
 
 @Composable

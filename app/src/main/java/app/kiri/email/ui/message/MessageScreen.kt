@@ -52,6 +52,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kiri.email.R
 import app.kiri.email.data.ComposeSeed
 import app.kiri.email.data.Folder
@@ -91,6 +92,7 @@ fun MessageScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    val ui by viewModel.ui.collectAsStateWithLifecycle()
     var state by remember(messageId) { mutableStateOf<LoadState>(LoadState.Loading) }
     var attempt by remember(messageId) { mutableIntStateOf(0) }
     var imagesRequested by remember(messageId) { mutableStateOf(false) }
@@ -165,6 +167,7 @@ fun MessageScreen(
             is LoadState.Ready -> MessageContent(
                 viewModel = viewModel,
                 message = current.message,
+                folders = ui.folders,
                 padding = padding,
                 onReply = onReply,
                 onOpenLink = onOpenLink,
@@ -181,6 +184,7 @@ fun MessageScreen(
     if (showMoveDialog && ready != null) {
         MoveTargetDialog(
             currentFolder = ready.message.summary.folder,
+            folders = ui.folders,
             onDismiss = { showMoveDialog = false },
             onMove = { target ->
                 runAction { viewModel.moveMessages(listOf(messageId), target) }
@@ -193,6 +197,7 @@ fun MessageScreen(
 private fun MessageContent(
     viewModel: KiriViewModel,
     message: FullMessage,
+    folders: List<Folder>,
     padding: androidx.compose.foundation.layout.PaddingValues,
     onReply: (ComposeSeed) -> Unit,
     onOpenLink: (String) -> Unit,
@@ -320,11 +325,12 @@ private fun MessageContent(
             }
         }
         val canServerMove = summary.uid != null && !summary.folder.isLocalOnly
-        val canDelete = canServerMove || summary.folder == Folder.Sent
+        val canDelete = canServerMove || summary.folder == Folder.Sent || (summary.folder == Folder.Drafts && summary.uid == null)
+        val canArchive = canServerMove && summary.folder != Folder.Archive && folders.any { it == Folder.Archive }
         if (canServerMove || canDelete) {
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (canServerMove && summary.folder != Folder.Archive) {
+                if (canArchive) {
                     OutlinedButton(
                         onClick = onArchive,
                         enabled = !busy,

@@ -16,13 +16,19 @@ other push service.
   providers fill in their servers from the email domain; every field can be changed. Kiri
   checks both sign-ins before it saves anything.
 - **Inbox, Sent and folders.** The newest 200 headers in each server folder sync with the
-  server. The middle bottom tab opens Outbox, Archive, Drafts, Spam and Trash. Read and star
-  flags follow the server. New message, reply and reply all send over SMTP TLS; a copy goes to
-  Sent and is appended to the server's Sent mailbox when the provider allows it.
+  server. The middle bottom tab opens Outbox, Drafts and every server folder, including
+  Archive, Spam, Trash and folders you made on the server. A folder that does not exist on the
+  server shows as empty, not as a sync error. Read and star flags follow the server. New
+  message, reply and reply all send over SMTP TLS; a copy goes to Sent and is appended to the
+  server's Sent mailbox when the provider allows it.
 - **Archive, delete and move.** Long press a message or tap its sender image to select one or
   more messages, then archive, delete or move them. An open message has Archive, Delete and
-  Move buttons next to Reply and Reply all. Delete moves server mail to Trash; mail already in
-  Trash is removed for good.
+  Move buttons next to Reply and Reply all. Move lists Inbox and every server folder, including
+  user-made folders. Delete moves server mail to Trash; mail already in Trash is removed for
+  good. If the server has no Trash folder, Delete removes the mail for good.
+- **Drafts.** Compose saves a local draft in the Drafts folder after a short pause and when
+  you leave the screen. Tap a local draft to edit it again. Sending removes the draft and keeps
+  the sent copy in Sent. Local drafts stay on this phone; they are not uploaded to the server.
 - **Reading.** The newest small messages are cached for offline reading; older ones load on
   demand. HTML is cleaned to remove trackers, scripts, frames and forms, then drawn in a
   locked WebView with JavaScript off. Styles, tables and layout are kept. Remote images stay
@@ -44,9 +50,9 @@ other push service.
 - **Attachments** are not downloaded or shown. Encrypted (S/MIME, PGP) parts show a short
   notice instead of the body.
 - **Star action** is not added yet; star flags from the server are only shown.
-- **No saved drafts and no offline outbox.** Sent mail is sent right away; an unsent draft
-  stays in memory and is discarded when you leave. Drafts saved by other mail apps still show
-  in the Drafts folder.
+- **No offline outbox and no server draft sync.** Sent mail is sent right away. Local drafts
+  are saved on this phone only; drafts saved by other mail apps show in the Drafts folder but
+  are read-only here.
 - **One account**, no app lock or biometric unlock yet.
 - **No UnifiedPush.** This is on purpose: background sync is WorkManager only.
 

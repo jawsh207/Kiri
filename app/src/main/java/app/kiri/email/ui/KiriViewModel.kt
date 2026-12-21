@@ -1,7 +1,6 @@
 package app.kiri.email.ui
 
 import android.app.Application
-import android.content.Context
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -39,6 +38,7 @@ data class KiriUiState(
     val account: Account? = null,
     val settings: AppSettings = AppSettings(),
     val folder: Folder = Folder.Inbox,
+    val folders: List<Folder> = listOf(Folder.Outbox, Folder.Drafts),
     val showFolderList: Boolean = false,
     val messages: List<MessageSummary> = emptyList(),
     val syncing: Boolean = false,
@@ -59,6 +59,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     val ui: StateFlow<KiriUiState> = _ui.asStateFlow()
     private var searchJob: Job? = null
     private var syncingNow = false
+    private var activeSyncFolder: Folder? = null
+    private var pendingSync: Pair<String, Folder>? = null
 
     init {
         // Settings arrive as they change. WorkManager is updated when an account is present.
@@ -76,7 +78,13 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun boot() {
         try {
             val account = io { container.repository.accounts().firstOrNull() }
-            _ui.update { it.copy(booting = false, bootError = null, account = account) }
+            val folders = if (account != null) {
+                runCatching { io { container.repository.folders(account.id) } }
+                    .getOrDefault(listOf(Folder.Outbox, Folder.Drafts))
+            } else {
+                listOf(Folder.Outbox, Folder.Drafts)
+            }
+            _ui.update { it.copy(booting = false, bootError = null, account = account, folders = folders) }
             if (account != null) {
                 SyncScheduler.schedule(app, _ui.value.settings)
                 loadMessages()
@@ -114,27 +122,57 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Syncs the current folder. If another sync is running, the folder waits in a one-slot
+     * queue and syncs as soon as the current sync ends, so a fast tap on Archive, Drafts,
+     * Spam, Trash or a user-made folder never drops its sync.
+     */
     fun refresh() {
         val state = _ui.value
         val account = state.account ?: return
-        if (syncingNow) return
         val target = if (state.showFolderList) Folder.Inbox else state.folder
+        if (target.isLocalOnly) {
+            viewModelScope.launch { loadMessages() }
+            return
+        }
+        requestSync(account.id, target)
+    }
+
+    private fun requestSync(accountId: String, folder: Folder) {
+        if (syncingNow) {
+            if (activeSyncFolder != folder) pendingSync = accountId to folder
+            return
+        }
         syncingNow = true
+        activeSyncFolder = folder
         _ui.update { it.copy(syncing = true) }
         viewModelScope.launch {
-            try {
-                io { container.repository.syncFolder(account.id, target) }
-                if (_ui.value.account?.id != account.id) return@launch
-                container.settings.setSyncResult(ok = true, error = null)
-                loadMessages()
+            val result = try {
+                io { container.repository.syncFolder(accountId, folder) }
+                Result.success(Unit)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                if (_ui.value.account?.id == account.id) {
-                    container.settings.setSyncResult(ok = false, error = app.getString(mailErrorRes(error)))
-                }
-            } finally {
-                syncingNow = false
+                Result.failure(error)
+            }
+            val stillCurrent = _ui.value.account?.id == accountId
+            if (stillCurrent) {
+                result.onSuccess { container.settings.setSyncResult(ok = true, error = null) }
+                    .onFailure { error ->
+                        container.settings.setSyncResult(ok = false, error = app.getString(mailErrorRes(error)))
+                    }
+                val folders = runCatching { io { container.repository.folders(accountId) } }.getOrNull()
+                if (folders != null) _ui.update { it.copy(folders = folders) }
+                loadMessages()
+            }
+            syncingNow = false
+            activeSyncFolder = null
+            val next = pendingSync
+            pendingSync = null
+            if (stillCurrent && next != null && next.first == accountId) {
+                // Keep the sync indicator on while the queued folder syncs.
+                requestSync(next.first, next.second)
+            } else {
                 _ui.update { it.copy(syncing = false) }
             }
         }
@@ -150,7 +188,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Shows the middle tab: a list of Outbox, Archive, Drafts, Spam and Trash. */
+    /** Shows the middle tab: Outbox, Drafts and the folders found on the server. */
     fun openFolderList() {
         searchJob?.cancel()
         _ui.update { it.copy(showFolderList = true, searchActive = false, query = "") }
@@ -190,12 +228,15 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val account = io { container.repository.addAccount(form) }
+                val folders = runCatching { io { container.repository.folders(account.id) } }
+                    .getOrDefault(listOf(Folder.Outbox, Folder.Drafts))
                 searchJob?.cancel()
                 _ui.update {
                     it.copy(
                         addingAccount = false,
                         addAccountError = null,
                         account = account,
+                        folders = folders,
                         folder = Folder.Inbox,
                         showFolderList = false,
                         messages = emptyList(),
@@ -222,9 +263,19 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     fun signOut() {
         val account = _ui.value.account ?: return
         searchJob?.cancel()
+        pendingSync = null
         SyncScheduler.cancel(app)
         _ui.update {
-            it.copy(account = null, messages = emptyList(), folder = Folder.Inbox, showFolderList = false, query = "", searchActive = false, syncing = false)
+            it.copy(
+                account = null,
+                folders = listOf(Folder.Outbox, Folder.Drafts),
+                messages = emptyList(),
+                folder = Folder.Inbox,
+                showFolderList = false,
+                query = "",
+                searchActive = false,
+                syncing = false,
+            )
         }
         viewModelScope.launch {
             runCatching { io { container.repository.removeAccount(account.id) } }
@@ -247,6 +298,36 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         return message
+    }
+
+    /** Saves or updates a local draft and refreshes the list behind the compose screen. */
+    suspend fun saveDraft(draftId: String?, seed: ComposeSeed): Result<String> {
+        val account = _ui.value.account ?: return Result.failure(MailException(MailErrorKind.NotConfigured))
+        return try {
+            val id = io { container.repository.saveDraft(account.id, draftId, seed) }
+            loadMessages()
+            Result.success(id)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
+    /** Loads a local draft for editing. */
+    suspend fun openDraft(id: String): ComposeSeed? = io { container.repository.draftSeed(id) }
+
+    /** Removes a local draft from the Drafts folder. */
+    suspend fun deleteDraft(id: String) {
+        val account = _ui.value.account ?: return
+        try {
+            io { container.repository.deleteDraft(account.id, id) }
+            loadMessages()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // A draft that is already gone needs no error.
+        }
     }
 
     /** Archives messages and removes them from the current list. */

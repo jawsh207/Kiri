@@ -74,34 +74,28 @@ class ImapClient(
     /** Lists the special-use Sent mailbox, falling back to "Sent". */
     fun findSentFolder(): String = findFolders()[Folder.Sent] ?: "Sent"
 
+    /** All mailboxes from LIST, including folders made by the user. */
+    fun listMailboxes(): List<MailboxInfo> {
+        val lines = command("LIST \"\" \"*\"").untagged.map { it.text }
+        return ImapWire.parseMailboxes(lines)
+    }
+
     /**
      * Finds server mailboxes for the app folders. Special-use flags win; common English names
      * are the fallback. Missing mailboxes are left out of the map.
      */
-    fun findFolders(): Map<Folder, String> {
-        val lines = command("LIST \"\" \"*\"").untagged.map { it.text }
-        val boxes = ImapWire.parseMailboxes(lines)
-        fun pick(flag: String, vararg names: String): String? {
-            boxes.firstOrNull { box -> box.flags.any { it.equals(flag, ignoreCase = true) } }?.let { return it.name }
-            return boxes.firstOrNull { box ->
-                names.any { name ->
-                    box.name.equals(name, ignoreCase = true) ||
-                        box.name.endsWith("/$name", ignoreCase = true) ||
-                        box.name.endsWith(".$name", ignoreCase = true)
-                }
-            }?.name
-        }
-        val out = linkedMapOf<Folder, String>()
-        pick("\\Sent", "Sent", "Sent Items", "Sent Messages")?.let { out[Folder.Sent] = it }
-        pick("\\Archive", "Archive", "Archives", "All Mail")?.let { out[Folder.Archive] = it }
-        pick("\\Drafts", "Drafts")?.let { out[Folder.Drafts] = it }
-        pick("\\Junk", "Spam", "Junk", "Junk Email", "Bulk Mail")?.let { out[Folder.Spam] = it }
-        pick("\\Trash", "Trash", "Bin", "Deleted", "Deleted Items")?.let { out[Folder.Trash] = it }
-        return out
-    }
+    fun findFolders(): Map<Folder, String> = ImapWire.specialFolders(listMailboxes())
 
-    fun select(folder: String): SelectInfo {
-        val lines = command("SELECT ${ImapWire.quote(folder)}").untagged.map { it.text }
+    fun select(folder: String): SelectInfo =
+        selectOrNull(folder) ?: throw MailException(MailErrorKind.Protocol)
+
+    /** Selects [folder], or returns null when the server says the mailbox does not exist. */
+    fun selectOrNull(folder: String): SelectInfo? {
+        val tag = newTag()
+        write("$tag SELECT ${ImapWire.quote(folder)}\r\n")
+        val response = readResponse(tag)
+        if (!response.status.equals("OK", ignoreCase = true)) return null
+        val lines = response.untagged.map { it.text }
         return SelectInfo(
             exists = ImapWire.parseExists(lines) ?: 0,
             uidValidity = ImapWire.parseUidValidity(lines) ?: 0L,

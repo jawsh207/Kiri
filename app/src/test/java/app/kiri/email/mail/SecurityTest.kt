@@ -280,6 +280,35 @@ class ImapWireTest {
         assertTrue(boxes[1].flags.contains("\\SENT"))
         assertTrue(boxes[2].flags.contains("\\DRAFTS"))
     }
+
+    @Test
+    fun mapsSpecialFoldersAndKeepsUserMadeFolders() {
+        val lines = listOf(
+            "* LIST (\\HasNoChildren) \"/\" \"INBOX\"",
+            "* LIST (\\HasNoChildren \\Sent) \"/\" \"Sent Items\"",
+            "* LIST (\\HasNoChildren \\Archive) \"/\" \"Archives\"",
+            "* LIST (\\HasNoChildren \\Drafts) \"/\" \"Drafts\"",
+            "* LIST (\\HasNoChildren \\Junk) \"/\" \"Junk\"",
+            "* LIST (\\HasNoChildren \\Trash) \"/\" \"Deleted Items\"",
+            "* LIST (\\HasNoChildren) \"/\" \"Projects\"",
+            "* LIST (\\HasNoChildren) \"/\" \"Team/Notes\"",
+        )
+        val boxes = ImapWire.parseMailboxes(lines)
+        val roles = ImapWire.specialFolders(boxes)
+        assertEquals("Sent Items", roles[app.kiri.email.data.Folder.Sent])
+        assertEquals("Archives", roles[app.kiri.email.data.Folder.Archive])
+        assertEquals("Drafts", roles[app.kiri.email.data.Folder.Drafts])
+        assertEquals("Junk", roles[app.kiri.email.data.Folder.Spam])
+        assertEquals("Deleted Items", roles[app.kiri.email.data.Folder.Trash])
+        val mapped = roles.values.toSet()
+        val custom = boxes.map { it.name }.filter { it !in mapped && it != "INBOX" }
+        assertEquals(listOf("Projects", "Team/Notes"), custom)
+        val folder = app.kiri.email.data.Folder.custom("Team/Notes")
+        assertTrue(folder.isCustom)
+        assertTrue(folder.isOther)
+        assertEquals(folder, app.kiri.email.data.Folder.fromKey("mailbox:Team/Notes"))
+        assertEquals("Team/Notes", folder.title)
+    }
 }
 
 class OutgoingMailTest {

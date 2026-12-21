@@ -69,8 +69,12 @@ A sync opens a TLS connection, selects one folder and asks for all UIDs. It keep
 200. Headers, flags, size and server date are fetched in one request per 40 messages. Rows for
 messages that left the folder are removed. If the server says the mailbox's UIDVALIDITY value
 changed, the local folder copy is cleared first because old UIDs now mean different messages.
-Kiri finds the server's Sent, Archive, Drafts, Spam and Trash mailboxes with IMAP LIST
-special-use flags, with common English names as a fallback.
+Kiri reads every mailbox from IMAP LIST. Special-use flags, with common English names as a
+fallback, map Sent, Archive, Drafts, Spam and Trash. Other mailboxes become user-made folders
+in the Folders tab and in the Move dialog. A standard folder that is missing on the server is
+not listed, except Drafts (which also holds local drafts). Syncing a missing folder clears its
+server rows and returns empty without an error. A ViewModel sync queue runs a folder chosen
+while another sync is busy as soon as the first sync ends.
 
 After headers are saved, Kiri fetches full bodies for up to 25 recent messages under 1.5 MB
 each and 8 MB in total. These can be read offline. Older or larger messages (up to 8 MB) are
@@ -111,7 +115,8 @@ Archive and Move use IMAP UID MOVE when the server offers it. Otherwise Kiri cop
 messages, sets the `\Deleted` flag and expunges them. Delete moves mail to Trash; mail already
 in Trash is marked `\Deleted` and expunged. Local Sent copies are removed from the phone.
 After an action succeeds, the affected local rows are removed and the list reloads; the target
-folder loads its new rows on its next sync.
+folder loads its new rows on its next sync. Delete falls back to permanent removal when the
+server has no Trash mailbox. Archive and Move are hidden when the target folder is missing.
 
 ## Sending mail
 
@@ -125,6 +130,11 @@ can add a header through an address, subject or message ID. The body is base64 e
 addresses go only to the SMTP envelope (`RCPT TO`), never into the message headers. Lines that
 start with a dot are doubled for SMTP DATA.
 
+Compose saves local drafts in the Drafts folder (no server UID) after a short pause and on
+Back. Tapping a local draft opens it in Compose with To, Cc, Bcc, Subject, Body and reply
+headers. A sent draft is deleted from Drafts. Local drafts stay on the phone and are kept
+when the server Drafts folder syncs or resets.
+
 Kiri sends through SMTP over TLS with AUTH PLAIN or AUTH LOGIN. It only sends credentials
 after TLS is active. On success the message is saved in the local Sent folder; Kiri then
 tries to append the same message to the server's Sent mailbox. If that append fails, the send
@@ -135,10 +145,10 @@ still counts as done because the message already left.
 The SQLCipher file `kiri.db` holds three tables:
 
 - `accounts`: server settings and display name. No password.
-- `messages`: headers, flags, preview, cleaned body text and cleaned HTML. Local Sent messages
-  have no server UID.
-- `meta`: the first-sync baseline flag, the last seen UIDVALIDITY for each folder, and
-  discovered server folder paths.
+- `messages`: headers, flags, recipients (including Bcc for local drafts), preview, cleaned
+  body text and cleaned HTML. Local Sent messages and local drafts have no server UID.
+- `meta`: the first-sync baseline flag, the last seen UIDVALIDITY for each folder, discovered
+  server folder paths, and the folder list shown in the Folders tab.
 
 The database uses `PRAGMA secure_delete = ON` so deleted rows are overwritten, and
 `PRAGMA cipher_memory_security = ON` to reduce secrets in swap. SQLCipher's own logging is

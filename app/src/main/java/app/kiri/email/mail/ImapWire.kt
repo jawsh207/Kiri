@@ -68,6 +68,30 @@ object ImapWire {
     fun sentFolderFromList(lines: List<String>): String? =
         parseMailboxes(lines).firstOrNull { box -> box.flags.any { it.equals("\\Sent", ignoreCase = true) } }?.name
 
+    /**
+     * Maps standard app folders to server mailbox names. Special-use flags win; common
+     * English names are the fallback. Missing mailboxes are left out of the map.
+     */
+    fun specialFolders(boxes: List<MailboxInfo>): Map<app.kiri.email.data.Folder, String> {
+        fun pick(flag: String, vararg names: String): String? {
+            boxes.firstOrNull { box -> box.flags.any { it.equals(flag, ignoreCase = true) } }?.let { return it.name }
+            return boxes.firstOrNull { box ->
+                names.any { name ->
+                    box.name.equals(name, ignoreCase = true) ||
+                        box.name.endsWith("/$name", ignoreCase = true) ||
+                        box.name.endsWith(".$name", ignoreCase = true)
+                }
+            }?.name
+        }
+        val out = linkedMapOf<app.kiri.email.data.Folder, String>()
+        pick("\\Sent", "Sent", "Sent Items", "Sent Messages")?.let { out[app.kiri.email.data.Folder.Sent] = it }
+        pick("\\Archive", "Archive", "Archives", "All Mail")?.let { out[app.kiri.email.data.Folder.Archive] = it }
+        pick("\\Drafts", "Drafts")?.let { out[app.kiri.email.data.Folder.Drafts] = it }
+        pick("\\Junk", "Spam", "Junk", "Junk Email", "Bulk Mail")?.let { out[app.kiri.email.data.Folder.Spam] = it }
+        pick("\\Trash", "Trash", "Bin", "Deleted", "Deleted Items")?.let { out[app.kiri.email.data.Folder.Trash] = it }
+        return out
+    }
+
     /** Reads the mailbox name from `"delimiter" "name"` or `NIL name`. */
     private fun mailboxName(rest: String): String? {
         var at = 0
