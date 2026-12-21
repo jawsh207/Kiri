@@ -9,6 +9,7 @@ import net.zetetic.database.sqlcipher.SQLiteConnection
 import net.zetetic.database.sqlcipher.SQLiteDatabase
 import net.zetetic.database.sqlcipher.SQLiteDatabaseHook
 import app.kiri.email.mail.RemoteImages
+import java.io.Closeable
 import java.util.UUID
 
 /** One inbox header ready to be saved. Existing body columns stay as they are on conflict. */
@@ -63,9 +64,7 @@ private const val DRAFT_COLUMNS =
  * wrapped by Android Keystore (see [SecureStore]). All statements use bound arguments.
  * Data is read with small plain queries; the largest listing is capped at [LIST_LIMIT].
  */
-class KiriDatabase private constructor(private val db: SQLiteDatabase) {
-
-    private fun createSchema() {
+private fun createSchema(db: SQLiteDatabase) {
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS accounts (
@@ -119,6 +118,22 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
         db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_uid ON messages(account_id, folder, uid) WHERE uid IS NOT NULL")
         db.execSQL("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
         db.version = 6
+}
+
+class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase) : Closeable {
+    private var connection: SQLiteDatabase? = null
+
+    /** Reopens the encrypted file on the first query after [close]. */
+    @get:Synchronized
+    private val db: SQLiteDatabase
+        get() = connection ?: opener().also { connection = it }
+
+    /** Closes the database so its pages and cached mail leave memory. A later query opens it again. */
+    @Synchronized
+    override fun close() {
+        val open = connection ?: return
+        connection = null
+        runCatching { open.close() }
     }
 
     // ---- Accounts ------------------------------------------------------------------------
@@ -594,10 +609,10 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
 
         fun get(context: Context, secrets: SecureStore): KiriDatabase =
             instance ?: synchronized(this) {
-                instance ?: open(context, secrets).also { instance = it }
+                instance ?: KiriDatabase { openConnection(context, secrets) }.also { instance = it }
             }
 
-        private fun open(context: Context, secrets: SecureStore): KiriDatabase {
+        private fun openConnection(context: Context, secrets: SecureStore): SQLiteDatabase {
             // SQLCipher's native library must be loaded once per process. Turn its logging off.
             Logger.setTarget(NoopTarget())
             System.loadLibrary("sqlcipher")
@@ -619,56 +634,60 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
             } finally {
                 passphrase.fill(0)
             }
-            val wrapped = KiriDatabase(database)
-            if (database.version == 0) {
-                database.beginTransaction()
-                try {
-                    wrapped.createSchema()
-                    database.setTransactionSuccessful()
-                } finally {
-                    database.endTransaction()
-                }
-            } else {
-                database.beginTransaction()
-                try {
-                    if (database.version < 4) {
-                        if (database.version < 2) {
-                            database.execSQL("ALTER TABLE messages ADD COLUMN remote_images TEXT NOT NULL DEFAULT ''")
+            try {
+                if (database.version == 0) {
+                    database.beginTransaction()
+                    try {
+                        createSchema(database)
+                        database.setTransactionSuccessful()
+                    } finally {
+                        database.endTransaction()
+                    }
+                } else {
+                    database.beginTransaction()
+                    try {
+                        if (database.version < 4) {
+                            if (database.version < 2) {
+                                database.execSQL("ALTER TABLE messages ADD COLUMN remote_images TEXT NOT NULL DEFAULT ''")
+                            }
+                            // Version 4 keeps the original HTML styles for the WebView. Drop bodies
+                            // cleaned by older versions so they load again on demand.
+                            database.execSQL(
+                                "UPDATE messages SET has_body = 0, has_html = 0, remote_blocked = 0, body_text = '', body_html = '', remote_images = '' WHERE folder = ?",
+                                arrayOf(Folder.Inbox.key),
+                            )
+                            database.version = 4
                         }
-                        // Version 4 keeps the original HTML styles for the WebView. Drop bodies
-                        // cleaned by older versions so they load again on demand.
-                        database.execSQL(
-                            "UPDATE messages SET has_body = 0, has_html = 0, remote_blocked = 0, body_text = '', body_html = '', remote_images = '' WHERE folder = ?",
-                            arrayOf(Folder.Inbox.key),
-                        )
-                        database.version = 4
+                        if (database.version < 5) {
+                            // Version 5 stores Bcc for local drafts so editing keeps every recipient.
+                            database.execSQL("ALTER TABLE messages ADD COLUMN bcc_addrs TEXT NOT NULL DEFAULT ''")
+                            database.version = 5
+                        }
+                        if (database.version < 6) {
+                            // Version 6 links local drafts to their uploaded server Drafts copy.
+                            database.execSQL("ALTER TABLE messages ADD COLUMN draft_uid INTEGER")
+                            database.execSQL("ALTER TABLE messages ADD COLUMN draft_dirty INTEGER NOT NULL DEFAULT 0")
+                            database.execSQL(
+                                "UPDATE messages SET draft_dirty = 1 WHERE folder = ? AND uid IS NULL",
+                                arrayOf(Folder.Drafts.key),
+                            )
+                            database.execSQL(
+                                "UPDATE messages SET message_id = '<' || id || '@kiri.local>' " +
+                                    "WHERE folder = ? AND uid IS NULL AND (message_id IS NULL OR message_id = '')",
+                                arrayOf(Folder.Drafts.key),
+                            )
+                            database.version = 6
+                        }
+                        database.setTransactionSuccessful()
+                    } finally {
+                        database.endTransaction()
                     }
-                    if (database.version < 5) {
-                        // Version 5 stores Bcc for local drafts so editing keeps every recipient.
-                        database.execSQL("ALTER TABLE messages ADD COLUMN bcc_addrs TEXT NOT NULL DEFAULT ''")
-                        database.version = 5
-                    }
-                    if (database.version < 6) {
-                        // Version 6 links local drafts to their uploaded server Drafts copy.
-                        database.execSQL("ALTER TABLE messages ADD COLUMN draft_uid INTEGER")
-                        database.execSQL("ALTER TABLE messages ADD COLUMN draft_dirty INTEGER NOT NULL DEFAULT 0")
-                        database.execSQL(
-                            "UPDATE messages SET draft_dirty = 1 WHERE folder = ? AND uid IS NULL",
-                            arrayOf(Folder.Drafts.key),
-                        )
-                        database.execSQL(
-                            "UPDATE messages SET message_id = '<' || id || '@kiri.local>' " +
-                                "WHERE folder = ? AND uid IS NULL AND (message_id IS NULL OR message_id = '')",
-                            arrayOf(Folder.Drafts.key),
-                        )
-                        database.version = 6
-                    }
-                    database.setTransactionSuccessful()
-                } finally {
-                    database.endTransaction()
                 }
+            } catch (error: Throwable) {
+                runCatching { database.close() }
+                throw error
             }
-            return wrapped
+            return database
         }
     }
 }

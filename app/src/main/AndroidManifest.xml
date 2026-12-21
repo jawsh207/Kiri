@@ -4,12 +4,14 @@
     <!-- Mail needs the network. WorkManager reads the network state for its sync rules.
          Notifications are opt-in and the app asks for permission when they are turned on.
          USE_BIOMETRIC is an install-time permission for the app lock prompt; it grants no
-         access to biometric data. No storage, contacts, location or Google services
-         permissions are requested. -->
+         access to biometric data. HIDE_OVERLAY_WINDOWS is an install-time permission that
+         lets Kiri hide other apps' overlays. No storage, contacts, location or Google
+         services permissions are requested. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
 
     <application
         android:name=".KiriApplication"

@@ -87,7 +87,8 @@ object InboxRequest {
 @Composable
 fun KiriApp() {
     val context = LocalContext.current
-    val secrets = (context.applicationContext as KiriApplication).container.secrets
+    val container = (context.applicationContext as KiriApplication).container
+    val secrets = container.secrets
     // Plain collection keeps these current while the app is stopped, so the first frame
     // after returning is already the lock screen instead of the last unlocked screen.
     val lockEnabled by secrets.lockEnabled.collectAsState()
@@ -100,6 +101,7 @@ fun KiriApp() {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP && secrets.isLockEnabled() && activity?.isChangingConfigurations != true) {
                 secrets.lock()
+                container.closeDatabaseAsync()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

@@ -73,10 +73,11 @@ phone's screen lock or a fingerprint for every use. The old non-auth key is dele
 
 Each time Kiri opens, or returns from the background, a lock screen asks for the screen lock
 or fingerprint before the vault opens and before the database is read. Leaving the screen
-closes the vault and clears the data key from memory. Background sync waits quietly while
-Kiri is locked. Turning app lock off asks for confirmation, moves the secrets back to the
-normal Keystore key and deletes the lock key. A rotation or a theme change does not lock the
-app.
+closes the vault and clears the data key from memory. It also cancels screen work, clears
+loaded mail and closes the database. The next unlock opens the database and loads the lists
+again. Background sync waits quietly while Kiri is locked. Turning app lock off asks for
+confirmation, moves the secrets back to the normal Keystore key and deletes the lock key. A
+rotation or a theme change does not lock the app.
 
 ## Sync and background work
 
@@ -195,11 +196,13 @@ again.
 | Network state | WorkManager waits for the network type you choose |
 | Notifications | Optional; asked only when you turn on new-mail notifications |
 | Biometric | Install-time permission for the app lock screen lock/fingerprint prompt; gives no access to biometric data |
+| Hide overlay windows | Install-time permission on Android 12 and newer; hides other apps' overlay windows while Kiri is open |
 | Wake lock, receive boot completed, foreground service | Added by the WorkManager library, not by Kiri's own code, so a scheduled sync can run and be rescheduled after a reboot |
 | Dynamic receiver permission (signature level) | Added by AndroidX; only this app's signed copy can send it |
 
 There is no storage, contacts, location, camera or Google services permission. Screenshots and
-the recent-apps preview are blocked with `FLAG_SECURE`.
+the recent-apps preview are blocked with `FLAG_SECURE`. Other apps cannot draw overlays over
+Kiri.
 
 ## Tests
 

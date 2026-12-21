@@ -28,7 +28,10 @@ import app.kiri.email.data.SecureStore
 import app.kiri.email.data.SettingsStore
 import app.kiri.email.mail.mailErrorRes
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
@@ -36,10 +39,21 @@ import java.util.concurrent.TimeUnit
 /** The objects the app shares. The database opens only when [repository] is first used. */
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val secrets: SecureStore by lazy { SecureStore(appContext) }
     val settings: SettingsStore by lazy { SettingsStore(appContext) }
     val repository: MailRepository by lazy {
         MailRepository(KiriDatabase.get(appContext, secrets), secrets)
+    }
+
+    /** Closes the encrypted store so its pages and cached mail leave memory. */
+    fun closeDatabase() {
+        KiriDatabase.get(appContext, secrets).close()
+    }
+
+    /** Closes the store off the main thread when app lock turns on. */
+    fun closeDatabaseAsync() {
+        cleanupScope.launch { runCatching { closeDatabase() } }
     }
 }
 

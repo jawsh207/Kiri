@@ -20,12 +20,16 @@ import app.kiri.email.mail.MailException
 import app.kiri.email.mail.Reply
 import app.kiri.email.mail.mailErrorRes
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -68,6 +72,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     private var syncGeneration = 0
     private var draftUploadJob: Job? = null
     private var pendingDraftUpload: Pair<String, String>? = null
+    private var dataScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var lockedOut = false
 
     init {
         // Settings arrive as they change. WorkManager is updated when an account is present.
@@ -78,9 +84,42 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            container.secrets.lockEnabled.collect { enabled -> _ui.update { it.copy(appLock = enabled) } }
+            combine(container.secrets.lockEnabled, container.secrets.unlocked) { enabled, unlocked -> enabled to unlocked }
+                .collect { (enabled, unlocked) ->
+                    _ui.update { it.copy(appLock = enabled) }
+                    if (enabled && !unlocked) {
+                        clearForLock()
+                    } else if (enabled && unlocked && lockedOut) {
+                        lockedOut = false
+                        dataScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+                        dataScope.launch { boot() }
+                    }
+                }
         }
-        viewModelScope.launch { boot() }
+        dataScope.launch { boot() }
+    }
+
+    /** Cancels UI work, clears loaded mail and closes the database while app lock is on. */
+    private suspend fun clearForLock() {
+        if (lockedOut) return
+        lockedOut = true
+        dataScope.cancel()
+        searchJob = null
+        syncJob = null
+        draftUploadJob = null
+        syncingNow = false
+        activeSyncFolder = null
+        pendingSync = null
+        pendingDraftUpload = null
+        syncGeneration++
+        _ui.value = KiriUiState(booting = true, appLock = true, settings = _ui.value.settings)
+        try {
+            io { container.closeDatabase() }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // The next unlock opens the store again.
+        }
     }
 
     private suspend fun <T> io(block: suspend () -> T): T = withContext(Dispatchers.IO) { block() }
@@ -142,7 +181,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         val account = state.account ?: return
         val target = if (state.showFolderList) Folder.Inbox else state.folder
         if (target.isLocalOnly) {
-            viewModelScope.launch { loadMessages() }
+            dataScope.launch { loadMessages() }
             return
         }
         requestSync(account.id, target)
@@ -157,7 +196,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         syncingNow = true
         activeSyncFolder = folder
         _ui.update { it.copy(syncing = true) }
-        syncJob = viewModelScope.launch {
+        syncJob = dataScope.launch {
             try {
                 val result = try {
                     io { container.repository.syncFolder(accountId, folder) }
@@ -202,7 +241,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         if (_ui.value.folder == folder && !_ui.value.showFolderList && !_ui.value.searchActive) return
         searchJob?.cancel()
         _ui.update { it.copy(folder = folder, showFolderList = false, searchActive = false, query = "", messages = emptyList()) }
-        viewModelScope.launch {
+        dataScope.launch {
             loadMessages()
             if (!folder.isLocalOnly) refresh()
         }
@@ -218,14 +257,14 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     fun showInbox() {
         searchJob?.cancel()
         _ui.update { it.copy(folder = Folder.Inbox, showFolderList = false, searchActive = false, query = "") }
-        viewModelScope.launch { loadMessages() }
+        dataScope.launch { loadMessages() }
     }
 
     fun setSearchActive(active: Boolean) {
         if (!active) {
             searchJob?.cancel()
             _ui.update { it.copy(searchActive = false, query = "") }
-            if (!_ui.value.showFolderList) viewModelScope.launch { loadMessages() }
+            if (!_ui.value.showFolderList) dataScope.launch { loadMessages() }
         } else {
             _ui.update { it.copy(searchActive = true) }
         }
@@ -236,7 +275,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(query = clean) }
         searchJob?.cancel()
         if (_ui.value.showFolderList) return
-        searchJob = viewModelScope.launch {
+        searchJob = dataScope.launch {
             delay(140)
             loadMessages()
         }
@@ -246,7 +285,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     fun addAccount(form: AccountForm) {
         if (_ui.value.addingAccount) return
         _ui.update { it.copy(addingAccount = true, addAccountError = null) }
-        viewModelScope.launch {
+        dataScope.launch {
             try {
                 val account = io { container.repository.addAccount(form) }
                 val folders = runCatching { io { container.repository.folders(account.id) } }
@@ -296,7 +335,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         activeSyncFolder = null
         pendingSync = null
         SyncScheduler.cancel(app)
-        viewModelScope.launch {
+        dataScope.launch {
             // Delete storage and the password before leaving the account, so a process death
             // cannot leave a half-signed-out account behind.
             val removed = runCatching { io { container.repository.removeAccount(account.id) } }
@@ -336,8 +375,14 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             }
             val uid = message.summary.uid
             if (!message.summary.folder.isLocalOnly && uid != null) {
-                viewModelScope.launch {
-                    io { container.repository.pushSeenFlag(message.summary.accountId, message.summary.folder, uid) }
+                dataScope.launch {
+                    try {
+                        io { container.repository.pushSeenFlag(message.summary.accountId, message.summary.folder, uid) }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        // Best-effort; a lock or sign-out can stop it.
+                    }
                 }
             }
         }
@@ -363,7 +408,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     private fun scheduleDraftUpload(accountId: String, draftId: String) {
         pendingDraftUpload = accountId to draftId
         if (draftUploadJob?.isActive == true) return
-        draftUploadJob = viewModelScope.launch {
+        draftUploadJob = dataScope.launch {
             while (true) {
                 val next = pendingDraftUpload ?: break
                 pendingDraftUpload = null
