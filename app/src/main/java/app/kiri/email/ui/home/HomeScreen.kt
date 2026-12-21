@@ -2,7 +2,6 @@ package app.kiri.email.ui.home
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,8 +16,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -56,11 +58,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kiri.email.R
@@ -92,6 +93,10 @@ import java.time.ZoneId
  * refresh, and the message list under Today, Yesterday and Earlier. Search also filters the
  * folder list. Long press or a tap on a sender image starts multi-select for Archive, Delete
  * and Move.
+ *
+ * The three tabs sit side by side as pages, as the pads do in Calculator: the content slides
+ * with the finger, the bottom bar follows it, the ends stop rather than wrap round, and a tap
+ * on a tab slides to that page.
  */
 @Composable
 fun HomeScreen(
@@ -105,9 +110,6 @@ fun HomeScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    val listState = rememberLazyListState()
-    val density = LocalDensity.current
-    val swipeThreshold = with(density) { 72.dp.toPx() }
     val folder = ui.folder
     var selectedIds by remember { mutableStateOf(emptySet<String>()) }
     var showMoveDialog by remember { mutableStateOf(false) }
@@ -118,6 +120,15 @@ fun HomeScreen(
         !ui.showFolderList && folder == Folder.Sent -> 2
         else -> 1
     }
+    val pager = rememberPagerState(initialPage = tabIndex) { 3 }
+    // targetPage, not currentPage, so the bar shows where a swipe is heading as soon as it is let go.
+    val shownTab = pager.targetPage
+    val inboxList = rememberLazyListState()
+    val foldersList = rememberLazyListState()
+    val sentList = rememberLazyListState()
+    // The last list seen for Inbox and Sent, so a page has its rows while it slides in.
+    var inboxCache by remember { mutableStateOf<List<MessageSummary>?>(null) }
+    var sentCache by remember { mutableStateOf<List<MessageSummary>?>(null) }
 
     fun openTab(index: Int) {
         when (index) {
@@ -127,10 +138,27 @@ fun HomeScreen(
         }
     }
 
+    // A swipe that settles on a tab is choosing it, so the bottom bar and the list follow the swipe.
+    LaunchedEffect(pager.settledPage) {
+        if (pager.settledPage != tabIndex) openTab(pager.settledPage)
+    }
+    // A tab tap, folder pick or a draft sent slides the pager to that tab.
+    LaunchedEffect(tabIndex) {
+        if (pager.targetPage != tabIndex) pager.animateScrollToPage(tabIndex)
+    }
     LaunchedEffect(ui.folder, ui.showFolderList) {
         selectedIds = emptySet()
         showMoveDialog = false
-        listState.scrollToItem(0)
+        // The Folders tab holds two lists in one page: the folder list and one folder's messages.
+        if (ui.showFolderList || folder.isOther) foldersList.scrollToItem(0)
+    }
+    LaunchedEffect(ui.folder, ui.showFolderList, ui.query, ui.messages) {
+        if (ui.showFolderList || ui.query.isNotBlank()) return@LaunchedEffect
+        when (ui.folder) {
+            Folder.Inbox -> inboxCache = ui.messages
+            Folder.Sent -> sentCache = ui.messages
+            else -> Unit
+        }
     }
     LaunchedEffect(ui.messages) {
         val existing = ui.messages.map { it.id }.toSet()
@@ -219,32 +247,41 @@ fun HomeScreen(
         },
         bottomBar = {
             BottomBar {
-                val inboxSelected = !ui.showFolderList && folder == Folder.Inbox
+                val inboxSelected = shownTab == 0
                 ShortNavigationBarItem(
                     selected = inboxSelected,
                     onClick = {
-                        if (inboxSelected) scope.launch { listState.animateScrollToItem(0) }
-                        else viewModel.selectFolder(Folder.Inbox)
+                        if (inboxSelected && !ui.showFolderList && folder == Folder.Inbox) {
+                            scope.launch { inboxList.animateScrollToItem(0) }
+                        } else {
+                            viewModel.selectFolder(Folder.Inbox)
+                        }
                     },
                     icon = { Icon(if (inboxSelected) Icons.Filled.Inbox else Icons.Outlined.Inbox, contentDescription = null) },
                     label = { Text(stringResource(R.string.tab_inbox)) },
                 )
-                val foldersSelected = ui.showFolderList || folder.isOther
+                val foldersSelected = shownTab == 1
                 ShortNavigationBarItem(
                     selected = foldersSelected,
                     onClick = {
-                        if (ui.showFolderList) scope.launch { listState.animateScrollToItem(0) }
-                        else viewModel.openFolderList()
+                        if (foldersSelected && ui.showFolderList) {
+                            scope.launch { foldersList.animateScrollToItem(0) }
+                        } else {
+                            viewModel.openFolderList()
+                        }
                     },
                     icon = { Icon(if (foldersSelected) Icons.Filled.Folder else Icons.Outlined.Folder, contentDescription = null) },
                     label = { Text(stringResource(R.string.tab_folders)) },
                 )
-                val sentSelected = !ui.showFolderList && folder == Folder.Sent
+                val sentSelected = shownTab == 2
                 ShortNavigationBarItem(
                     selected = sentSelected,
                     onClick = {
-                        if (sentSelected) scope.launch { listState.animateScrollToItem(0) }
-                        else viewModel.selectFolder(Folder.Sent)
+                        if (sentSelected && !ui.showFolderList && folder == Folder.Sent) {
+                            scope.launch { sentList.animateScrollToItem(0) }
+                        } else {
+                            viewModel.selectFolder(Folder.Sent)
+                        }
                     },
                     icon = {
                         Icon(
@@ -257,130 +294,86 @@ fun HomeScreen(
             }
         },
     ) { padding ->
-        Box(
-            Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())
-                .pointerInput(tabIndex) {
-                    var total = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = { total = 0f },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            total += dragAmount
-                        },
-                        onDragEnd = {
-                            val target = when {
-                                total <= -swipeThreshold -> tabIndex + 1
-                                total >= swipeThreshold -> tabIndex - 1
-                                else -> tabIndex
-                            }
-                            total = 0f
-                            if (target != tabIndex && target in 0..2) openTab(target)
-                        },
-                        onDragCancel = { total = 0f },
+        val contentBottom = padding.calculateBottomPadding() + 96.dp
+        HorizontalPager(
+            state = pager,
+            modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()),
+            key = { it },
+        ) { page ->
+            val error = ui.settings.lastSyncError
+            val showError = !ui.searchActive
+            when (page) {
+                0 -> {
+                    val active = !ui.showFolderList && folder == Folder.Inbox
+                    val messages = if (active) ui.messages else inboxCache
+                    MessagePage(
+                        folder = Folder.Inbox,
+                        messages = messages.orEmpty(),
+                        listState = inboxList,
+                        loading = if (active) ui.syncing else messages == null || ui.syncing,
+                        syncing = ui.syncing,
+                        query = ui.query,
+                        error = error,
+                        showError = showError,
+                        selectedIds = selectedIds,
+                        onSelectedIdsChange = { selectedIds = it },
+                        onRefresh = viewModel::refresh,
+                        onOpenMessage = onOpenMessage,
+                        onOpenDraft = onOpenDraft,
+                        contentBottom = contentBottom,
                     )
-                },
-        ) {
-            PullToRefreshBox(
-                isRefreshing = ui.syncing,
-                onRefresh = viewModel::refresh,
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 0.dp, bottom = padding.calculateBottomPadding() + 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(SEGMENT_GAP),
-                ) {
-                val error = ui.settings.lastSyncError
-                if (!error.isNullOrBlank() && !ui.searchActive) {
-                    item(key = "sync-error") {
-                        SyncErrorCard(error, Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp))
-                    }
                 }
-                if (ui.showFolderList) {
-                    val words = ui.query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
-                    val shownFolders = if (words.isEmpty()) ui.folders else ui.folders.filter { target ->
-                        val label = target.title(context).lowercase()
-                        words.all { label.contains(it) }
-                    }
-                    item(key = "folders-top") { Spacer(Modifier.height(8.dp)) }
-                    if (shownFolders.isEmpty()) {
-                        item(key = "folders-empty") {
-                            EmptyState(
-                                icon = Icons.Outlined.Search,
-                                title = stringResource(R.string.no_results_title),
-                                body = stringResource(R.string.no_results_body),
-                                modifier = Modifier.padding(top = 32.dp),
-                            )
-                        }
+                1 -> {
+                    if (!ui.showFolderList && folder.isOther) {
+                        MessagePage(
+                            folder = folder,
+                            messages = ui.messages,
+                            listState = foldersList,
+                            loading = ui.syncing,
+                            syncing = ui.syncing,
+                            query = ui.query,
+                            error = error,
+                            showError = showError,
+                            selectedIds = selectedIds,
+                            onSelectedIdsChange = { selectedIds = it },
+                            onRefresh = viewModel::refresh,
+                            onOpenMessage = onOpenMessage,
+                            onOpenDraft = onOpenDraft,
+                            contentBottom = contentBottom,
+                        )
                     } else {
-                        itemsIndexed(
-                            items = shownFolders,
-                            key = { _, item -> "folder:${item.key}" },
-                        ) { index, target ->
-                            ListRow(
-                                icon = target.icon(),
-                                title = target.title(),
-                                shape = segmentShape(index, shownFolders.size),
-                                onClick = { viewModel.selectFolder(target) },
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                            )
-                        }
-                    }
-                } else if (ui.messages.isEmpty()) {
-                    item(key = "empty") {
-                        when {
-                            ui.syncing -> Box(Modifier.fillMaxWidth().padding(top = 72.dp), contentAlignment = Alignment.TopCenter) {
-                                LoadingIndicator()
-                            }
-                            ui.query.isNotBlank() -> EmptyState(
-                                icon = Icons.Outlined.Search,
-                                title = stringResource(R.string.no_results_title),
-                                body = stringResource(R.string.no_results_body),
-                                modifier = Modifier.padding(top = 32.dp),
-                            )
-                            else -> EmptyState(
-                                icon = folder.icon(),
-                                title = folder.emptyTitle(),
-                                body = folder.emptyBody(),
-                                modifier = Modifier.padding(top = 32.dp),
-                            )
-                        }
-                    }
-                } else {
-                    val sections = sections(ui.messages, context)
-                    for (section in sections) {
-                        item(key = "header:${section.title}") {
-                            SectionHeader(section.title, modifier = Modifier.animateItem())
-                        }
-                        itemsIndexed(
-                            items = section.messages,
-                            key = { _, message -> message.id },
-                        ) { index, message ->
-                            val selected = message.id in selectedIds
-                            MailRow(
-                                message = message,
-                                folder = folder,
-                                shape = segmentShape(index, section.messages.size),
-                                selected = selected,
-                                onLongClick = { selectedIds = selectedIds + message.id },
-                                onAvatarClick = {
-                                    selectedIds = if (selected) selectedIds - message.id else selectedIds + message.id
-                                },
-                                onClick = {
-                                    if (selectionMode) {
-                                        selectedIds = if (selected) selectedIds - message.id else selectedIds + message.id
-                                    } else if (message.folder == Folder.Drafts && message.uid == null) {
-                                        onOpenDraft(message.id)
-                                    } else {
-                                        onOpenMessage(message.id)
-                                    }
-                                },
-                                modifier = Modifier.padding(horizontal = 16.dp).animateItem(),
-                            )
-                        }
+                        FolderPage(
+                            folders = ui.folders,
+                            query = ui.query,
+                            listState = foldersList,
+                            syncing = ui.syncing,
+                            error = error,
+                            showError = showError,
+                            onRefresh = viewModel::refresh,
+                            onSelectFolder = viewModel::selectFolder,
+                            contentBottom = contentBottom,
+                        )
                     }
                 }
+                else -> {
+                    val active = !ui.showFolderList && folder == Folder.Sent
+                    val messages = if (active) ui.messages else sentCache
+                    MessagePage(
+                        folder = Folder.Sent,
+                        messages = messages.orEmpty(),
+                        listState = sentList,
+                        loading = if (active) ui.syncing else messages == null || ui.syncing,
+                        syncing = ui.syncing,
+                        query = ui.query,
+                        error = error,
+                        showError = showError,
+                        selectedIds = selectedIds,
+                        onSelectedIdsChange = { selectedIds = it },
+                        onRefresh = viewModel::refresh,
+                        onOpenMessage = onOpenMessage,
+                        onOpenDraft = onOpenDraft,
+                        contentBottom = contentBottom,
+                    )
                 }
             }
         }
@@ -393,6 +386,163 @@ fun HomeScreen(
             onDismiss = { showMoveDialog = false },
             onMove = { target -> runAction { viewModel.moveMessages(selectedIds.toList(), target) } },
         )
+    }
+}
+
+@Composable
+private fun MessagePage(
+    folder: Folder,
+    messages: List<MessageSummary>,
+    listState: LazyListState,
+    loading: Boolean,
+    syncing: Boolean,
+    query: String,
+    error: String?,
+    showError: Boolean,
+    selectedIds: Set<String>,
+    onSelectedIdsChange: (Set<String>) -> Unit,
+    onRefresh: () -> Unit,
+    onOpenMessage: (String) -> Unit,
+    onOpenDraft: (String) -> Unit,
+    contentBottom: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val selectionMode = selectedIds.isNotEmpty()
+    PullToRefreshBox(
+        isRefreshing = syncing,
+        onRefresh = onRefresh,
+        modifier = modifier.fillMaxSize(),
+    ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 0.dp, bottom = contentBottom),
+            verticalArrangement = Arrangement.spacedBy(SEGMENT_GAP),
+        ) {
+            if (showError && !error.isNullOrBlank()) {
+                item(key = "sync-error") {
+                    SyncErrorCard(error, Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp))
+                }
+            }
+            if (messages.isEmpty()) {
+                item(key = "empty") {
+                    when {
+                        loading -> Box(Modifier.fillMaxWidth().padding(top = 72.dp), contentAlignment = Alignment.TopCenter) {
+                            LoadingIndicator()
+                        }
+                        query.isNotBlank() -> EmptyState(
+                            icon = Icons.Outlined.Search,
+                            title = stringResource(R.string.no_results_title),
+                            body = stringResource(R.string.no_results_body),
+                            modifier = Modifier.padding(top = 32.dp),
+                        )
+                        else -> EmptyState(
+                            icon = folder.icon(),
+                            title = folder.emptyTitle(),
+                            body = folder.emptyBody(),
+                            modifier = Modifier.padding(top = 32.dp),
+                        )
+                    }
+                }
+            } else {
+                val sections = sections(messages, context)
+                for (section in sections) {
+                    item(key = "header:${section.title}") {
+                        SectionHeader(section.title, modifier = Modifier.animateItem())
+                    }
+                    itemsIndexed(
+                        items = section.messages,
+                        key = { _, message -> message.id },
+                    ) { index, message ->
+                        val selected = message.id in selectedIds
+                        MailRow(
+                            message = message,
+                            folder = folder,
+                            shape = segmentShape(index, section.messages.size),
+                            selected = selected,
+                            onLongClick = { onSelectedIdsChange(selectedIds + message.id) },
+                            onAvatarClick = {
+                                onSelectedIdsChange(if (selected) selectedIds - message.id else selectedIds + message.id)
+                            },
+                            onClick = {
+                                if (selectionMode) {
+                                    onSelectedIdsChange(if (selected) selectedIds - message.id else selectedIds + message.id)
+                                } else if (message.folder == Folder.Drafts && message.uid == null) {
+                                    onOpenDraft(message.id)
+                                } else {
+                                    onOpenMessage(message.id)
+                                }
+                            },
+                            modifier = Modifier.padding(horizontal = 16.dp).animateItem(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderPage(
+    folders: List<Folder>,
+    query: String,
+    listState: LazyListState,
+    syncing: Boolean,
+    error: String?,
+    showError: Boolean,
+    onRefresh: () -> Unit,
+    onSelectFolder: (Folder) -> Unit,
+    contentBottom: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    PullToRefreshBox(
+        isRefreshing = syncing,
+        onRefresh = onRefresh,
+        modifier = modifier.fillMaxSize(),
+    ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 0.dp, bottom = contentBottom),
+            verticalArrangement = Arrangement.spacedBy(SEGMENT_GAP),
+        ) {
+            if (showError && !error.isNullOrBlank()) {
+                item(key = "sync-error") {
+                    SyncErrorCard(error, Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp))
+                }
+            }
+            val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val shownFolders = if (words.isEmpty()) folders else folders.filter { target ->
+                val label = target.title(context).lowercase()
+                words.all { label.contains(it) }
+            }
+            item(key = "folders-top") { Spacer(Modifier.height(8.dp)) }
+            if (shownFolders.isEmpty()) {
+                item(key = "folders-empty") {
+                    EmptyState(
+                        icon = Icons.Outlined.Search,
+                        title = stringResource(R.string.no_results_title),
+                        body = stringResource(R.string.no_results_body),
+                        modifier = Modifier.padding(top = 32.dp),
+                    )
+                }
+            } else {
+                itemsIndexed(
+                    items = shownFolders,
+                    key = { _, item -> "folder:${item.key}" },
+                ) { index, target ->
+                    ListRow(
+                        icon = target.icon(),
+                        title = target.title(),
+                        shape = segmentShape(index, shownFolders.size),
+                        onClick = { onSelectFolder(target) },
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+            }
+        }
     }
 }
 
