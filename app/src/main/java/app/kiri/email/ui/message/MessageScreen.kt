@@ -63,6 +63,7 @@ import app.kiri.email.ui.components.MailHtmlView
 import app.kiri.email.ui.fullTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -70,6 +71,12 @@ private sealed interface LoadState {
     data object Loading : LoadState
     data class Ready(val message: FullMessage) : LoadState
     data class Failed(val text: String) : LoadState
+}
+
+private sealed interface ImagesState {
+    data object Blocked : ImagesState
+    data object Loading : ImagesState
+    data class Loaded(val images: Map<Int, ImageBitmap>, val failed: Boolean) : ImagesState
 }
 
 /**
@@ -90,33 +97,29 @@ fun MessageScreen(
     val scope = rememberCoroutineScope()
     var state by remember(messageId) { mutableStateOf<LoadState>(LoadState.Loading) }
     var attempt by remember(messageId) { mutableIntStateOf(0) }
-    var loadedImages by remember(messageId) { mutableStateOf<Map<Int, ImageBitmap>>(emptyMap()) }
-    var imagesLoading by remember(messageId) { mutableStateOf(false) }
-    var imagesAttempted by remember(messageId) { mutableStateOf(false) }
-    var imagesFailed by remember(messageId) { mutableStateOf(false) }
+    var imagesState by remember(messageId) { mutableStateOf<ImagesState>(ImagesState.Blocked) }
     val loadImages: (List<RemoteImage>) -> Unit = { list ->
-        if (!imagesLoading) {
-            imagesLoading = true
-            imagesAttempted = true
-            imagesFailed = false
+        if (imagesState !is ImagesState.Loading) {
+            imagesState = ImagesState.Loading
             scope.launch {
                 val (bitmaps, failed) = withContext(Dispatchers.IO) {
                     val out = mutableMapOf<Int, ImageBitmap>()
                     var anyFailed = false
                     for ((index, image) in list.withIndex()) {
+                        ensureActive()
                         try {
                             out[index] = RemoteImageLoader.load(image.url).asImageBitmap()
                         } catch (error: CancellationException) {
                             throw error
                         } catch (_: Exception) {
                             anyFailed = true
+                        } catch (_: OutOfMemoryError) {
+                            anyFailed = true
                         }
                     }
                     out to anyFailed
                 }
-                loadedImages = bitmaps
-                imagesFailed = failed
-                imagesLoading = false
+                imagesState = ImagesState.Loaded(bitmaps, failed)
             }
         }
     }
@@ -179,10 +182,7 @@ fun MessageScreen(
                 padding = padding,
                 onReply = onReply,
                 onOpenLink = onOpenLink,
-                loadedImages = loadedImages,
-                imagesLoading = imagesLoading,
-                imagesAttempted = imagesAttempted,
-                imagesFailed = imagesFailed,
+                imagesState = imagesState,
                 onShowImages = { loadImages(current.message.remoteImages) },
             )
         }
@@ -196,10 +196,7 @@ private fun MessageContent(
     padding: androidx.compose.foundation.layout.PaddingValues,
     onReply: (ComposeSeed) -> Unit,
     onOpenLink: (String) -> Unit,
-    loadedImages: Map<Int, ImageBitmap>,
-    imagesLoading: Boolean,
-    imagesAttempted: Boolean,
-    imagesFailed: Boolean,
+    imagesState: ImagesState,
     onShowImages: () -> Unit,
 ) {
     val summary = message.summary
@@ -260,28 +257,30 @@ private fun MessageContent(
             Column(Modifier.padding(16.dp)) {
                 when {
                     message.bodyHtml.isNotBlank() -> {
+                        val loaded = imagesState as? ImagesState.Loaded
+                        val loading = imagesState is ImagesState.Loading
+                        val hasImages = message.remoteImages.isNotEmpty()
+                        val failed = loaded?.failed == true
                         MailHtmlView(
                             html = message.bodyHtml,
                             onOpenLink = onOpenLink,
-                            images = loadedImages,
+                            images = loaded?.images ?: emptyMap(),
                             imageAlts = message.remoteImages.map { it.alt },
                         )
                         Spacer(Modifier.height(14.dp))
-                        val hasImages = message.remoteImages.isNotEmpty()
-                        if (!(hasImages && imagesLoading)) {
-                            val note = when {
-                                hasImages && imagesFailed -> R.string.remote_images_failed
-                                hasImages && !imagesAttempted -> R.string.remote_blocked_note
-                                hasImages -> R.string.scripts_blocked_note
-                                summary.remoteBlocked -> R.string.remote_blocked_note
-                                else -> R.string.scripts_blocked_note
-                            }
+                        val note = when {
+                            loading -> null
+                            hasImages && failed -> R.string.remote_images_failed
+                            loaded == null && summary.remoteBlocked -> R.string.remote_blocked_note
+                            else -> R.string.scripts_blocked_note
+                        }
+                        if (note != null) {
                             SecurityNote(icon = Icons.Outlined.Lock, text = stringResource(note))
                         }
-                        if (hasImages && (imagesLoading || !imagesAttempted || imagesFailed)) {
+                        if (hasImages && (loading || loaded == null || failed)) {
                             Spacer(Modifier.height(10.dp))
-                            OutlinedButton(onClick = onShowImages, enabled = !imagesLoading) {
-                                if (imagesLoading) {
+                            OutlinedButton(onClick = onShowImages, enabled = !loading) {
+                                if (loading) {
                                     CircularProgressIndicator(
                                         Modifier.size(16.dp),
                                         strokeWidth = 2.dp,
@@ -291,7 +290,7 @@ private fun MessageContent(
                                 }
                                 Text(
                                     stringResource(
-                                        if (imagesLoading) R.string.remote_images_loading else R.string.show_remote_images,
+                                        if (loading) R.string.remote_images_loading else R.string.show_remote_images,
                                     ),
                                 )
                             }

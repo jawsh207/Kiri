@@ -231,7 +231,7 @@ private fun renderMailElement(
         "u", "ins" -> renderMailChildren(builder, element, style.copy(underline = true), ctx, listDepth)
         "s", "strike", "del" -> renderMailChildren(builder, element, style.copy(strike = true), ctx, listDepth)
         "small" -> renderMailChildren(builder, element, style.copy(small = true), ctx, listDepth)
-        "kiri-img", "img" -> appendMailImage(builder, element, ctx)
+        "kiri-img" -> appendMailImage(builder, element, ctx)
         "a" -> {
             val href = element.attr("href").trim()
             val next = if (HtmlSanitizer.isSafeLink(href)) style.copy(link = href) else style

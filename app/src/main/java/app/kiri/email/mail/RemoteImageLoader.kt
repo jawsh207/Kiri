@@ -14,10 +14,10 @@ import javax.net.ssl.HttpsURLConnection
  * Call [load] from an IO thread.
  */
 object RemoteImageLoader {
-    const val CONNECT_TIMEOUT_MS = 15_000
-    const val READ_TIMEOUT_MS = 20_000
-    const val MAX_BYTES = 8 * 1024 * 1024
-    const val MAX_DIMENSION = 1200
+    private const val CONNECT_TIMEOUT_MS = 15_000
+    private const val READ_TIMEOUT_MS = 20_000
+    private const val MAX_BYTES = 4 * 1024 * 1024
+    private const val MAX_DIMENSION = 1024
     private const val MAX_REDIRECTS = 3
 
     fun load(url: String): Bitmap {

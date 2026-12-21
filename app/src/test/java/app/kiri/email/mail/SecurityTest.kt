@@ -89,12 +89,17 @@ class HtmlSanitizerTest {
         val clean = HtmlSanitizer.sanitize(
             """<p>Body</p><div style="font-size:11px">Foot <span style="font-size: 0.8em">note</span></div>""" +
                 """<font size="2">Old footer</font><small>Already small</small>""" +
+                """<span style="font: bold 11px Arial">Shorthand</span>""" +
+                """<span style="font-size: 90%">Percent</span><span style="font-size: 0.9em">Em</span>""" +
                 """<p style="font-size:16px">Normal size</p>""",
         )
         val html = clean.html
         assertTrue(html.contains("<div><small>Foot <span><small>note</small></span></small></div>"))
         assertTrue(html.contains("<small>Old footer</small>"))
         assertTrue(html.contains("<small>Already small</small>"))
+        assertTrue(html.contains("<span><small>Shorthand</small></span>"))
+        assertTrue(html.contains("<small>Percent</small>"))
+        assertTrue(html.contains("<small>Em</small>"))
         assertTrue(html.contains("<p>Normal size</p>"))
         assertFalse(html.contains("font-size"))
         assertFalse(html.contains("<font"))

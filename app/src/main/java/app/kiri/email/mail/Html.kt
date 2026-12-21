@@ -48,6 +48,7 @@ object HtmlSanitizer {
     private val REMOTE_TAGS = "img, picture, source, video, audio, iframe, frame, frameset, object, embed, applet, link, base, form, input, button, select, textarea, svg, canvas, style, meta"
     private val REMOTE_STYLE = Regex("url\\s*\\(|@import", RegexOption.IGNORE_CASE)
     private val FONT_SIZE = Regex("font-size\\s*:\\s*([^;!}]+)", RegexOption.IGNORE_CASE)
+    private val FONT_SHORTHAND = Regex("(?:^|;)\\s*font\\s*:\\s*([^;!}]+)", RegexOption.IGNORE_CASE)
     private val FONT_SIZE_NUMBER = Regex("^([0-9]*\\.?[0-9]+)\\s*(px|pt|em|rem|%)?$", RegexOption.IGNORE_CASE)
     private val SMALL_KEYWORDS = setOf("xx-small", "x-small", "small", "smaller")
     private val SMALL_FONT_SIZES = setOf("1", "2", "-1", "-2")
@@ -83,37 +84,31 @@ object HtmlSanitizer {
 
     /** True only for absolute http(s) links and mailto links without control characters. */
     fun isSafeLink(raw: String): Boolean {
-        val url = raw.trim()
-        if (url.isEmpty() || url.length > 2048) return false
-        if (url.any { it.code <= 0x20 || it.code == 0x7f }) return false
-        val lower = url.lowercase()
-        if (!(lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("mailto:"))) return false
-        return try {
-            val uri = URI(url)
-            when (uri.scheme?.lowercase()) {
-                "http", "https" -> !uri.host.isNullOrBlank()
-                "mailto" -> {
-                    val addressPart = uri.schemeSpecificPart.substringBefore('?')
-                    addressPart.isNotBlank() && addressPart.contains('@')
-                }
-                else -> false
+        val uri = safeUri(raw, 2048) ?: return false
+        return when (uri.scheme?.lowercase()) {
+            "http", "https" -> !uri.host.isNullOrBlank()
+            "mailto" -> {
+                val addressPart = uri.schemeSpecificPart.substringBefore('?')
+                addressPart.isNotBlank() && addressPart.contains('@')
             }
-        } catch (_: Exception) {
-            false
+            else -> false
         }
     }
 
     /** True only for absolute https image links without credentials or control characters. */
     fun isSafeImageUrl(raw: String): Boolean {
+        val uri = safeUri(raw, MAX_IMAGE_URL_CHARS) ?: return false
+        return uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank() && uri.userInfo == null
+    }
+
+    private fun safeUri(raw: String, maxChars: Int): URI? {
         val url = raw.trim()
-        if (url.isEmpty() || url.length > MAX_IMAGE_URL_CHARS) return false
-        if (url.any { it.code <= 0x20 || it.code == 0x7f }) return false
-        if (!url.startsWith("https://", ignoreCase = true)) return false
+        if (url.isEmpty() || url.length > maxChars) return null
+        if (url.any { it.code <= 0x20 || it.code == 0x7f }) return null
         return try {
-            val uri = URI(url)
-            uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank() && uri.userInfo == null
+            URI(url)
         } catch (_: Exception) {
-            false
+            null
         }
     }
 
@@ -149,18 +144,25 @@ object HtmlSanitizer {
     }
 
     private fun hasSmallFontSize(style: String): Boolean {
-        val match = FONT_SIZE.find(style) ?: return false
-        val value = match.groupValues[1].trim().lowercase()
+        val value = fontSizeValue(style) ?: return false
         if (value in SMALL_KEYWORDS) return true
         val number = FONT_SIZE_NUMBER.matchEntire(value) ?: return false
         val amount = number.groupValues[1].toDoubleOrNull() ?: return false
         return when (number.groupValues[2]) {
             "px" -> amount <= 13.5
             "pt" -> amount <= 10.0
-            "em", "rem" -> amount <= 0.85
-            "%" -> amount <= 85.0
+            "em", "rem" -> amount <= 0.9
+            "%" -> amount <= 90.0
             else -> false
         }
+    }
+
+    private fun fontSizeValue(style: String): String? {
+        FONT_SIZE.find(style)?.let { return it.groupValues[1].trim().lowercase() }
+        val shorthand = FONT_SHORTHAND.find(style)?.groupValues?.get(1) ?: return null
+        return shorthand.split('/', ' ', '\t', '\n', '\r')
+            .map { it.trim().lowercase() }
+            .firstOrNull { it in SMALL_KEYWORDS || FONT_SIZE_NUMBER.matches(it) }
     }
 
     private fun wrapChildren(element: Element, tag: String) {
