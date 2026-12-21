@@ -184,17 +184,8 @@ fun HomeScreen(
                         onClick = { viewModel.setSearchActive(true) },
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         trailing = {
-                            Row {
-                                IconButton(onClick = viewModel::refresh, enabled = !ui.syncing) {
-                                    if (ui.syncing) {
-                                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                                    } else {
-                                        Icon(Icons.Rounded.Refresh, stringResource(R.string.sync_now))
-                                    }
-                                }
-                                IconButton(onClick = onOpenSettings) {
-                                    Icon(Icons.Rounded.Settings, stringResource(R.string.settings))
-                                }
+                            IconButton(onClick = onOpenSettings) {
+                                Icon(Icons.Rounded.Settings, stringResource(R.string.settings))
                             }
                         },
                     )

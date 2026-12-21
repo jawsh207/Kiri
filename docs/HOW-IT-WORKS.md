@@ -132,8 +132,14 @@ start with a dot are doubled for SMTP DATA.
 
 Compose saves local drafts in the Drafts folder (no server UID) after a short pause and on
 Back. Tapping a local draft opens it in Compose with To, Cc, Bcc, Subject, Body and reply
-headers. A sent draft is deleted from Drafts. Local drafts stay on the phone and are kept
-when the server Drafts folder syncs or resets.
+headers. Each local draft also has a copy in the server Drafts folder. Kiri appends it with
+`(\Draft \Seen)` and stores the server UID from APPENDUID (or from
+`UID SEARCH HEADER Message-ID` when APPENDUID is missing). When the draft changes, Kiri
+deletes the old server UID and appends the new copy with the same stable Message-ID. When a
+draft is sent or deleted, Kiri deletes the server copy too. Failed uploads and deletions stay
+marked in the local database and retry on the next save or sync. Local drafts are kept when
+server mail syncs or resets, and their uploaded copies are hidden from the server list. If
+the server has no Drafts folder, local drafts still work on the phone.
 
 Kiri sends through SMTP over TLS with AUTH PLAIN or AUTH LOGIN. It only sends credentials
 after TLS is active. On success the message is saved in the local Sent folder; Kiri then
@@ -146,9 +152,12 @@ The SQLCipher file `kiri.db` holds three tables:
 
 - `accounts`: server settings and display name. No password.
 - `messages`: headers, flags, recipients (including Bcc for local drafts), preview, cleaned
-  body text and cleaned HTML. Local Sent messages and local drafts have no server UID.
+  body text and cleaned HTML. Local Sent messages and local drafts have no server UID. Local
+  drafts also store `draft_uid` (the uploaded server Drafts UID) and `draft_dirty` (needs
+  upload or link repair).
 - `meta`: the first-sync baseline flag, the last seen UIDVALIDITY for each folder, discovered
-  server folder paths, and the folder list shown in the Folders tab.
+  server folder paths, the folder list shown in the Folders tab, and queued server draft
+  deletions when the server was unreachable.
 
 The database uses `PRAGMA secure_delete = ON` so deleted rows are overwritten, and
 `PRAGMA cipher_memory_security = ON` to reduce secrets in swap. SQLCipher's own logging is

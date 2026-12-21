@@ -27,8 +27,10 @@ other push service.
   user-made folders. Delete moves server mail to Trash; mail already in Trash is removed for
   good. If the server has no Trash folder, Delete removes the mail for good.
 - **Drafts.** Compose saves a local draft in the Drafts folder after a short pause and when
-  you leave the screen. Tap a local draft to edit it again. Sending removes the draft and keeps
-  the sent copy in Sent. Local drafts stay on this phone; they are not uploaded to the server.
+  you leave the screen. Kiri uploads it to the server Drafts folder and updates that copy when
+  the draft changes. Tap a local draft to edit it again. Sending removes the local draft and
+  its server copy and keeps the sent copy in Sent. Deleting a local draft also removes its
+  server copy. If the server is unreachable, the copy catches up on the next sync.
 - **Reading.** The newest small messages are cached for offline reading; older ones load on
   demand. HTML is cleaned to remove trackers, scripts, frames and forms, then drawn in a
   locked WebView with JavaScript off. Styles, tables and layout are kept. Remote images stay
@@ -50,9 +52,8 @@ other push service.
 - **Attachments** are not downloaded or shown. Encrypted (S/MIME, PGP) parts show a short
   notice instead of the body.
 - **Star action** is not added yet; star flags from the server are only shown.
-- **No offline outbox and no server draft sync.** Sent mail is sent right away. Local drafts
-  are saved on this phone only; drafts saved by other mail apps show in the Drafts folder but
-  are read-only here.
+- **No offline outbox.** Sent mail is sent right away. Drafts saved by other mail apps show
+  in the Drafts folder but are read-only here.
 - **One account**, no app lock or biometric unlock yet.
 - **No UnifiedPush.** This is on purpose: background sync is WorkManager only.
 

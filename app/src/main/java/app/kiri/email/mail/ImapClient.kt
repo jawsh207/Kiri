@@ -106,6 +106,14 @@ class ImapClient(
     fun searchAll(): List<Long> =
         ImapWire.parseSearch(command("UID SEARCH ALL").untagged.map { it.text })
 
+    /** UIDs in the selected mailbox whose [field] header contains [value]. */
+    fun searchHeader(field: String, value: String): List<Long> {
+        val safeField = field.filter { it.isLetterOrDigit() || it == '-' }.take(40)
+        if (safeField.isEmpty()) return emptyList()
+        val response = command("UID SEARCH HEADER $safeField ${ImapWire.quote(value)}")
+        return ImapWire.parseSearch(response.untagged.map { it.text })
+    }
+
     /** Fetches selected headers, flags, size and server date for [uids]. Never marks as read. */
     fun fetchHeaders(uids: List<Long>): List<FetchedHeader> {
         if (uids.isEmpty()) return emptyList()
@@ -175,12 +183,16 @@ class ImapClient(
         return clean.joinToString(",")
     }
 
-    /** Appends a sent message to [folder]. The message is sent as one IMAP literal. */
-    fun append(folder: String, message: ByteArray) {
+    /**
+     * Appends [message] to [folder] with [flags]. Returns the new UID when the server sends
+     * APPENDUID (UIDPLUS), else null. The message is sent as one IMAP literal.
+     */
+    fun append(folder: String, message: ByteArray, flags: String = "\\Seen"): Long? {
+        if (message.size > MAX_APPEND_BYTES) throw MailException(MailErrorKind.TooLarge)
+        var uid: Long? = null
         networkCall {
-            if (message.size > MAX_APPEND_BYTES) throw MailException(MailErrorKind.TooLarge)
             val tag = newTag()
-            write("$tag APPEND ${ImapWire.quote(folder)} (\\Seen) {${message.size}}\r\n")
+            write("$tag APPEND ${ImapWire.quote(folder)} ($flags) {${message.size}}\r\n")
             var done: LogicalLine? = null
             while (done == null) {
                 val line = readLogicalLine()
@@ -191,13 +203,16 @@ class ImapClient(
                     output.flush()
                     val response = readResponse(tag)
                     if (!response.status.equals("OK", ignoreCase = true)) throw MailException(MailErrorKind.Protocol)
+                    uid = APPENDUID.find(response.text)?.groupValues?.get(1)?.toLongOrNull()
                     return@networkCall
                 }
                 if (text.startsWith("$tag ")) done = line
             }
             // The server refused before accepting the literal.
             if (!done!!.text.startsWith("$tag OK", ignoreCase = true)) throw MailException(MailErrorKind.Protocol)
+            uid = APPENDUID.find(done!!.text)?.groupValues?.get(1)?.toLongOrNull()
         }
+        return uid
     }
 
     override fun close() {
@@ -220,6 +235,7 @@ class ImapClient(
     private class ImapResponse(
         val untagged: List<LogicalLine>,
         val status: String,
+        val text: String,
     )
 
     private fun attach(target: Socket) {
@@ -256,7 +272,7 @@ class ImapClient(
                 val rest = text.removePrefix(tag).trim()
                 val status = rest.substringBefore(' ').trim()
                 if (status.isEmpty()) throw MailException(MailErrorKind.Protocol)
-                return ImapResponse(untagged, status)
+                return ImapResponse(untagged, status, rest)
             }
             untagged += line
         }
@@ -332,5 +348,6 @@ class ImapClient(
         val CRLF = "\r\n".toByteArray(Charsets.US_ASCII)
         val LITERAL = Regex("\\{(\\d+)\\}$")
         val UID = Regex("\\bUID (\\d+)")
+        val APPENDUID = Regex("\\[APPENDUID\\s+\\d+\\s+(\\d+)]", RegexOption.IGNORE_CASE)
     }
 }

@@ -244,6 +244,34 @@ object OutgoingMail {
         return BuiltMessage(text.toByteArray(Charsets.UTF_8), messageId)
     }
 
+    /**
+     * Builds a plain-text draft for the server Drafts folder. Fields may be empty or not yet
+     * valid addresses because the user is still writing. A stable [messageId] links the copy
+     * to the local draft.
+     */
+    fun buildDraft(account: Account, seed: app.kiri.email.data.ComposeSeed, messageId: String, dateMillis: Long): BuiltMessage {
+        val headers = StringBuilder()
+        headers.append("From: ").append(mailbox(cleanText(account.displayName.ifBlank { account.email.substringBefore('@') }), account.email)).append("\r\n")
+        if (seed.to.isNotBlank()) headers.append("To: ").append(cleanText(seed.to)).append("\r\n")
+        if (seed.cc.isNotBlank()) headers.append("Cc: ").append(cleanText(seed.cc)).append("\r\n")
+        if (seed.bcc.isNotBlank()) headers.append("Bcc: ").append(cleanText(seed.bcc)).append("\r\n")
+        headers.append("Subject: ").append(encodeUnstructured(seed.subject)).append("\r\n")
+        headers.append("Date: ").append(DATE.format(Instant.ofEpochMilli(dateMillis).atZone(ZoneOffset.UTC))).append("\r\n")
+        headers.append("Message-ID: ").append(MimeParser.cleanMessageId(messageId)).append("\r\n")
+        val inReplyTo = MimeParser.cleanMessageId(seed.inReplyTo)
+        if (inReplyTo.isNotEmpty()) headers.append("In-Reply-To: ").append(inReplyTo).append("\r\n")
+        val refs = references(seed.references, inReplyTo)
+        if (refs.isNotEmpty()) headers.append("References: ").append(refs).append("\r\n")
+        headers.append("MIME-Version: 1.0\r\n")
+        headers.append("Content-Type: text/plain; charset=UTF-8\r\n")
+        headers.append("Content-Transfer-Encoding: base64\r\n")
+        headers.append("\r\n")
+        val bodyCrlf = seed.body.replace("\r\n", "\n").replace('\r', '\n').replace("\n", "\r\n")
+        val body = Base64.getMimeEncoder(76, "\r\n".toByteArray(Charsets.US_ASCII)).encodeToString(bodyCrlf.toByteArray(Charsets.UTF_8))
+        val text = headers.toString() + body + "\r\n"
+        return BuiltMessage(text.toByteArray(Charsets.UTF_8), messageId)
+    }
+
     private fun addressList(list: List<MailAddress>): String =
         list.distinctBy { it.address.lowercase(Locale.US) }.joinToString(", ") { mailbox(cleanText(it.name), it.address) }
 

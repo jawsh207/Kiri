@@ -48,6 +48,17 @@ data class LocalSent(
     val bodyText: String,
 )
 
+/** A local draft row and its link to the uploaded copy in the server Drafts folder. */
+data class LocalDraftRecord(
+    val id: String,
+    val accountId: String,
+    val seed: ComposeSeed,
+    val messageId: String,
+    val dateMillis: Long,
+    val serverUid: Long?,
+    val dirty: Boolean,
+)
+
 /**
  * The encrypted local store. SQLCipher encrypts the whole file with a random key that is
  * wrapped by Android Keystore (see [SecureStore]). All statements use bound arguments.
@@ -80,6 +91,8 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
                 account_id TEXT NOT NULL,
                 folder TEXT NOT NULL,
                 uid INTEGER,
+                draft_uid INTEGER,
+                draft_dirty INTEGER NOT NULL DEFAULT 0,
                 from_name TEXT NOT NULL,
                 from_address TEXT NOT NULL,
                 to_addrs TEXT NOT NULL,
@@ -106,7 +119,7 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_list ON messages(account_id, folder, date_millis)")
         db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_uid ON messages(account_id, folder, uid) WHERE uid IS NOT NULL")
         db.execSQL("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
-        db.version = 5
+        db.version = 6
     }
 
     // ---- Accounts ------------------------------------------------------------------------
@@ -159,8 +172,8 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
             db.delete("accounts", "id = ?", arrayOf(accountId))
             db.delete(
                 "meta",
-                "key = ? OR key LIKE ? OR key LIKE ? OR key = ?",
-                arrayOf("baseline_$accountId", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId"),
+                "key = ? OR key LIKE ? OR key LIKE ? OR key = ? OR key = ?",
+                arrayOf("baseline_$accountId", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId", "draft_deletes_$accountId"),
             )
             db.setTransactionSuccessful()
         } finally {
@@ -322,6 +335,7 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
             put("account_id", accountId)
             put("folder", folderKey)
             putNull("uid")
+            put("draft_dirty", 1)
             put("from_name", fromName)
             put("from_address", fromAddress)
             put("to_addrs", seed.to)
@@ -335,7 +349,7 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
             put("has_body", 1)
             put("has_html", 0)
             put("remote_blocked", 0)
-            put("message_id", "")
+            put("message_id", "<$draftId@kiri.local>")
             put("in_reply_to", seed.inReplyTo)
             put("refs", seed.references)
             put("size_bytes", seed.body.toByteArray(Charsets.UTF_8).size.toLong())
@@ -351,9 +365,82 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
         )
         if (updated == 0) {
             values.put("id", draftId)
+            values.putNull("draft_uid")
             db.insertOrThrow("messages", null, values)
         }
         return draftId
+    }
+
+    /** All local drafts for an account, with their server copy links. */
+    @Synchronized
+    fun localDrafts(accountId: String): List<LocalDraftRecord> {
+        val out = mutableListOf<LocalDraftRecord>()
+        db.rawQuery(
+            "SELECT id, account_id, to_addrs, cc_addrs, bcc_addrs, subject, body_text, in_reply_to, refs, message_id, date_millis, draft_uid, draft_dirty " +
+                "FROM messages WHERE account_id = ? AND folder = ? AND uid IS NULL ORDER BY date_millis DESC, id DESC",
+            arrayOf(accountId, Folder.Drafts.key),
+        ).use { cursor ->
+            while (cursor.moveToNext()) out += cursor.toLocalDraft()
+        }
+        return out
+    }
+
+    @Synchronized
+    fun localDraft(accountId: String, id: String): LocalDraftRecord? {
+        db.rawQuery(
+            "SELECT id, account_id, to_addrs, cc_addrs, bcc_addrs, subject, body_text, in_reply_to, refs, message_id, date_millis, draft_uid, draft_dirty " +
+                "FROM messages WHERE account_id = ? AND id = ? AND folder = ? AND uid IS NULL",
+            arrayOf(accountId, id, Folder.Drafts.key),
+        ).use { cursor ->
+            return if (cursor.moveToFirst()) cursor.toLocalDraft() else null
+        }
+    }
+
+    private fun Cursor.toLocalDraft(): LocalDraftRecord {
+        val id = getString(0)
+        val accountId = getString(1)
+        return LocalDraftRecord(
+            id = id,
+            accountId = accountId,
+            seed = ComposeSeed(
+                to = getString(2),
+                cc = getString(3),
+                bcc = getString(4),
+                subject = getString(5),
+                body = getString(6),
+                inReplyTo = getString(7),
+                references = getString(8),
+                draftId = id,
+            ),
+            messageId = getString(9),
+            dateMillis = getLong(10),
+            serverUid = if (isNull(11)) null else getLong(11),
+            dirty = getInt(12) != 0,
+        )
+    }
+
+    @Synchronized
+    fun setDraftUploaded(accountId: String, id: String, serverUid: Long) {
+        db.execSQL(
+            "UPDATE messages SET draft_uid = ?, draft_dirty = 0 WHERE account_id = ? AND id = ? AND folder = ? AND uid IS NULL",
+            arrayOf<Any?>(serverUid, accountId, id, Folder.Drafts.key),
+        )
+    }
+
+    @Synchronized
+    fun setDraftLink(accountId: String, id: String, serverUid: Long?, dirty: Boolean) {
+        db.execSQL(
+            "UPDATE messages SET draft_uid = ?, draft_dirty = ? WHERE account_id = ? AND id = ? AND folder = ? AND uid IS NULL",
+            arrayOf<Any?>(serverUid, if (dirty) 1 else 0, accountId, id, Folder.Drafts.key),
+        )
+    }
+
+    @Synchronized
+    fun setDraftDirty(accountId: String, id: String) {
+        db.execSQL(
+            "UPDATE messages SET draft_dirty = 1 WHERE account_id = ? AND id = ? AND folder = ? AND uid IS NULL",
+            arrayOf<Any?>(accountId, id, Folder.Drafts.key),
+        )
     }
 
     @Synchronized
@@ -538,6 +625,21 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
                         // Version 5 stores Bcc for local drafts so editing keeps every recipient.
                         database.execSQL("ALTER TABLE messages ADD COLUMN bcc_addrs TEXT NOT NULL DEFAULT ''")
                         database.version = 5
+                    }
+                    if (database.version < 6) {
+                        // Version 6 links local drafts to their uploaded server Drafts copy.
+                        database.execSQL("ALTER TABLE messages ADD COLUMN draft_uid INTEGER")
+                        database.execSQL("ALTER TABLE messages ADD COLUMN draft_dirty INTEGER NOT NULL DEFAULT 0")
+                        database.execSQL(
+                            "UPDATE messages SET draft_dirty = 1 WHERE folder = ? AND uid IS NULL",
+                            arrayOf(Folder.Drafts.key),
+                        )
+                        database.execSQL(
+                            "UPDATE messages SET message_id = '<' || id || '@kiri.local>' " +
+                                "WHERE folder = ? AND uid IS NULL AND (message_id IS NULL OR message_id = '')",
+                            arrayOf(Folder.Drafts.key),
+                        )
+                        database.version = 6
                     }
                     database.setTransactionSuccessful()
                 } finally {

@@ -66,6 +66,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     private var syncJob: Job? = null
     private var syncGeneration = 0
     private val draftMutex = Mutex()
+    private var draftUploadJob: Job? = null
+    private var pendingDraftUpload: Pair<String, String>? = null
 
     init {
         // Settings arrive as they change. WorkManager is updated when an account is present.
@@ -281,6 +283,9 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         syncGeneration++
         syncJob?.cancel()
         syncJob = null
+        draftUploadJob?.cancel()
+        draftUploadJob = null
+        pendingDraftUpload = null
         syncingNow = false
         activeSyncFolder = null
         pendingSync = null
@@ -323,7 +328,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     /** Saves or updates a local draft. Draft saves and deletes run one at a time. */
     suspend fun saveDraft(draftId: String, seed: ComposeSeed): Result<String> {
         val account = _ui.value.account ?: return Result.failure(MailException(MailErrorKind.NotConfigured))
-        return draftMutex.withLock {
+        val result = draftMutex.withLock {
             try {
                 val id = io { container.repository.saveDraft(account.id, draftId, seed) }
                 loadMessages()
@@ -332,6 +337,30 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                 throw error
             } catch (error: Exception) {
                 Result.failure(error)
+            }
+        }
+        if (result.isSuccess) scheduleDraftUpload(account.id, draftId)
+        return result
+    }
+
+    /** Uploads the latest draft state in the background; failures keep the draft for retry. */
+    private fun scheduleDraftUpload(accountId: String, draftId: String) {
+        pendingDraftUpload = accountId to draftId
+        if (draftUploadJob?.isActive == true) return
+        draftUploadJob = viewModelScope.launch {
+            while (true) {
+                val next = pendingDraftUpload ?: break
+                pendingDraftUpload = null
+                draftMutex.withLock {
+                    try {
+                        io { container.repository.uploadDraft(next.first, next.second) }
+                        loadMessages()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        // The local draft is safe; the Drafts sync retries the upload.
+                    }
+                }
             }
         }
     }
@@ -360,8 +389,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Deletes messages (server mail goes to Trash; mail in Trash is removed for good). */
-    suspend fun deleteMessages(ids: List<String>): Result<Unit> = applyAction { accountId ->
-        container.repository.deleteMessages(accountId, ids)
+    suspend fun deleteMessages(ids: List<String>): Result<Unit> = draftMutex.withLock {
+        applyAction { accountId -> container.repository.deleteMessages(accountId, ids) }
     }
 
     /** Moves messages to another server folder. */
