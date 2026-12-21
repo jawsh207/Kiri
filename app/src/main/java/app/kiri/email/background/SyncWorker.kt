@@ -39,7 +39,7 @@ class AppContainer(context: Context) {
     val secrets: SecureStore by lazy { SecureStore(appContext) }
     val settings: SettingsStore by lazy { SettingsStore(appContext) }
     val repository: MailRepository by lazy {
-        MailRepository(appContext, KiriDatabase.get(appContext, secrets), secrets)
+        MailRepository(KiriDatabase.get(appContext, secrets), secrets)
     }
 }
 

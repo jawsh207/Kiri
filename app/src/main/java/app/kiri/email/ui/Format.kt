@@ -9,6 +9,12 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+private val listFormatters = ConcurrentHashMap<String, DateTimeFormatter>()
+
+private fun listFormatter(pattern: String, locale: Locale): DateTimeFormatter =
+    listFormatters.computeIfAbsent("$pattern|${locale.toLanguageTag()}") { DateTimeFormatter.ofPattern(pattern, locale) }
 
 /** "14:05" today, "Yesterday", "3 Dec" this year, or "3 Dec 2024". */
 fun listTime(millis: Long, context: Context, now: Long = System.currentTimeMillis()): String {
@@ -16,13 +22,14 @@ fun listTime(millis: Long, context: Context, now: Long = System.currentTimeMilli
     val zone = ZoneId.systemDefault()
     val at = Instant.ofEpochMilli(millis).atZone(zone)
     val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    val locale = Locale.getDefault()
     return when (at.toLocalDate()) {
-        today -> DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()).format(at)
+        today -> listFormatter("HH:mm", locale).format(at)
         today.minusDays(1) -> context.getString(R.string.section_yesterday)
         else -> if (at.year == today.year) {
-            DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()).format(at)
+            listFormatter("d MMM", locale).format(at)
         } else {
-            DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault()).format(at)
+            listFormatter("d MMM yyyy", locale).format(at)
         }
     }
 }

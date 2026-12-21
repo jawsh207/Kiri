@@ -41,6 +41,8 @@ object HtmlSanitizer {
     )
     private val DIMENSION = Regex("^([0-9]*\\.?[0-9]+)(px)?$", RegexOption.IGNORE_CASE)
     private val WHITESPACE = Regex("\\s+")
+    private val HIDDEN_STYLE = Regex("(?:^|;)(?:display:none|visibility:hidden)(?:;|!|\\z)")
+    private val ZERO_OPACITY = Regex("(?:^|;)opacity:0(?:\\.0+)?(?:;|!|\\z)")
 
     private val TRACKER_HOSTS = setOf(
         "google-analytics.com", "googletagmanager.com", "doubleclick.net", "googlesyndication.com",
@@ -235,7 +237,7 @@ object HtmlSanitizer {
         if (width != null && width <= 1.0) return true
         if (height != null && height <= 1.0) return true
         val compact = style.lowercase().filterNot { it.isWhitespace() }
-        return compact.contains("display:none") || compact.contains("visibility:hidden") || compact.contains("opacity:0")
+        return HIDDEN_STYLE.containsMatchIn(compact) || ZERO_OPACITY.containsMatchIn(compact)
     }
 
     private fun dimension(value: String): Double? =

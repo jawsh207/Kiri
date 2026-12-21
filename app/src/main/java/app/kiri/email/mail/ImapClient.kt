@@ -347,7 +347,7 @@ class ImapClient(
         const val MAX_APPEND_BYTES = 5 * 1024 * 1024
         val CRLF = "\r\n".toByteArray(Charsets.US_ASCII)
         val LITERAL = Regex("\\{(\\d+)\\}$")
-        val UID = Regex("\\bUID (\\d+)")
+        val UID = Regex("\\bUID (\\d+)", RegexOption.IGNORE_CASE)
         val APPENDUID = Regex("\\[APPENDUID\\s+\\d+\\s+(\\d+)]", RegexOption.IGNORE_CASE)
     }
 }

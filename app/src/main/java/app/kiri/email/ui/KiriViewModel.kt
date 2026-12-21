@@ -61,6 +61,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     private var syncingNow = false
     private var activeSyncFolder: Folder? = null
     private var pendingSync: Pair<String, Folder>? = null
+    private var signingOutAccountId: String? = null
     private var syncJob: Job? = null
     private var syncGeneration = 0
     private var draftUploadJob: Job? = null
@@ -277,6 +278,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     /** Removes the account, its saved mail and its password. Mail on the server is untouched. */
     fun signOut() {
         val account = _ui.value.account ?: return
+        if (signingOutAccountId == account.id) return
+        signingOutAccountId = account.id
         searchJob?.cancel()
         syncGeneration++
         syncJob?.cancel()
@@ -288,21 +291,34 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         activeSyncFolder = null
         pendingSync = null
         SyncScheduler.cancel(app)
-        _ui.update {
-            it.copy(
-                account = null,
-                folders = listOf(Folder.Outbox, Folder.Drafts),
-                messages = emptyList(),
-                folder = Folder.Inbox,
-                showFolderList = false,
-                query = "",
-                searchActive = false,
-                syncing = false,
-            )
-        }
         viewModelScope.launch {
-            runCatching { io { container.repository.removeAccount(account.id) } }
+            // Delete storage and the password before leaving the account, so a process death
+            // cannot leave a half-signed-out account behind.
+            val removed = runCatching { io { container.repository.removeAccount(account.id) } }
+            signingOutAccountId = null
+            if (removed.isFailure) {
+                Log.e("Kiri", "Could not remove account", removed.exceptionOrNull())
+                _ui.update { it.copy(syncing = false) }
+                SyncScheduler.schedule(app, _ui.value.settings)
+                return@launch
+            }
             runCatching { container.settings.clearSyncResult() }
+            _ui.update { state ->
+                if (state.account?.id != account.id) {
+                    state
+                } else {
+                    state.copy(
+                        account = null,
+                        folders = listOf(Folder.Outbox, Folder.Drafts),
+                        messages = emptyList(),
+                        folder = Folder.Inbox,
+                        showFolderList = false,
+                        query = "",
+                        searchActive = false,
+                        syncing = false,
+                    )
+                }
+            }
         }
     }
 
@@ -398,6 +414,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
+            // A failed action can still have changed some local rows; show the real list.
+            loadMessages()
             Result.failure(error)
         }
     }

@@ -97,7 +97,8 @@ object Mailto {
         raw.split(',').map { decode(it).trim() }.filter { it.isNotEmpty() }.distinct()
 
     private fun decode(value: String): String = try {
-        URLDecoder.decode(value, "UTF-8")
+        // URLDecoder turns '+' into a space; escape it first so literal plus signs stay.
+        URLDecoder.decode(value.replace("+", "%2B"), "UTF-8")
     } catch (_: Exception) {
         value
     }

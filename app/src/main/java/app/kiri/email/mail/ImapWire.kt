@@ -16,10 +16,10 @@ data class MailboxInfo(val name: String, val flags: Set<String>)
  * Anything that could break out of an IMAP quoted string is rejected.
  */
 object ImapWire {
-    private val UID = Regex("\\bUID (\\d+)")
-    private val FLAGS = Regex("\\bFLAGS \\(([^)]*)\\)")
-    private val SIZE = Regex("\\bRFC822\\.SIZE (\\d+)")
-    private val INTERNALDATE = Regex("\\bINTERNALDATE \"([^\"]+)\"")
+    private val UID = Regex("\\bUID (\\d+)", RegexOption.IGNORE_CASE)
+    private val FLAGS = Regex("\\bFLAGS \\(([^)]*)\\)", RegexOption.IGNORE_CASE)
+    private val SIZE = Regex("\\bRFC822\\.SIZE (\\d+)", RegexOption.IGNORE_CASE)
+    private val INTERNALDATE = Regex("\\bINTERNALDATE \"([^\"]+)\"", RegexOption.IGNORE_CASE)
     private val UIDVALIDITY = Regex("\\[UIDVALIDITY (\\d+)]", RegexOption.IGNORE_CASE)
 
     /** Quotes one IMAP string argument. Refuses control characters that could add a command. */

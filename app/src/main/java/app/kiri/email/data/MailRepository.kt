@@ -1,6 +1,5 @@
 package app.kiri.email.data
 
-import android.content.Context
 import app.kiri.email.mail.Addresses
 import app.kiri.email.mail.FetchedBody
 import app.kiri.email.mail.ImapClient
@@ -29,7 +28,6 @@ import java.util.UUID
  * the Drafts folder and are kept when server mail is synced or reset.
  */
 class MailRepository(
-    @Suppress("unused") private val context: Context,
     private val db: KiriDatabase,
     private val secrets: SecureStore,
 ) {
@@ -83,6 +81,7 @@ class MailRepository(
             db.insertAccount(account)
             storeFolderState(account, boxes)
         } catch (error: Throwable) {
+            runCatching { db.deleteAccount(id) }
             secrets.removePassword(id)
             throw error
         }
@@ -209,7 +208,10 @@ class MailRepository(
         return networkCall {
             ImapClient(account, password).use { imap ->
                 imap.connect()
-                val paths = storeFolderState(account, imap.listMailboxes())
+                if (db.account(account.id) == null) return@use SyncOutcome(0)
+                val boxes = imap.listMailboxes()
+                if (db.account(account.id) == null) return@use SyncOutcome(0)
+                val paths = storeFolderState(account, boxes)
                 val path = paths[folder.key]
                 if (path.isNullOrBlank()) {
                     // Not in LIST: show the folder empty and do not report a sync error.
@@ -218,6 +220,7 @@ class MailRepository(
                     return@use SyncOutcome(0)
                 }
                 val info = imap.selectOrNull(path) ?: throw MailException(MailErrorKind.Protocol)
+                if (db.account(account.id) == null) return@use SyncOutcome(0)
                 val validityKey = "uidvalidity_${account.id}_${folder.key}"
                 val baselineKey = "baseline_${account.id}"
                 val baselineDone = db.meta(baselineKey) == "1"
@@ -230,6 +233,7 @@ class MailRepository(
                 if (info.uidValidity != 0L) db.setMeta(validityKey, info.uidValidity.toString())
 
                 val allUids = imap.searchAll().sorted()
+                if (db.account(account.id) == null) return@use SyncOutcome(0)
                 val allSet = allUids.toHashSet()
                 val cached = db.cachedUids(account.id, folder)
                 val stale = cached.keys.filter { it !in allSet }
@@ -239,6 +243,7 @@ class MailRepository(
                 val keep = allUids.takeLast(TRACKED_MESSAGES)
                 val keepSet = keep.toHashSet()
                 val fetched = imap.fetchHeaders(keep).filter { it.uid in keepSet }
+                if (db.account(account.id) == null) return@use SyncOutcome(0)
                 val localDrafts = if (folder == Folder.Drafts) db.localDrafts(account.id) else emptyList()
                 val pendingDeletes = if (folder == Folder.Drafts) pendingDraftDeletes(account.id) else emptyList()
                 val pendingMessageIds = pendingDeletes.filter { it.startsWith("<") }.map { it.lowercase(Locale.ROOT) }.toSet()
@@ -326,6 +331,7 @@ class MailRepository(
                     storeBodies(account.id, folder, bodies)
                 }
 
+                if (db.account(account.id) == null) return@use SyncOutcome(0)
                 if (folder == Folder.Inbox && notify) {
                     db.setMeta(baselineKey, "1")
                     val newCount = if (baselineDone) rows.count { it.uid !in hadUids } else 0
@@ -429,8 +435,8 @@ class MailRepository(
                 ImapClient(account, password).use { imap ->
                     imap.connect()
                     for ((folder, rows) in server.groupBy { it.folder }) {
-                        val source = cachedPath(accountId, folder) ?: continue
-                        if (imap.selectOrNull(source) == null) continue
+                        val source = cachedPath(accountId, folder) ?: throw MailException(MailErrorKind.Protocol)
+                        if (imap.selectOrNull(source) == null) throw MailException(MailErrorKind.Protocol)
                         val uids = rows.mapNotNull { it.uid }
                         if (folder == Folder.Trash || trashPath.isNullOrBlank()) {
                             imap.deletePermanently(uids)
@@ -457,8 +463,8 @@ class MailRepository(
             ImapClient(account, password).use { imap ->
                 imap.connect()
                 for ((source, rows) in messages.groupBy { it.folder }) {
-                    val sourcePath = cachedPath(accountId, source) ?: continue
-                    if (imap.selectOrNull(sourcePath) == null) continue
+                    val sourcePath = cachedPath(accountId, source) ?: throw MailException(MailErrorKind.Protocol)
+                    if (imap.selectOrNull(sourcePath) == null) throw MailException(MailErrorKind.Protocol)
                     imap.move(rows.mapNotNull { it.uid }, destination)
                 }
             }
@@ -659,6 +665,7 @@ class MailRepository(
     }
 
     private fun storeBodies(accountId: String, folder: Folder, bodies: List<FetchedBody>) {
+        if (db.account(accountId) == null) return
         for (body in bodies) {
             val id = messageId(accountId, folder, body.uid)
             if (db.summary(id) == null) continue
