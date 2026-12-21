@@ -1,0 +1,25 @@
+Kiri
+
+Copyright 2026 jawsh207
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes:
+
+- Google Sans Flex, unmodified, from https://github.com/google/fonts/tree/main/ofl/googlesansflex,
+  under the SIL Open Font License 1.1 (app/src/main/assets/licenses/google_sans_flex_OFL.txt).
+  Google Sans Flex is a trademark of Google LLC; this project is not affiliated with Google.
+
+- The theme, bottom bar, search bar, grouped cards and empty states, reused from Notes and
+  Contacts (https://github.com/jawsh207/Notes, https://github.com/jawsh207/Contacts), same
+  owner, Apache License 2.0.
+
+- SQLCipher for Android (net.zetetic:sqlcipher-android), Copyright (c) 2008-2023 ZETETIC LLC,
+  under the BSD 3-Clause License. SQLCipher includes SQLite, which is in the public domain.
+
+- jsoup (org.jsoup:jsoup), Copyright (c) 2009-2025 Jonathan Hedley, under the MIT License.
+
+- AndroidX libraries, Jetpack Compose, Material Components and Material Icons, Copyright The
+  Android Open Source Project, under the Apache License 2.0.
+
+- Material Icons used in app/src/main/res/drawable/ic_notification.xml, from Google's Material
+  Icons, under the Apache License 2.0.

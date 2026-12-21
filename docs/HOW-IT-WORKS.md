@@ -23,7 +23,8 @@ Google service: no Google sign-in, no Firebase, no push service.
 | Inbox, Folders and Sent | Search pill (with settings) and search field, grouped message cards, pull to refresh, New message button, searchable folder list, multi-select actions | `ui/home/HomeScreen.kt` |
 | Message | Subject, sender, recipients, date, cleaned body, Reply, Reply all, Archive, Delete and Move | `ui/message/MessageScreen.kt` |
 | Compose | To, Cc, Bcc, subject, body; Send; discard check | `ui/compose/ComposeScreen.kt` |
-| Settings | Account, sign out, WorkManager sync choices, notifications, last sync, app lock, security summary, version | `ui/settings/SettingsScreen.kt` |
+| Settings | Account, sign out, WorkManager sync choices, notifications, last sync, app lock, security summary, version and license | `ui/settings/SettingsScreen.kt` |
+| License | Apache 2.0 license and third-party notices, read from assets | `ui/settings/LicenseScreen.kt` |
 | App lock | Covers the app while the vault is closed and asks for the phone's screen lock or fingerprint | `ui/AppLockScreen.kt` |
 | App shell | Loading, lock gate, storage error, welcome or signed-in screens, back stack, link handling | `ui/KiriApp.kt` |
 

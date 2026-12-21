@@ -181,11 +181,12 @@
     <string name="security_html_summary">HTML is drawn in a locked view without JavaScript. Scripts, forms and trackers are removed. Remote images wait for your tap.</string>
     <string name="security_tls_title">Secure connections</string>
     <string name="security_tls_summary">TLS 1.2 or newer with system certificate checks.</string>
-    <string name="security_gms_title">No Google services</string>
-    <string name="security_gms_summary">No trackers, no Google sign-in and no push services.</string>
     <string name="section_about">About</string>
     <string name="about_title">Kiri</string>
     <string name="about_body">Version %1$s · Apache 2.0 license</string>
+    <string name="license_title">License</string>
+    <string name="license_notices">Third-party notices</string>
+    <string name="license_missing">Could not load the license.</string>
 
     <!-- App lock -->
     <string name="lock_title">Kiri is locked</string>

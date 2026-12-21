@@ -8,13 +8,18 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
-import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
@@ -24,8 +29,10 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -35,7 +42,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -60,7 +69,7 @@ import kotlinx.coroutines.launch
  * and the app version. Turning on notifications asks for Android's notification permission.
  */
 @Composable
-fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
+fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit, onOpenLicense: () -> Unit) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val account = ui.account ?: return
     val settings = ui.settings
@@ -308,7 +317,7 @@ fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
                     summary = stringResource(
                         if (ui.appLock) R.string.security_app_lock_summary_on else R.string.security_app_lock_summary_off,
                     ),
-                    shape = segmentShape(0, 5),
+                    shape = segmentShape(0, 1),
                     onClick = { requestAppLockChange(!ui.appLock) },
                     trailing = {
                         Switch(checked = ui.appLock, onCheckedChange = requestAppLockChange, enabled = !lockBusy)
@@ -316,41 +325,31 @@ fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
+            // One card that explains the three protections built into Kiri.
             item {
-                ListRow(
-                    icon = Icons.Outlined.Lock,
-                    title = stringResource(R.string.security_storage_title),
-                    summary = stringResource(R.string.security_storage_summary),
-                    shape = segmentShape(1, 5),
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
-            }
-            item {
-                ListRow(
-                    icon = Icons.Outlined.Code,
-                    title = stringResource(R.string.security_html_title),
-                    summary = stringResource(R.string.security_html_summary),
-                    shape = segmentShape(2, 5),
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
-            }
-            item {
-                ListRow(
-                    icon = Icons.Outlined.Lock,
-                    title = stringResource(R.string.security_tls_title),
-                    summary = stringResource(R.string.security_tls_summary),
-                    shape = segmentShape(3, 5),
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
-            }
-            item {
-                ListRow(
-                    icon = Icons.Outlined.CloudOff,
-                    title = stringResource(R.string.security_gms_title),
-                    summary = stringResource(R.string.security_gms_summary),
-                    shape = segmentShape(4, 5),
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceBright,
+                    modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(vertical = 4.dp)) {
+                        SecurityPoint(
+                            icon = Icons.Outlined.Lock,
+                            title = stringResource(R.string.security_storage_title),
+                            summary = stringResource(R.string.security_storage_summary),
+                        )
+                        SecurityPoint(
+                            icon = Icons.Outlined.Code,
+                            title = stringResource(R.string.security_html_title),
+                            summary = stringResource(R.string.security_html_summary),
+                        )
+                        SecurityPoint(
+                            icon = Icons.Outlined.Lock,
+                            title = stringResource(R.string.security_tls_title),
+                            summary = stringResource(R.string.security_tls_summary),
+                        )
+                    }
+                }
             }
 
             item { SectionHeader(stringResource(R.string.section_about)) }
@@ -360,9 +359,26 @@ fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
                     title = stringResource(R.string.about_title),
                     summary = stringResource(R.string.about_body, version),
                     shape = segmentShape(0, 1),
+                    onClick = onOpenLicense,
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
+        }
+    }
+}
+
+/** One protection inside the security card: icon, title and a short explanation. */
+@Composable
+private fun SecurityPoint(icon: ImageVector, title: String, summary: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
