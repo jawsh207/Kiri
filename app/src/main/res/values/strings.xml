@@ -95,12 +95,9 @@
     <string name="message_body_error">Could not load this message.</string>
     <string name="message_no_body">This message has no text.</string>
     <string name="message_too_large">This message is too large to load safely.</string>
-    <string name="remote_blocked_note">Remote content is blocked.</string>
-    <string name="scripts_blocked_note">HTML was cleaned. Scripts are blocked.</string>
+    <string name="remote_blocked_note">Remote images are blocked.</string>
+    <string name="scripts_blocked_note">Scripts, trackers and forms were removed.</string>
     <string name="show_remote_images">Show remote images</string>
-    <string name="remote_images_loading">Loading images…</string>
-    <string name="remote_images_failed">Some remote images could not be loaded.</string>
-    <string name="remote_image_placeholder">[Image]</string>
     <string name="link_failed">No app found to open this link.</string>
     <string name="message_reply_label">On %1$s, %2$s wrote:</string>
 
@@ -146,8 +143,8 @@
     <string name="section_security">Security</string>
     <string name="security_storage_title">Encrypted storage</string>
     <string name="security_storage_summary">Mail, account details and the database are encrypted on this phone.</string>
-    <string name="security_html_title">Remote content blocked</string>
-    <string name="security_html_summary">HTML is cleaned and drawn by the app. Remote images load only when you ask.</string>
+    <string name="security_html_title">Safe HTML view</string>
+    <string name="security_html_summary">HTML is drawn in a locked view without JavaScript. Scripts, forms and trackers are removed. Remote images wait for your tap.</string>
     <string name="security_tls_title">Secure connections</string>
     <string name="security_tls_summary">TLS 1.2 or newer with system certificate checks.</string>
     <string name="security_gms_title">No Google services</string>

@@ -1,9 +1,5 @@
 package app.kiri.email.mail
 
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.TextUnit
-import androidx.compose.ui.unit.sp
-import app.kiri.email.ui.components.renderMailHtml
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -13,112 +9,125 @@ import org.junit.Test
 
 class HtmlSanitizerTest {
     @Test
-    fun keepsFormattingAndSafeLinks() {
+    fun keepsFormattingStylesAndSafeLinks() {
         val clean = HtmlSanitizer.sanitize(
-            """<p>Hello <b>bold</b> <a href="https://example.com/page">ok</a> <a href="mailto:me@example.com">mail</a></p>""",
+            """<div class="footer" style="font-size:11px;color:#666666"><p>Hello <b>bold</b> <a href="https://example.com/page">ok</a> <a href="mailto:me@example.com">mail</a></p><table><tr><td>One</td><td>Two</td></tr></table></div>""",
         )
         assertFalse(clean.remoteBlocked)
-        assertTrue(clean.html.contains("<b>bold</b>"))
-        assertTrue(clean.html.contains("https://example.com/page"))
-        assertTrue(clean.html.contains("mailto:me@example.com"))
-        assertTrue(clean.html.contains("noopener"))
+        assertTrue(clean.images.isEmpty())
+        val out = clean.html
+        assertTrue(out.contains("<b>bold</b>"))
+        assertTrue(out.contains("font-size:11px"))
+        assertTrue(out.contains("color:#666666"))
+        assertTrue(out.contains("class=\"footer\""))
+        assertTrue(out.contains("<table>"))
+        assertTrue(out.contains("<td>One</td>"))
+        assertTrue(out.contains("https://example.com/page"))
+        assertTrue(out.contains("mailto:me@example.com"))
+        assertTrue(out.contains("noopener"))
+        assertTrue(out.contains("name=\"viewport\""))
     }
 
     @Test
-    fun stripsDangerousContentAndRemoteResources() {
+    fun stripsScriptsFormsHandlersAndUnsafeLinks() {
         val raw = """
-            <html><head><style>body{background:url(https://track.example/x.png)}</style></head>
-            <body onload="evil()"><script>steal()</script><img src="https://track.example/p.gif">
+            <html><head><style>body{background:url(https://www.google-analytics.com/x.png)}</style></head>
+            <body onload="evil()"><script>steal()</script><img src="https://www.google-analytics.com/collect">
             <iframe src="https://evil.example"></iframe><form action="https://evil.example"><input></form>
-            <p onclick="x()">Safe text</p><a href="javascript:alert(1)">bad link</a>
-            <a href="//evil.example/rel">relative</a><a href="data:text/html,hi">data</a></body></html>
+            <p onclick="x()" style="behavior:url(x); color: red">Safe text</p>
+            <a href="javascript:alert(1)">bad link</a><a href="//evil.example/rel">relative</a>
+            <a href="data:text/html,hi">data</a></body></html>
         """.trimIndent()
         val clean = HtmlSanitizer.sanitize(raw)
-        assertTrue(clean.remoteBlocked)
+        assertFalse(clean.remoteBlocked)
+        assertTrue(clean.images.isEmpty())
         val out = clean.html.lowercase()
         assertFalse(out.contains("<script"))
-        assertFalse(out.contains("<style"))
-        assertFalse(out.contains("<img"))
         assertFalse(out.contains("<iframe"))
         assertFalse(out.contains("<form"))
         assertFalse(out.contains("onclick"))
         assertFalse(out.contains("onload"))
         assertFalse(out.contains("javascript:"))
         assertFalse(out.contains("evil.example"))
-        assertFalse(out.contains("track.example"))
+        assertFalse(out.contains("google-analytics.com"))
+        assertFalse(out.contains("behavior"))
         assertFalse(out.contains("data:text"))
         assertTrue(out.contains("safe text"))
+        assertTrue(out.contains("color: red"))
         assertTrue(out.contains("bad link"))
         assertTrue(out.contains("relative"))
     }
 
     @Test
-    fun flagsRemoteOnlyWhenSomethingWasBlocked() {
-        assertFalse(HtmlSanitizer.sanitize("<p>Plain <b>text</b></p>").remoteBlocked)
-        assertTrue(HtmlSanitizer.sanitize("<p style=\"background:url(https://x.example/a.png)\">Hi</p>").remoteBlocked)
-        val cid = HtmlSanitizer.sanitize("<p>Hi</p><img src=\"cid:inline\">")
-        assertTrue(cid.remoteBlocked)
-        assertTrue(cid.images.isEmpty())
-    }
-
-    @Test
-    fun keepsHttpsImagesAsNumberedPlaceholdersAndBlocksOthers() {
+    fun keepsRemoteImagesForShowButtonAndBlocksOthers() {
         val raw = """<p>Logo <img src="https://cdn.example/a.png" alt="Logo"> """ +
             """<img src="http://plain.example/b.png"><img src="data:image/png;base64,AAAA">""" +
             """<img src="https://user:pass@cdn.example/c.png"></p>"""
         val clean = HtmlSanitizer.sanitize(raw)
         assertTrue(clean.remoteBlocked)
         assertEquals(listOf(RemoteImage("https://cdn.example/a.png", "Logo")), clean.images)
-        assertTrue(clean.html.contains("<kiri-img data-index=\"0\"></kiri-img>"))
-        assertFalse(clean.html.contains("cdn.example"))
+        assertTrue(clean.html.contains("src=\"https://cdn.example/a.png\""))
+        assertTrue(clean.html.contains("alt=\"Logo\""))
         assertFalse(clean.html.contains("plain.example"))
         assertFalse(clean.html.contains("data:image"))
-        assertFalse(clean.html.contains("<img"))
+        assertFalse(clean.html.contains("user:pass"))
+    }
+
+    @Test
+    fun removesTrackingPixelsAndTrackerUrls() {
+        val raw = """<img src="https://cdn.example/pixel.gif" width="1" height="1">""" +
+            """<img src="https://cdn.example/hidden.png" style="display: none">""" +
+            """<img src="https://www.google-analytics.com/collect?v=1">""" +
+            """<img src="https://cdn.example/a.png" width="200" height="80">"""
+        val clean = HtmlSanitizer.sanitize(raw)
+        assertEquals(listOf(RemoteImage("https://cdn.example/a.png", "")), clean.images)
+        assertTrue(clean.html.contains("https://cdn.example/a.png"))
+        assertFalse(clean.html.contains("pixel.gif"))
+        assertFalse(clean.html.contains("hidden.png"))
+        assertFalse(clean.html.contains("google-analytics"))
+        assertTrue(HtmlSanitizer.isTrackerUrl("https://www.google-analytics.com/collect"))
+        assertFalse(HtmlSanitizer.isTrackerUrl("https://cdn.example/a.png"))
+    }
+
+    @Test
+    fun dropsTrackerPixelFromFullMessageHtml() {
+        val raw = "<html><head><style>.footer { font-size: 11px; color: #667788; }</style></head><body>\n" +
+            "<p>Hello WebView body.</p>\n" +
+            "<img src=\"https://www.google-analytics.com/collect?x=1\" width=\"1\" height=\"1\">\n" +
+            "<p>Picture below:</p>\n" +
+            "<img src=\"https://10.0.2.2:8443/sample.png\" width=\"240\" height=\"80\" alt=\"Sample chart\">\n" +
+            "<p class=\"footer\">Small styled footer line.</p>\n" +
+            "</body></html>"
+        val clean = HtmlSanitizer.sanitize(raw)
+        assertEquals(listOf(RemoteImage("https://10.0.2.2:8443/sample.png", "Sample chart")), clean.images)
+        assertFalse(clean.html.contains("google-analytics"))
+        assertTrue(clean.html.contains("https://10.0.2.2:8443/sample.png"))
+    }
+
+    @Test
+    fun keepsCssImagesButDropsCssTrackersAndImports() {
+        val raw = """<style>.hero { background-image: url("https://cdn.example/bg.png"); } """ +
+            """@import url(https://evil.example/x.css); .t { background:url(https://doubleclick.net/x.gif) }</style>""" +
+            """<div style="background:url(https://cdn.example/c.png); color: red">Hi</div>""" +
+            """<div style="background:url(https://www.google-analytics.com/x.gif)">Ad</div>"""
+        val clean = HtmlSanitizer.sanitize(raw)
+        assertEquals(setOf("https://cdn.example/bg.png", "https://cdn.example/c.png"), clean.images.map { it.url }.toSet())
+        assertTrue(clean.remoteBlocked)
+        assertTrue(clean.html.contains("https://cdn.example/bg.png"))
+        assertTrue(clean.html.contains("https://cdn.example/c.png"))
+        assertFalse(clean.html.contains("evil.example"))
+        assertFalse(clean.html.contains("doubleclick"))
+        assertFalse(clean.html.contains("google-analytics"))
+        assertTrue(clean.html.contains("color: red"))
+        assertTrue(clean.html.contains("<style>"))
     }
 
     @Test
     fun capsRemoteImages() {
-        val raw = (1..20).joinToString("") { "<img src=\"https://cdn.example/$it.png\">" }
+        val raw = (1..150).joinToString("") { "<img src=\"https://cdn.example/$it.png\">" }
         val clean = HtmlSanitizer.sanitize(raw)
         assertEquals(HtmlSanitizer.MAX_IMAGES, clean.images.size)
-        assertEquals(HtmlSanitizer.MAX_IMAGES, Regex("<kiri-img").findAll(clean.html).count())
-    }
-
-    @Test
-    fun keepsSmallTextHintsAsSmallTags() {
-        val clean = HtmlSanitizer.sanitize(
-            """<p>Body</p><div style="font-size:11px">Foot <span style="font-size: 0.8em">note</span></div>""" +
-                """<font size="2">Old footer</font><small>Already small</small>""" +
-                """<span style="font: bold 11px Arial">Shorthand</span>""" +
-                """<span style="font-size: 90%">Percent</span><span style="font-size: 0.9em">Em</span>""" +
-                """<p style="font-size:16px">Normal size</p>""",
-        )
-        val html = clean.html
-        assertTrue(html.contains("<div><small>Foot <span><small>note</small></span></small></div>"))
-        assertTrue(html.contains("<small>Old footer</small>"))
-        assertTrue(html.contains("<small>Already small</small>"))
-        assertTrue(html.contains("<span><small>Shorthand</small></span>"))
-        assertTrue(html.contains("<small>Percent</small>"))
-        assertTrue(html.contains("<small>Em</small>"))
-        assertTrue(html.contains("<p>Normal size</p>"))
-        assertFalse(html.contains("font-size"))
-        assertFalse(html.contains("<font"))
-    }
-
-    @Test
-    fun keepsSmallTextFromStyleBlocks() {
-        val clean = HtmlSanitizer.sanitize(
-            "<style>.footer { font-size: 12px; color: #777 } #note { font-size: 0.8em } @media (max-width: 600px) { .small { font-size: 10px } }</style>" +
-                "<p>Body</p><div class=\"footer\">Class footer</div><span id=\"note\">Id note</span><p class=\"small\">Media small</p>" +
-                "<script>x()</script><img src=\"https://cdn.example/a.png\">",
-        )
-        assertTrue(clean.html.contains("<div><small>Class footer</small></div>"))
-        assertTrue(clean.html.contains("<span><small>Id note</small></span>"))
-        assertTrue(clean.html.contains("<p><small>Media small</small></p>"))
-        assertTrue(clean.remoteBlocked)
-        assertFalse(clean.html.contains("<style"))
-        assertFalse(clean.html.contains("font-size"))
-        assertFalse(clean.html.contains("<script"))
+        assertEquals(HtmlSanitizer.MAX_IMAGES, Regex("<img").findAll(clean.html).count())
     }
 
     @Test
@@ -126,19 +135,8 @@ class HtmlSanitizerTest {
         val clean = HtmlSanitizer.sanitize("<style>.footer { font-size: 12px }</style><p class=\"footer\">Hi</p>")
         assertFalse(clean.remoteBlocked)
         assertTrue(clean.images.isEmpty())
-        assertTrue(clean.html.contains("<p><small>Hi</small></p>"))
-    }
-
-    @Test
-    fun rendersSmallFooterSmallerThanBody() {
-        val clean = HtmlSanitizer.sanitize("<p>Body text</p><div style=\"font-size:11px\">Footer text</div>")
-        val annotated = renderMailHtml(clean.html, Color.Black, Color(0xFF666666), Color(0xFFEEEEEE), emptySet(), emptyList(), "[Image]") {}
-        val text = annotated.text
-        val bodyStart = text.indexOf("Body")
-        val footerStart = text.indexOf("Footer")
-        assertTrue(bodyStart >= 0 && footerStart > bodyStart)
-        assertTrue(annotated.spanStyles.any { it.start <= footerStart && it.end >= footerStart + 6 && it.item.fontSize == 13.sp })
-        assertTrue(annotated.spanStyles.none { it.start <= bodyStart && it.end > bodyStart && it.item.fontSize != TextUnit.Unspecified })
+        assertTrue(clean.html.contains("font-size: 12px"))
+        assertTrue(clean.html.contains("class=\"footer\""))
     }
 
     @Test

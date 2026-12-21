@@ -10,9 +10,9 @@ First working version.
   suggestions for common providers and a sign-in check before saving.
 - Inbox sync with the newest 200 headers, flags, offline bodies for recent small mail, and
   on-demand loading for older mail.
-- Read messages with native Compose text for cleaned HTML. Scripts, forms, styles and frames
-  are removed; remote images stay blocked until the user taps **Show remote images**, then
-  load over HTTPS; small footer text stays smaller; links must use http, https or mailto.
+- Read messages in a locked WebView with HTML styles kept. Trackers, scripts, frames and
+  forms are removed; remote images stay blocked until the user taps **Show remote images**
+  near the sender card, then load over HTTPS; links must use http, https or mailto.
 - Write, reply and reply all over SMTP TLS, with a copy in Sent and a best-effort append to the
   server's Sent mailbox.
 - Search cached mail, pull to refresh, and sync in the background with WorkManager only

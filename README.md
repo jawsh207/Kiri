@@ -2,7 +2,7 @@
 
 A secure email client for Android 16+ that works without Google services. Kiri connects
 straight to your own mailbox over IMAP and SMTP, keeps mail encrypted on the phone, and draws
-HTML with native Compose text instead of a WebView.
+HTML in a locked WebView so messages keep their own styles, tables and layout.
 
 It follows the look of [Notes](https://github.com/jawsh207/Notes) and
 [Contacts](https://github.com/jawsh207/Contacts): the same `Theme.kt`, Google Sans Flex,
@@ -19,9 +19,10 @@ other push service.
   follow the server. New message, reply and reply all send over SMTP TLS; a copy goes to Sent
   and is appended to the server's Sent mailbox when the provider allows it.
 - **Reading.** The newest small messages are cached for offline reading; older ones load on
-  demand. HTML is cleaned with a strict allowlist and drawn by Compose. Remote images stay
-  blocked until you tap **Show remote images**, then load over HTTPS. Styles, scripts, frames
-  and forms are removed. Links work only after a tap and only for `http`, `https` and `mailto`.
+  demand. HTML is cleaned to remove trackers, scripts, frames and forms, then drawn in a
+  locked WebView with JavaScript off. Styles, tables and layout are kept. Remote images stay
+  blocked until you tap **Show remote images** near the sender card; only allowed HTTPS
+  images load. Links work only after a tap and only for `http`, `https` and `mailto`.
 - **Search.** Finds words in the sender, recipients, subject and preview of cached mail.
 - **Pull to refresh.** Refreshes the inbox when you pull down or tap the sync button.
 - **Background sync.** WorkManager asks Android's JobScheduler to sync about every 15 minutes
@@ -50,7 +51,7 @@ other push service.
 | Storage | SQLCipher encrypts the whole database. Its random 256-bit passphrase and each account password are wrapped with a non-exportable AES-256-GCM key in Android Keystore. `PRAGMA secure_delete` and `cipher_memory_security` are on. |
 | Backups | `allowBackup=false`, no cloud backup, no device transfer, no Android Auto Backup rules that include data. |
 | Connections | IMAP over implicit TLS or STARTTLS; SMTP over implicit TLS or STARTTLS. TLS 1.3/1.2 only. Hostname checked. Release builds trust system CAs only; dev builds also trust user-installed CAs so a local test server can be used. Credentials are sent only after TLS is active. |
-| HTML | Never rendered in a WebView. Jsoup cleans with an allowlist; scripts, styles and frames are removed; Compose text renders the rest. Remote images load only when the user taps **Show remote images**; only HTTPS URLs are fetched, with size and dimension caps. No JavaScript, no CSS. |
+| HTML | Drawn in a locked WebView with JavaScript off, file access off, cookies off and no cache. Jsoup removes scripts, frames, objects, forms, event attributes, unsafe links, CSS imports, trackers and tracking pixels; safe styles, tables and layout stay. Every request is blocked except HTTPS images on the message's allowlist, and those load only after the user taps **Show remote images** near the sender card. Links open only after a tap and only for `http`, `https` and `mailto`. |
 | Links | Only `http`, `https` and `mailto`. Others are stripped while cleaning and checked again before opening. |
 | Intents | Kiri's own manifest exports only `MainActivity` (the launcher). WorkManager adds `SystemJobService` (protected by `BIND_JOB_SERVICE`, system only) and `DiagnosticsReceiver` (protected by `DUMP`, system and shell only); its other services and receivers are not exported. The notification uses an explicit immutable PendingIntent. |
 | Screen privacy | `FLAG_SECURE` blocks screenshots and the recent-apps preview. Notifications use `VISIBILITY_PRIVATE`. |

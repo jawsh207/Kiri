@@ -1,16 +1,15 @@
 package app.kiri.email.mail
 
 import org.jsoup.Jsoup
+import org.jsoup.nodes.DataNode
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import org.jsoup.safety.Cleaner
-import org.jsoup.safety.Safelist
 import java.net.URI
 
-/** One remote image kept as a blocked placeholder. Only https links are kept. */
+/** One remote image kept for the Show remote images button. Only https links are kept. */
 data class RemoteImage(val url: String, val alt: String)
 
-/** Cleaned HTML, whether remote content was present, and the blocked images in order. */
+/** HTML ready for the WebView, whether remote images exist, and those images in order. */
 data class SanitizedHtml(
     val html: String,
     val remoteBlocked: Boolean,
@@ -18,72 +17,120 @@ data class SanitizedHtml(
 )
 
 /**
- * Cleans mail HTML with a strict allowlist before it is stored. Scripts, frames, forms, event
- * attributes and styles are removed. Links keep only http, https and mailto. Remote images
- * become numbered placeholders; their https URLs are kept apart from the HTML and are fetched
- * only after the user asks. Small font hints (`<small>`, small `font-size` and `<font size>`)
- * become `<small>` tags so footers stay smaller than the body. The result is drawn by native
- * Compose text: the app has no WebView.
+ * Keeps mail HTML and styles so the message keeps its formatting. Scripts, frames, forms,
+ * event attributes and unsafe links are removed. Known trackers and tracking pixels are
+ * removed; other remote images stay in the HTML but are blocked by the WebView until the user
+ * taps Show remote images. The result is drawn in a locked WebView with JavaScript off.
  */
 object HtmlSanitizer {
     const val MAX_INPUT_CHARS = 2_000_000
-    const val MAX_IMAGES = 12
+    const val MAX_IMAGES = 100
     const val MAX_IMAGE_URL_CHARS = 2048
 
-    private val SAFELIST: Safelist = Safelist()
-        .addTags(
-            "a", "p", "br", "div", "span", "b", "strong", "i", "em", "u", "s", "strike",
-            "del", "ins", "sub", "sup", "blockquote", "pre", "code", "ul", "ol", "li",
-            "h1", "h2", "h3", "h4", "h5", "h6", "hr", "table", "thead", "tbody", "tfoot",
-            "tr", "th", "td", "caption", "dl", "dt", "dd", "small", "center", "kiri-img",
-        )
-        .addAttributes("a", "href", "title")
-        .addProtocols("a", "href", "http", "https", "mailto")
-        .addAttributes("kiri-img", "data-index")
-        .addAttributes("td", "colspan", "rowspan")
-        .addAttributes("th", "colspan", "rowspan")
-        .addAttributes("ol", "start")
-        .addEnforcedAttribute("a", "rel", "noopener noreferrer nofollow")
+    private const val REMOVED_TAGS =
+        "script, iframe, frame, frameset, object, embed, applet, form, input, button, select, " +
+            "textarea, meta, base, link, svg, canvas, video, audio, source, track, template"
+    private val EVENT_ATTR = Regex("^on", RegexOption.IGNORE_CASE)
+    private val UNSAFE_SCHEME = Regex("^\\s*(javascript|vbscript|data|file|content|blob|about|intent):", RegexOption.IGNORE_CASE)
+    private val CSS_IMPORT = Regex("@import[^;]*(;|$)", RegexOption.IGNORE_CASE)
+    private val CSS_URL = Regex("url\\(\\s*(['\"]?)([^)'\"]*)\\1\\s*\\)", RegexOption.IGNORE_CASE)
+    private val CSS_DANGEROUS = Regex("expression\\s*\\(|javascript\\s*:|behavior\\s*:|-moz-binding", RegexOption.IGNORE_CASE)
+    private val STYLE_DIM = Regex("(?:^|;)\\s*(width|height)\\s*:\\s*(\\d+)(?:px)?\\s*(?:;|$)", RegexOption.IGNORE_CASE)
+    private val DIMENSION = Regex("^(\\d+)(px)?$", RegexOption.IGNORE_CASE)
+    private val WHITESPACE = Regex("\\s+")
 
-    private val REMOTE_TAGS = "img, picture, source, video, audio, iframe, frame, frameset, object, embed, applet, link, base, form, input, button, select, textarea, svg, canvas, meta"
-    private val REMOTE_STYLE = Regex("url\\s*\\(|@import", RegexOption.IGNORE_CASE)
-    private val STYLE_COMMENT = Regex("/\\*.*?\\*/", RegexOption.DOT_MATCHES_ALL)
-    private val STYLE_RULE = Regex("([^{}]+)\\{([^{}]*)\\}", RegexOption.DOT_MATCHES_ALL)
-    private val SMALL_SELECTOR = Regex("^[.#][a-z0-9_-]+$|^[a-z][a-z0-9_-]*(\\.[a-z0-9_-]+)?$", RegexOption.IGNORE_CASE)
-    private const val MAX_STYLE_RULES = 200
-    private val FONT_SIZE = Regex("font-size\\s*:\\s*([^;!}]+)", RegexOption.IGNORE_CASE)
-    private val FONT_SHORTHAND = Regex("(?:^|;)\\s*font\\s*:\\s*([^;!}]+)", RegexOption.IGNORE_CASE)
-    private val FONT_SIZE_NUMBER = Regex("^([0-9]*\\.?[0-9]+)\\s*(px|pt|em|rem|%)?$", RegexOption.IGNORE_CASE)
-    private val SMALL_KEYWORDS = setOf("xx-small", "x-small", "small", "smaller")
-    private val SMALL_FONT_SIZES = setOf("1", "2", "-1", "-2")
+    private val TRACKER_HOSTS = setOf(
+        "google-analytics.com", "googletagmanager.com", "doubleclick.net", "googlesyndication.com",
+        "scorecardresearch.com", "quantserve.com", "chartbeat.net", "chartbeat.com", "hs-analytics.net",
+        "bat.bing.com", "ads.linkedin.com", "px.ads.linkedin.com", "static.ads-twitter.com",
+        "analytics.twitter.com", "pixel.wp.com", "stats.wordpress.com", "cdn.mxpnl.com",
+        "api.mixpanel.com", "amazon-adsystem.com", "ib.adnxs.com", "pixel.facebook.com",
+        "connect.facebook.net", "trk.klclick.com", "pixel.quantserve.com",
+    )
 
-    /** Returns safe HTML for storage, whether remote content was removed, and the blocked images. */
+    private const val FIT_STYLE =
+        "body{overflow-wrap:break-word}img{max-width:100%!important;height:auto!important}table{max-width:100%!important}"
+
+    /** Returns safe HTML for display, whether remote images exist, and the image list. */
     fun sanitize(rawHtml: String): SanitizedHtml {
         val input = if (rawHtml.length > MAX_INPUT_CHARS) rawHtml.substring(0, MAX_INPUT_CHARS) else rawHtml
         if (input.isBlank()) return SanitizedHtml("", false)
         // Jsoup only parses; it never downloads images, styles or frames.
         val dirty: Document = Jsoup.parse(input)
-        val remote = dirty.select(REMOTE_TAGS).isNotEmpty() || REMOTE_STYLE.containsMatchIn(input)
-        dirty.select("kiri-img").remove()
-        val images = collectImages(dirty)
-        keepSmallText(dirty)
-        val clean = Cleaner(SAFELIST).clean(dirty)
-        for (link in clean.select("a[href]")) {
-            val href = link.attr("href").trim()
-            if (!isSafeLink(href)) {
-                link.unwrap()
+        val images = mutableListOf<RemoteImage>()
+
+        for (name in REMOVED_TAGS.split(',')) dirty.select(name.trim()).remove()
+
+        for (style in dirty.select("style").toList()) {
+            val clean = cleanCss(style.data(), images)
+            if (clean.isBlank()) {
+                style.remove()
             } else {
-                link.attr("href", href)
+                style.empty()
+                style.appendChild(DataNode(clean))
             }
         }
-        clean.outputSettings().prettyPrint(false)
-        return SanitizedHtml(clean.body().html(), remote, images)
+
+        for (element in dirty.allElements.toList()) {
+            for (attr in element.attributes().toList()) {
+                val key = attr.key.lowercase()
+                if (EVENT_ATTR.containsMatchIn(key) || key == "srcdoc" || key == "formaction") {
+                    element.removeAttr(attr.key)
+                }
+            }
+            element.removeAttr("srcset")
+            element.removeAttr("sizes")
+            if (element.hasAttr("style")) {
+                val clean = cleanCss(element.attr("style"), images)
+                if (clean.isBlank()) element.removeAttr("style") else element.attr("style", clean)
+            }
+            if (element.hasAttr("background")) {
+                val url = element.attr("background").trim()
+                if (isSafeImageUrl(url) && !isTrackerUrl(url) && addImage(images, url, "")) {
+                    element.attr("background", url)
+                } else {
+                    element.removeAttr("background")
+                }
+            }
+            if (element.hasAttr("href")) {
+                val href = element.attr("href").trim()
+                if (element.normalName().equals("a", ignoreCase = true) && isSafeLink(href)) {
+                    element.attr("href", href)
+                    element.attr("rel", "noopener noreferrer nofollow")
+                } else {
+                    element.removeAttr("href")
+                }
+            }
+            for (name in listOf("action", "cite", "longdesc", "usemap", "poster", "data")) {
+                if (element.hasAttr(name) && UNSAFE_SCHEME.containsMatchIn(element.attr(name))) {
+                    element.removeAttr(name)
+                }
+            }
+        }
+
+        for (img in dirty.select("img").toList()) {
+            val src = img.attr("src").trim()
+            val alt = cleanAlt(img.attr("alt"))
+            if (isTrackingPixel(img) || !isSafeImageUrl(src) || isTrackerUrl(src) || !addImage(images, src, alt)) {
+                img.remove()
+                continue
+            }
+            img.attr("src", src)
+            img.removeAttr("srcset")
+            img.removeAttr("sizes")
+        }
+
+        val head = dirty.head()
+        head.prependElement("meta").attr("name", "viewport").attr("content", "width=device-width, initial-scale=1")
+        head.appendElement("style").appendText(FIT_STYLE)
+        dirty.outputSettings().prettyPrint(false).charset("UTF-8")
+        return SanitizedHtml("<!DOCTYPE html>\n" + dirty.html(), images.isNotEmpty(), images)
     }
 
-    /** Plain text from already-cleaned HTML, used for previews and quoted replies. */
+    /** Plain text from cleaned HTML, used for previews and quoted replies. */
     fun toPlainText(sanitizedHtml: String): String {
         if (sanitizedHtml.isBlank()) return ""
-        return Jsoup.parse(sanitizedHtml).text()
+        return Jsoup.parse(sanitizedHtml).body().text()
     }
 
     /** True only for absolute http(s) links and mailto links without control characters. */
@@ -105,6 +152,23 @@ object HtmlSanitizer {
         return uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank() && uri.userInfo == null
     }
 
+    /** True for known tracker hosts and common tracking pixel paths. */
+    fun isTrackerUrl(raw: String): Boolean {
+        val uri = safeUri(raw, MAX_IMAGE_URL_CHARS) ?: return false
+        val host = uri.host?.lowercase().orEmpty()
+        if (host.isNotEmpty() && TRACKER_HOSTS.any { host == it || host.endsWith(".$it") }) return true
+        val path = uri.path.orEmpty().lowercase()
+        if (host.endsWith("facebook.com") && path.startsWith("/tr")) return true
+        if (host.endsWith("sendgrid.net") && path.startsWith("/wf/open")) return true
+        if (host.endsWith("list-manage.com") && path.contains("/track")) return true
+        if (host.endsWith("mailgun.org") && path.startsWith("/o/")) return true
+        if (host.endsWith("mandrillapp.com") && path.contains("/track")) return true
+        if (path == "/pixel" || path.startsWith("/pixel/") || path.endsWith("/pixel.gif") ||
+            path.endsWith("/open.gif") || path.endsWith("/track.gif") || path.endsWith("/1x1.gif")
+        ) return true
+        return false
+    }
+
     private fun safeUri(raw: String, maxChars: Int): URI? {
         val url = raw.trim()
         if (url.isEmpty() || url.length > maxChars) return null
@@ -116,99 +180,51 @@ object HtmlSanitizer {
         }
     }
 
-    private fun collectImages(dirty: Document): List<RemoteImage> {
-        val images = mutableListOf<RemoteImage>()
-        for (img in dirty.select("img").toList()) {
-            val src = img.attr("src").trim().ifEmpty { img.attr("data-src").trim() }
-            val alt = img.attr("alt")
-                .filter { it == '\t' || it.code >= 0x20 }
-                .replace(Regex("\\s+"), " ")
-                .trim()
-                .take(200)
-            if (images.size < MAX_IMAGES && isSafeImageUrl(src)) {
-                val index = images.size
-                images += RemoteImage(src, alt)
-                img.replaceWith(Element("kiri-img").attr("data-index", index.toString()))
-            } else {
-                img.remove()
-            }
+    private fun cleanCss(css: String, images: MutableList<RemoteImage>): String {
+        if (css.isBlank()) return ""
+        var out = css.replace(CSS_IMPORT, " ")
+        out = CSS_URL.replace(out) { match ->
+            val url = match.groupValues[2].trim()
+            if (isSafeImageUrl(url) && !isTrackerUrl(url) && addImage(images, url, "")) match.value else "none"
         }
-        return images
+        return out.replace(CSS_DANGEROUS, "")
     }
 
-    /** Turns small font hints into `<small>` before the cleaner strips styles and `<font>`. */
-    private fun keepSmallText(dirty: Document) {
-        val small = linkedSetOf<Element>()
-        for (element in dirty.select("[style]").toList()) {
-            if (element.normalName().equals("small", ignoreCase = true)) continue
-            if (hasSmallFontSize(element.attr("style"))) small.add(element)
+    private fun addImage(images: MutableList<RemoteImage>, url: String, alt: String): Boolean {
+        if (images.none { it.url == url }) {
+            if (images.size >= MAX_IMAGES) return false
+            images += RemoteImage(url, alt)
         }
-        for (font in dirty.select("font[size]").toList()) {
-            if (font.attr("size").trim() in SMALL_FONT_SIZES) small.add(font)
-        }
-        for (selectors in smallStyleSelectors(dirty)) {
-            for (selector in selectors) {
-                val elements = try {
-                    dirty.select(selector)
-                } catch (_: Exception) {
-                    emptyList()
-                }
-                for (element in elements) {
-                    if (!element.normalName().equals("small", ignoreCase = true)) small.add(element)
-                }
-            }
-        }
-        for (element in small) wrapChildren(element, "small")
+        return true
     }
 
-    /** Simple class, id or tag rules with a small font size from embedded `<style>` blocks. */
-    private fun smallStyleSelectors(dirty: Document): List<List<String>> {
-        val out = mutableListOf<List<String>>()
-        for (style in dirty.select("style")) {
-            if (out.size >= MAX_STYLE_RULES) break
-            val css = style.data().replace(STYLE_COMMENT, " ")
-            for (match in STYLE_RULE.findAll(css)) {
-                if (out.size >= MAX_STYLE_RULES) break
-                if (!hasSmallFontSize(match.groupValues[2])) continue
-                val selectors = match.groupValues[1].split(',')
-                    .map { it.trim().lowercase() }
-                    .filter { it.length <= 80 && SMALL_SELECTOR.matches(it) }
-                if (selectors.isNotEmpty()) out += selectors
-            }
-        }
-        return out
+    private fun isTrackingPixel(img: Element): Boolean {
+        val width = dimension(img.attr("width")) ?: styleDimension(img.attr("style"), "width")
+        val height = dimension(img.attr("height")) ?: styleDimension(img.attr("style"), "height")
+        if (width != null && width <= 1) return true
+        if (height != null && height <= 1) return true
+        val style = img.attr("style").lowercase().filterNot { it.isWhitespace() }
+        if (style.contains("display:none") || style.contains("visibility:hidden") || style.contains("opacity:0")) return true
+        val src = img.attr("src").trim()
+        return src.isEmpty() || isTrackerUrl(src)
     }
 
-    private fun hasSmallFontSize(style: String): Boolean {
-        val value = fontSizeValue(style) ?: return false
-        if (value in SMALL_KEYWORDS) return true
-        val number = FONT_SIZE_NUMBER.matchEntire(value) ?: return false
-        val amount = number.groupValues[1].toDoubleOrNull() ?: return false
-        return when (number.groupValues[2]) {
-            "px" -> amount <= 13.5
-            "pt" -> amount <= 10.0
-            "em", "rem" -> amount <= 0.9
-            "%" -> amount <= 90.0
-            else -> false
-        }
-    }
+    private fun dimension(value: String): Int? =
+        DIMENSION.matchEntire(value.trim())?.groupValues?.get(1)?.toIntOrNull()
 
-    private fun fontSizeValue(style: String): String? {
-        FONT_SIZE.find(style)?.let { return it.groupValues[1].trim().lowercase() }
-        val shorthand = FONT_SHORTHAND.find(style)?.groupValues?.get(1) ?: return null
-        return shorthand.split('/', ' ', '\t', '\n', '\r')
-            .map { it.trim().lowercase() }
-            .firstOrNull { it in SMALL_KEYWORDS || FONT_SIZE_NUMBER.matches(it) }
-    }
+    private fun styleDimension(style: String, name: String): Int? =
+        STYLE_DIM.findAll(style)
+            .firstOrNull { it.groupValues[1].equals(name, ignoreCase = true) }
+            ?.groupValues?.get(2)?.toIntOrNull()
 
-    private fun wrapChildren(element: Element, tag: String) {
-        val wrapper = Element(tag)
-        for (child in element.childNodes().toList()) wrapper.appendChild(child)
-        element.appendChild(wrapper)
-    }
+    private fun cleanAlt(raw: String): String =
+        raw.filter { it == ' ' || (it.code >= 0x20 && it.code != 0x7f) }
+            .replace(WHITESPACE, " ")
+            .trim()
+            .take(200)
 }
 
-/** Plain-text storage for the blocked image list. URLs and alt text contain no newlines. */
+/** Plain-text storage for the remote image list. URLs and alt text contain no newlines. */
 object RemoteImages {
     fun encode(images: List<RemoteImage>): String = images.joinToString("\n") { image ->
         image.url + "\t" + image.alt.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')

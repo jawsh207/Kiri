@@ -90,7 +90,8 @@ class MimeParserTest {
         val html = parsed.content.html
         assertTrue(html.contains("https://example.com"))
         assertTrue(html.contains("<b>bold</b>"))
-        assertFalse(html.contains("tracker.example"))
+        assertTrue(html.contains("tracker.example"))
+        assertEquals(listOf("https://tracker.example/p.gif"), parsed.content.images.map { it.url })
         assertFalse(html.contains("<script"))
         assertFalse(html.contains("alert(1)"))
         assertFalse(html.contains("javascript:"))

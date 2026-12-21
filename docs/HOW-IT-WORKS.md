@@ -28,7 +28,7 @@ Google service: no Google sign-in, no Firebase, no push service.
 
 Shared pieces are in `ui/components/`: grouped cards and shapes (`Lists.kt`, `TopBars.kt`),
 the search pill and search field (`SearchPill.kt`), message rows and avatars (`MailRow.kt`),
-and the HTML text renderer (`MailHtmlView.kt`). Colours and Google Sans Flex are in
+and the locked HTML WebView (`MailHtmlView.kt`). Colours and Google Sans Flex are in
 `ui/theme/Theme.kt`, the same as Notes and Contacts.
 
 ## Where the data work happens
@@ -86,16 +86,18 @@ A message body is parsed on a background thread. Kiri reads the MIME tree up to 
 depth and number of parts, skips attachments, and keeps the best plain-text and HTML parts.
 Encoded words, base64 and quoted-printable are decoded with size caps.
 
-HTML is cleaned with a strict allowlist. Images, styles, scripts, frames, objects, forms, SVG,
-canvas, meta tags and every event attribute are removed. Links keep only `http`, `https` and
-`mailto`, and relative or other links lose their link. The app records whether anything remote
-was removed.
+HTML is cleaned to remove trackers. Scripts, frames, objects, forms, SVG, canvas, every event
+attribute, unsafe links, CSS `@import`, tracker hosts and tracking pixels (1x1 or hidden) are
+removed. Links keep only `http`, `https` and `mailto`, and relative or other links lose their
+link. Styles, tables, classes and safe HTTPS images are kept, so mail keeps its own layout.
+The app records the allowed HTTPS image URLs.
 
-The cleaned HTML is stored in the encrypted database and drawn by `MailHtmlView.kt` using
-Compose text spans. There is no WebView and no JavaScript engine. Headings, bold, italics,
-lists, quotes, tables and links are kept. Links open only after you tap them: web links go to
-your browser, and `mailto:` links open the compose screen. The scheme is checked twice: while
-cleaning and again before opening.
+The cleaned HTML is stored in the encrypted database and drawn by `MailHtmlView.kt` in a
+locked WebView. JavaScript, file access, content access, cookies, DOM storage and cache are
+off. Every network request is blocked, except HTTPS images on the message's allowlist after
+you tap **Show remote images** near the sender card; all other requests get a transparent
+pixel. Links open only after you tap them: web links go to your browser, and `mailto:` links
+open the compose screen. The scheme is checked twice: while cleaning and again before opening.
 
 Opening a message marks it read in the database and tells the server in the background. If that
 server update fails, the next sync shows the server's flag again; no mail is lost.

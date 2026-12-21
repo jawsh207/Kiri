@@ -19,9 +19,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.ReplyAll
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
@@ -36,12 +36,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -52,8 +49,6 @@ import app.kiri.email.R
 import app.kiri.email.data.ComposeSeed
 import app.kiri.email.data.FullMessage
 import app.kiri.email.mail.Addresses
-import app.kiri.email.mail.RemoteImage
-import app.kiri.email.mail.RemoteImageLoader
 import app.kiri.email.mail.mailErrorRes
 import app.kiri.email.ui.KiriViewModel
 import app.kiri.email.ui.components.BackTopBar
@@ -62,10 +57,6 @@ import app.kiri.email.ui.components.InitialAvatar
 import app.kiri.email.ui.components.MailHtmlView
 import app.kiri.email.ui.fullTime
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 private sealed interface LoadState {
     data object Loading : LoadState
@@ -73,16 +64,10 @@ private sealed interface LoadState {
     data class Failed(val text: String) : LoadState
 }
 
-private sealed interface ImagesState {
-    data object Blocked : ImagesState
-    data object Loading : ImagesState
-    data class Loaded(val images: Map<Int, ImageBitmap>, val failed: Boolean) : ImagesState
-}
-
 /**
  * One message. The body is fetched and cleaned on a background thread if it is not cached yet.
- * HTML is drawn with native Compose text (no WebView); remote images stay blocked until the
- * user taps the button. Opening marks the message read locally and tells the server in the
+ * HTML is drawn in a locked WebView; remote images stay blocked until the user taps the button
+ * near the sender card. Opening marks the message read locally and tells the server in the
  * background.
  */
 @Composable
@@ -94,35 +79,9 @@ fun MessageScreen(
     onOpenLink: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var state by remember(messageId) { mutableStateOf<LoadState>(LoadState.Loading) }
     var attempt by remember(messageId) { mutableIntStateOf(0) }
-    var imagesState by remember(messageId) { mutableStateOf<ImagesState>(ImagesState.Blocked) }
-    val loadImages: (List<RemoteImage>) -> Unit = { list ->
-        if (imagesState !is ImagesState.Loading) {
-            imagesState = ImagesState.Loading
-            scope.launch {
-                val (bitmaps, failed) = withContext(Dispatchers.IO) {
-                    val out = mutableMapOf<Int, ImageBitmap>()
-                    var anyFailed = false
-                    for ((index, image) in list.withIndex()) {
-                        ensureActive()
-                        try {
-                            out[index] = RemoteImageLoader.load(image.url).asImageBitmap()
-                        } catch (error: CancellationException) {
-                            throw error
-                        } catch (_: Exception) {
-                            anyFailed = true
-                        } catch (_: OutOfMemoryError) {
-                            anyFailed = true
-                        }
-                    }
-                    out to anyFailed
-                }
-                imagesState = ImagesState.Loaded(bitmaps, failed)
-            }
-        }
-    }
+    var imagesRequested by remember(messageId) { mutableStateOf(false) }
     LaunchedEffect(messageId, attempt) {
         state = LoadState.Loading
         state = try {
@@ -182,8 +141,8 @@ fun MessageScreen(
                 padding = padding,
                 onReply = onReply,
                 onOpenLink = onOpenLink,
-                imagesState = imagesState,
-                onShowImages = { loadImages(current.message.remoteImages) },
+                imagesRequested = imagesRequested,
+                onShowImages = { imagesRequested = true },
             )
         }
     }
@@ -196,7 +155,7 @@ private fun MessageContent(
     padding: androidx.compose.foundation.layout.PaddingValues,
     onReply: (ComposeSeed) -> Unit,
     onOpenLink: (String) -> Unit,
-    imagesState: ImagesState,
+    imagesRequested: Boolean,
     onShowImages: () -> Unit,
 ) {
     val summary = message.summary
@@ -209,6 +168,8 @@ private fun MessageContent(
     val everyone = (Addresses.parseList(summary.to) + Addresses.parseList(summary.cc))
         .filter { it.address.isNotBlank() }.distinctBy { it.address.lowercase() }
     val showReplyAll = everyone.size > 1
+    val hasImages = message.bodyHtml.isNotBlank() && message.remoteImages.isNotEmpty()
+    val imageUrls = message.remoteImages.map { it.url }.toSet()
 
     Column(
         Modifier.fillMaxSize()
@@ -252,49 +213,34 @@ private fun MessageContent(
                 }
             }
         }
+        if (hasImages && !imagesRequested) {
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = onShowImages, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Outlined.Image, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.show_remote_images))
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                stringResource(R.string.remote_blocked_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 8.dp),
+            )
+        }
         Spacer(Modifier.height(12.dp))
         Surface(shape = RoundedCornerShape(24.dp), color = scheme.surfaceBright, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
                 when {
                     message.bodyHtml.isNotBlank() -> {
-                        val loaded = imagesState as? ImagesState.Loaded
-                        val loading = imagesState is ImagesState.Loading
-                        val hasImages = message.remoteImages.isNotEmpty()
-                        val failed = loaded?.failed == true
                         MailHtmlView(
                             html = message.bodyHtml,
+                            imagesAllowed = imagesRequested,
+                            imageUrls = imageUrls,
                             onOpenLink = onOpenLink,
-                            images = loaded?.images ?: emptyMap(),
-                            imageAlts = message.remoteImages.map { it.alt },
                         )
                         Spacer(Modifier.height(14.dp))
-                        val note = when {
-                            loading -> null
-                            hasImages && failed -> R.string.remote_images_failed
-                            loaded == null && summary.remoteBlocked -> R.string.remote_blocked_note
-                            else -> R.string.scripts_blocked_note
-                        }
-                        if (note != null) {
-                            SecurityNote(icon = Icons.Outlined.Lock, text = stringResource(note))
-                        }
-                        if (hasImages && (loading || loaded == null || failed)) {
-                            Spacer(Modifier.height(10.dp))
-                            OutlinedButton(onClick = onShowImages, enabled = !loading) {
-                                if (loading) {
-                                    CircularProgressIndicator(
-                                        Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                }
-                                Text(
-                                    stringResource(
-                                        if (loading) R.string.remote_images_loading else R.string.show_remote_images,
-                                    ),
-                                )
-                            }
-                        }
+                        SecurityNote(icon = Icons.Outlined.Lock, text = stringResource(R.string.scripts_blocked_note))
                     }
                     message.bodyText.isNotBlank() -> {
                         SelectionContainer {
