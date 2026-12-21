@@ -3,6 +3,7 @@ package app.kiri.email.ui.message
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +19,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.ReplyAll
+import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lock
@@ -28,6 +32,8 @@ import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.kiri.email.R
 import app.kiri.email.data.ComposeSeed
+import app.kiri.email.data.Folder
 import app.kiri.email.data.FullMessage
 import app.kiri.email.mail.Addresses
 import app.kiri.email.mail.mailErrorRes
@@ -55,8 +63,10 @@ import app.kiri.email.ui.components.BackTopBar
 import app.kiri.email.ui.components.EmptyState
 import app.kiri.email.ui.components.InitialAvatar
 import app.kiri.email.ui.components.MailHtmlView
+import app.kiri.email.ui.components.MoveTargetDialog
 import app.kiri.email.ui.fullTime
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 private sealed interface LoadState {
     data object Loading : LoadState
@@ -79,9 +89,13 @@ fun MessageScreen(
     onOpenLink: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
     var state by remember(messageId) { mutableStateOf<LoadState>(LoadState.Loading) }
     var attempt by remember(messageId) { mutableIntStateOf(0) }
     var imagesRequested by remember(messageId) { mutableStateOf(false) }
+    var busy by remember(messageId) { mutableStateOf(false) }
+    var showMoveDialog by remember(messageId) { mutableStateOf(false) }
     LaunchedEffect(messageId, attempt) {
         state = LoadState.Loading
         state = try {
@@ -95,7 +109,20 @@ fun MessageScreen(
     }
     val ready = state as? LoadState.Ready
 
+    fun runAction(action: suspend () -> Result<Unit>) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            val result = action()
+            busy = false
+            result.onSuccess { onBack() }.onFailure { error ->
+                snackbar.showSnackbar(context.getString(mailErrorRes(error)))
+            }
+        }
+    }
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             BackTopBar(
                 title = stringResource(R.string.message_title),
@@ -143,8 +170,22 @@ fun MessageScreen(
                 onOpenLink = onOpenLink,
                 imagesRequested = imagesRequested,
                 onShowImages = { imagesRequested = true },
+                busy = busy,
+                onArchive = { runAction { viewModel.archiveMessages(listOf(messageId)) } },
+                onDelete = { runAction { viewModel.deleteMessages(listOf(messageId)) } },
+                onMoveRequest = { showMoveDialog = true },
             )
         }
+    }
+
+    if (showMoveDialog && ready != null) {
+        MoveTargetDialog(
+            currentFolder = ready.message.summary.folder,
+            onDismiss = { showMoveDialog = false },
+            onMove = { target ->
+                runAction { viewModel.moveMessages(listOf(messageId), target) }
+            },
+        )
     }
 }
 
@@ -157,6 +198,10 @@ private fun MessageContent(
     onOpenLink: (String) -> Unit,
     imagesRequested: Boolean,
     onShowImages: () -> Unit,
+    busy: Boolean,
+    onArchive: () -> Unit,
+    onDelete: () -> Unit,
+    onMoveRequest: () -> Unit,
 ) {
     val summary = message.summary
     val scheme = MaterialTheme.colorScheme
@@ -271,6 +316,53 @@ private fun MessageContent(
                     Icon(Icons.AutoMirrored.Rounded.ReplyAll, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.reply_all))
+                }
+            }
+        }
+        val canServerMove = summary.uid != null && !summary.folder.isLocalOnly
+        val canDelete = canServerMove || summary.folder == Folder.Sent
+        if (canServerMove || canDelete) {
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (canServerMove && summary.folder != Folder.Archive) {
+                    OutlinedButton(
+                        onClick = onArchive,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                    ) {
+                        Icon(Icons.Outlined.Archive, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.archive), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (canDelete) {
+                    OutlinedButton(
+                        onClick = onDelete,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                    ) {
+                        Icon(Icons.Outlined.Delete, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            stringResource(if (summary.folder == Folder.Trash) R.string.delete_forever else R.string.delete),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (canServerMove) {
+                    OutlinedButton(
+                        onClick = onMoveRequest,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                    ) {
+                        Icon(Icons.Outlined.DriveFileMove, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.move), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }

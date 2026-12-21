@@ -15,16 +15,21 @@ other push service.
 - **Add an account.** Email address, app password, display name, IMAP and SMTP servers. Common
   providers fill in their servers from the email domain; every field can be changed. Kiri
   checks both sign-ins before it saves anything.
-- **Inbox and Sent.** The newest 200 inbox headers sync with the server. Read and star flags
-  follow the server. New message, reply and reply all send over SMTP TLS; a copy goes to Sent
-  and is appended to the server's Sent mailbox when the provider allows it.
+- **Inbox, Sent and folders.** The newest 200 headers in each server folder sync with the
+  server. The middle bottom tab opens Outbox, Archive, Drafts, Spam and Trash. Read and star
+  flags follow the server. New message, reply and reply all send over SMTP TLS; a copy goes to
+  Sent and is appended to the server's Sent mailbox when the provider allows it.
+- **Archive, delete and move.** Long press a message or tap its sender image to select one or
+  more messages, then archive, delete or move them. An open message has Archive, Delete and
+  Move buttons next to Reply and Reply all. Delete moves server mail to Trash; mail already in
+  Trash is removed for good.
 - **Reading.** The newest small messages are cached for offline reading; older ones load on
   demand. HTML is cleaned to remove trackers, scripts, frames and forms, then drawn in a
   locked WebView with JavaScript off. Styles, tables and layout are kept. Remote images stay
   blocked until you tap **Show remote images** near the sender card; only allowed HTTPS
   images load. Links work only after a tap and only for `http`, `https` and `mailto`.
 - **Search.** Finds words in the sender, recipients, subject and preview of cached mail.
-- **Pull to refresh.** Refreshes the inbox when you pull down or tap the sync button.
+- **Pull to refresh.** Refreshes the current folder when you pull down or tap the sync button.
 - **Background sync.** WorkManager asks Android's JobScheduler to sync about every 15 minutes
   on the network type you choose. Notifications are optional, off by default, and never show
   the sender, subject or body.
@@ -38,9 +43,10 @@ other push service.
   not accept an app password. OAuth 2.0 with PKCE in a Custom Tab is the next sign-in step.
 - **Attachments** are not downloaded or shown. Encrypted (S/MIME, PGP) parts show a short
   notice instead of the body.
-- **Only Inbox and Sent.** No other folders, no archive, delete, junk or star action yet.
-- **No drafts and no offline outbox.** Sent mail is sent right away; an unsent draft stays in
-  memory and is discarded when you leave.
+- **Star action** is not added yet; star flags from the server are only shown.
+- **No saved drafts and no offline outbox.** Sent mail is sent right away; an unsent draft
+  stays in memory and is discarded when you leave. Drafts saved by other mail apps still show
+  in the Drafts folder.
 - **One account**, no app lock or biometric unlock yet.
 - **No UnifiedPush.** This is on purpose: background sync is WorkManager only.
 

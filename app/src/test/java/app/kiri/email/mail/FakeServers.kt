@@ -191,6 +191,8 @@ class FakeImapServer(
     }
 
     val messages = Collections.synchronizedList(mutableListOf<StoredMessage>())
+    val moved = Collections.synchronizedList(mutableListOf<Pair<Long, String>>())
+    val copied = Collections.synchronizedList(mutableListOf<Pair<Long, String>>())
     val appended = Collections.synchronizedList(mutableListOf<ByteArray>())
     val commands = Collections.synchronizedList(mutableListOf<String>())
     val loginPasswords = Collections.synchronizedList(mutableListOf<String>())
@@ -199,6 +201,8 @@ class FakeImapServer(
     @Volatile var user: String = USER
     @Volatile var password: String = PASSWORD
     @Volatile var sentMailbox: String? = "Sent Items"
+    @Volatile var moveCapable: Boolean = true
+    @Volatile var uidPlus: Boolean = true
     @Volatile var uidValidity: Long = 42L
     @Volatile var rejectLogin: Boolean = false
     @Volatile var loginOverTls: Boolean? = null
@@ -248,7 +252,11 @@ class FakeImapServer(
                         wire.write("$tag NO Scripted failure\r\n")
                     }
                     command == "CAPABILITY" -> {
-                        val caps = if (tls == TlsMode.StartTls && !tlsActive) "IMAP4rev1 STARTTLS" else "IMAP4rev1 AUTH=PLAIN"
+                        val extras = buildList {
+                            if (moveCapable) add("MOVE")
+                            if (uidPlus) add("UIDPLUS")
+                        }.joinToString(" ")
+                        val caps = if (tls == TlsMode.StartTls && !tlsActive) "IMAP4rev1 STARTTLS" else "IMAP4rev1 AUTH=PLAIN $extras"
                         wire.write("* CAPABILITY $caps\r\n$tag OK CAPABILITY completed\r\n")
                     }
                     command == "STARTTLS" -> {
@@ -274,6 +282,10 @@ class FakeImapServer(
                     command == "LIST" -> {
                         wire.write("* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n")
                         if (sentMailbox != null) wire.write("* LIST (\\HasNoChildren \\Sent) \"/\" \"$sentMailbox\"\r\n")
+                        wire.write("* LIST (\\HasNoChildren \\Archive) \"/\" \"Archive\"\r\n")
+                        wire.write("* LIST (\\HasNoChildren \\Drafts) \"/\" \"Drafts\"\r\n")
+                        wire.write("* LIST (\\HasNoChildren \\Junk) \"/\" \"Spam\"\r\n")
+                        wire.write("* LIST (\\HasNoChildren \\Trash) \"/\" \"Trash\"\r\n")
                         wire.write("$tag OK LIST completed\r\n")
                     }
                     command == "SELECT" -> {
@@ -292,13 +304,43 @@ class FakeImapServer(
                             }
                             "FETCH" -> handleFetch(wire, tag, tokens.getOrNull(3).orEmpty(), line)
                             "STORE" -> {
-                                val uid = tokens.getOrNull(3)?.toLongOrNull()
-                                val message = messages.firstOrNull { it.uid == uid }
-                                if (message != null && line.contains("\\Seen", ignoreCase = true)) message.flags += "\\Seen"
+                                val wanted = parseUidSet(tokens.getOrNull(3).orEmpty())
+                                for (uid in wanted) {
+                                    val message = messages.firstOrNull { it.uid == uid } ?: continue
+                                    if (line.contains("\\Seen", ignoreCase = true)) message.flags += "\\Seen"
+                                    if (line.contains("\\Deleted", ignoreCase = true)) message.flags += "\\Deleted"
+                                }
                                 wire.write("$tag OK STORE completed\r\n")
+                            }
+                            "MOVE" -> {
+                                if (!moveCapable) {
+                                    wire.write("$tag BAD MOVE not supported\r\n")
+                                } else {
+                                    val wanted = parseUidSet(tokens.getOrNull(3).orEmpty())
+                                    val dest = tokens.getOrNull(4).orEmpty()
+                                    for (uid in wanted) {
+                                        if (messages.removeIf { it.uid == uid }) moved += uid to dest
+                                    }
+                                    wire.write("$tag OK MOVE completed\r\n")
+                                }
+                            }
+                            "COPY" -> {
+                                val wanted = parseUidSet(tokens.getOrNull(3).orEmpty())
+                                val dest = tokens.getOrNull(4).orEmpty()
+                                for (uid in wanted) if (messages.any { it.uid == uid }) copied += uid to dest
+                                wire.write("$tag OK COPY completed\r\n")
+                            }
+                            "EXPUNGE" -> {
+                                val wanted = parseUidSet(tokens.getOrNull(3).orEmpty())
+                                messages.removeIf { it.uid in wanted && it.flags.contains("\\Deleted") }
+                                wire.write("$tag OK EXPUNGE completed\r\n")
                             }
                             else -> wire.write("$tag BAD Unknown UID command\r\n")
                         }
+                    }
+                    command == "EXPUNGE" -> {
+                        messages.removeIf { it.flags.contains("\\Deleted") }
+                        wire.write("$tag OK EXPUNGE completed\r\n")
                     }
                     command == "APPEND" -> {
                         val folder = tokens.getOrNull(2)
@@ -329,6 +371,8 @@ class FakeImapServer(
     }
 
     private fun sortedMessages(): List<StoredMessage> = synchronized(messages) { messages.sortedBy { it.uid } }
+
+    private fun parseUidSet(set: String): List<Long> = set.split(',').mapNotNull { it.trim().toLongOrNull() }
 
     private fun handleFetch(wire: Wire, tag: String, set: String, commandLine: String) {
         val wanted = set.split(',').mapNotNull { it.trim().toLongOrNull() }.toSet()

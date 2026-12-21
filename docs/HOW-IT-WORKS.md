@@ -20,15 +20,16 @@ Google service: no Google sign-in, no Firebase, no push service.
 | --- | --- | --- |
 | Welcome | Explains the three main points and opens the account form | `ui/setup/SetupScreen.kt` |
 | Add account | Email, app password, display name, IMAP and SMTP servers; checks both sign-ins | `ui/setup/SetupScreen.kt` |
-| Inbox and Sent | Search pill, sync and settings buttons, grouped message cards, pull to refresh, New message button | `ui/home/HomeScreen.kt` |
-| Message | Subject, sender, recipients, date, cleaned body, Reply and Reply all | `ui/message/MessageScreen.kt` |
+| Inbox, Folders and Sent | Search pill, sync and settings buttons, grouped message cards, pull to refresh, New message button, folder list, multi-select actions | `ui/home/HomeScreen.kt` |
+| Message | Subject, sender, recipients, date, cleaned body, Reply, Reply all, Archive, Delete and Move | `ui/message/MessageScreen.kt` |
 | Compose | To, Cc, Bcc, subject, body; Send; discard check | `ui/compose/ComposeScreen.kt` |
 | Settings | Account, sign out, WorkManager sync choices, notifications, last sync, security summary, version | `ui/settings/SettingsScreen.kt` |
 | App shell | Loading, storage error, welcome or signed-in screens, back stack, link handling | `ui/KiriApp.kt` |
 
 Shared pieces are in `ui/components/`: grouped cards and shapes (`Lists.kt`, `TopBars.kt`),
 the search pill and search field (`SearchPill.kt`), message rows and avatars (`MailRow.kt`),
-and the locked HTML WebView (`MailHtmlView.kt`). Colours and Google Sans Flex are in
+folder labels and the move dialog (`FolderUi.kt`, `MoveDialog.kt`), and the locked HTML
+WebView (`MailHtmlView.kt`). Colours and Google Sans Flex are in
 `ui/theme/Theme.kt`, the same as Notes and Contacts.
 
 ## Where the data work happens
@@ -64,10 +65,12 @@ OAuth sign-in is not in this version. Use an app password from your provider.
 
 ## Sync and background work
 
-A sync opens a TLS connection, selects the Inbox and asks for all UIDs. It keeps the newest
+A sync opens a TLS connection, selects one folder and asks for all UIDs. It keeps the newest
 200. Headers, flags, size and server date are fetched in one request per 40 messages. Rows for
-messages that left the inbox are removed. If the server says the mailbox's UIDVALIDITY value
-changed, the local Inbox copy is cleared first because old UIDs now mean different messages.
+messages that left the folder are removed. If the server says the mailbox's UIDVALIDITY value
+changed, the local folder copy is cleared first because old UIDs now mean different messages.
+Kiri finds the server's Sent, Archive, Drafts, Spam and Trash mailboxes with IMAP LIST
+special-use flags, with common English names as a fallback.
 
 After headers are saved, Kiri fetches full bodies for up to 25 recent messages under 1.5 MB
 each and 8 MB in total. These can be read offline. Older or larger messages (up to 8 MB) are
@@ -104,6 +107,12 @@ open the compose screen. The scheme is checked twice: while cleaning and again b
 Opening a message marks it read in the database and tells the server in the background. If that
 server update fails, the next sync shows the server's flag again; no mail is lost.
 
+Archive and Move use IMAP UID MOVE when the server offers it. Otherwise Kiri copies the
+messages, sets the `\Deleted` flag and expunges them. Delete moves mail to Trash; mail already
+in Trash is marked `\Deleted` and expunged. Local Sent copies are removed from the phone.
+After an action succeeds, the affected local rows are removed and the list reloads; the target
+folder loads its new rows on its next sync.
+
 ## Sending mail
 
 Compose checks the recipient fields and splits them into addresses. Reply fills the sender (or,
@@ -128,7 +137,8 @@ The SQLCipher file `kiri.db` holds three tables:
 - `accounts`: server settings and display name. No password.
 - `messages`: headers, flags, preview, cleaned body text and cleaned HTML. Local Sent messages
   have no server UID.
-- `meta`: the first-sync baseline flag and the last seen UIDVALIDITY for the Inbox.
+- `meta`: the first-sync baseline flag, the last seen UIDVALIDITY for each folder, and
+  discovered server folder paths.
 
 The database uses `PRAGMA secure_delete = ON` so deleted rows are overwritten, and
 `PRAGMA cipher_memory_security = ON` to reduce secrets in swap. SQLCipher's own logging is

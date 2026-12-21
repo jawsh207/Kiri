@@ -1,15 +1,16 @@
 package app.kiri.email.ui.home
 
 import androidx.activity.compose.BackHandler
-import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -20,11 +21,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Inbox
+import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
@@ -35,14 +42,20 @@ import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ShortNavigationBarItem
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -51,33 +64,32 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kiri.email.R
 import app.kiri.email.data.Folder
 import app.kiri.email.data.MessageSummary
+import app.kiri.email.mail.mailErrorRes
 import app.kiri.email.ui.KiriViewModel
 import app.kiri.email.ui.components.BottomBar
 import app.kiri.email.ui.components.EmptyState
+import app.kiri.email.ui.components.ListRow
 import app.kiri.email.ui.components.MailRow
+import app.kiri.email.ui.components.MoveTargetDialog
+import app.kiri.email.ui.components.OTHER_FOLDERS
 import app.kiri.email.ui.components.SearchField
 import app.kiri.email.ui.components.SearchPill
 import app.kiri.email.ui.components.SectionHeader
 import app.kiri.email.ui.components.SEGMENT_GAP
+import app.kiri.email.ui.components.emptyBodyRes
+import app.kiri.email.ui.components.emptyTitleRes
+import app.kiri.email.ui.components.icon
+import app.kiri.email.ui.components.labelRes
 import app.kiri.email.ui.components.segmentShape
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 
-/** The two bottom tabs, in order. Inbox is home. */
-private enum class MailTab(
-    val folder: Folder,
-    @param:StringRes val label: Int,
-    val icon: ImageVector,
-    val selectedIcon: ImageVector,
-) {
-    Inbox(Folder.Inbox, R.string.tab_inbox, Icons.Outlined.Inbox, Icons.Filled.Inbox),
-    Sent(Folder.Sent, R.string.tab_sent, Icons.AutoMirrored.Outlined.Send, Icons.AutoMirrored.Filled.Send),
-}
-
 /**
  * The main screen: a pinned search pill (turning into a search field when tapped) with sync
- * and settings buttons, the Inbox and Sent tabs in the short bottom bar, a New message button,
- * pull to refresh, and the message list in grouped cards under Today, Yesterday and Earlier.
+ * and settings buttons, three bottom tabs (Inbox, Folders, Sent), a New message button, pull
+ * to refresh, and the message list under Today, Yesterday and Earlier. Long press or a tap on
+ * a sender image starts multi-select for Archive, Delete and Move.
  */
 @Composable
 fun HomeScreen(
@@ -88,24 +100,79 @@ fun HomeScreen(
 ) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
     val folder = ui.folder
+    var selectedIds by remember { mutableStateOf(emptySet<String>()) }
+    var showMoveDialog by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    val selectionMode = selectedIds.isNotEmpty()
+
+    LaunchedEffect(ui.folder, ui.showFolderList) {
+        selectedIds = emptySet()
+        showMoveDialog = false
+    }
+    LaunchedEffect(ui.messages) {
+        val existing = ui.messages.map { it.id }.toSet()
+        if (selectedIds.any { it !in existing }) selectedIds = selectedIds.intersect(existing)
+    }
+
     BackHandler(enabled = ui.searchActive) { viewModel.setSearchActive(false) }
-    BackHandler(enabled = !ui.searchActive && folder != Folder.Inbox) { viewModel.selectFolder(Folder.Inbox) }
-    val placeholder = stringResource(if (folder == Folder.Inbox) R.string.search_inbox else R.string.search_sent)
+    BackHandler(enabled = !ui.searchActive && (ui.showFolderList || folder != Folder.Inbox)) {
+        when {
+            ui.showFolderList -> viewModel.selectFolder(Folder.Inbox)
+            folder.isOther -> viewModel.openFolderList()
+            else -> viewModel.selectFolder(Folder.Inbox)
+        }
+    }
+    val placeholder = when (folder) {
+        Folder.Inbox -> stringResource(R.string.search_inbox)
+        Folder.Sent -> stringResource(R.string.search_sent)
+        else -> stringResource(R.string.search_folder, stringResource(folder.labelRes()))
+    }
+
+    fun runAction(action: suspend () -> Result<Unit>) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            val result = action()
+            busy = false
+            result.onSuccess {
+                selectedIds = emptySet()
+                showMoveDialog = false
+            }.onFailure { error ->
+                snackbar.showSnackbar(context.getString(mailErrorRes(error)))
+            }
+        }
+    }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
-                if (ui.searchActive) {
-                    SearchField(
+                when {
+                    selectionMode -> SelectionTopBar(
+                        count = selectedIds.size,
+                        folder = folder,
+                        busy = busy,
+                        onClose = { selectedIds = emptySet() },
+                        onArchive = { runAction { viewModel.archiveMessages(selectedIds.toList()) } },
+                        onDelete = { runAction { viewModel.deleteMessages(selectedIds.toList()) } },
+                        onMove = { showMoveDialog = true },
+                    )
+                    ui.showFolderList -> FolderListTopBar(
+                        syncing = ui.syncing,
+                        onSync = viewModel::refresh,
+                        onOpenSettings = onOpenSettings,
+                    )
+                    ui.searchActive -> SearchField(
                         value = ui.query,
                         onValueChange = viewModel::setQuery,
                         onClose = { viewModel.setSearchActive(false) },
                         placeholder = placeholder,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
-                } else {
-                    SearchPill(
+                    else -> SearchPill(
                         placeholder = placeholder,
                         onClick = { viewModel.setSearchActive(true) },
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -128,25 +195,44 @@ fun HomeScreen(
             }
         },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = onCompose,
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            ) {
-                Icon(Icons.Rounded.Add, stringResource(R.string.new_message))
+            if (!selectionMode) {
+                FloatingActionButton(
+                    onClick = onCompose,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ) {
+                    Icon(Icons.Rounded.Add, stringResource(R.string.new_message))
+                }
             }
         },
         bottomBar = {
             BottomBar {
-                MailTab.entries.forEach { tab ->
-                    val selected = tab.folder == folder
-                    ShortNavigationBarItem(
-                        selected = selected,
-                        onClick = { viewModel.selectFolder(tab.folder) },
-                        icon = { Icon(if (selected) tab.selectedIcon else tab.icon, contentDescription = null) },
-                        label = { Text(stringResource(tab.label)) },
-                    )
-                }
+                val inboxSelected = !ui.showFolderList && folder == Folder.Inbox
+                ShortNavigationBarItem(
+                    selected = inboxSelected,
+                    onClick = { viewModel.selectFolder(Folder.Inbox) },
+                    icon = { Icon(if (inboxSelected) Icons.Filled.Inbox else Icons.Outlined.Inbox, contentDescription = null) },
+                    label = { Text(stringResource(R.string.tab_inbox)) },
+                )
+                val foldersSelected = ui.showFolderList || folder.isOther
+                ShortNavigationBarItem(
+                    selected = foldersSelected,
+                    onClick = viewModel::openFolderList,
+                    icon = { Icon(if (foldersSelected) Icons.Filled.Folder else Icons.Outlined.Folder, contentDescription = null) },
+                    label = { Text(stringResource(R.string.tab_folders)) },
+                )
+                val sentSelected = !ui.showFolderList && folder == Folder.Sent
+                ShortNavigationBarItem(
+                    selected = sentSelected,
+                    onClick = { viewModel.selectFolder(Folder.Sent) },
+                    icon = {
+                        Icon(
+                            if (sentSelected) Icons.AutoMirrored.Filled.Send else Icons.AutoMirrored.Outlined.Send,
+                            contentDescription = null,
+                        )
+                    },
+                    label = { Text(stringResource(R.string.tab_sent)) },
+                )
             }
         },
     ) { padding ->
@@ -166,7 +252,21 @@ fun HomeScreen(
                         SyncErrorCard(error, Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp))
                     }
                 }
-                if (ui.messages.isEmpty()) {
+                if (ui.showFolderList) {
+                    item(key = "folders-top") { Spacer(Modifier.height(8.dp)) }
+                    itemsIndexed(
+                        items = OTHER_FOLDERS,
+                        key = { _, item -> "folder:${item.name}" },
+                    ) { index, target ->
+                        ListRow(
+                            icon = target.icon(),
+                            title = stringResource(target.labelRes()),
+                            shape = segmentShape(index, OTHER_FOLDERS.size),
+                            onClick = { viewModel.selectFolder(target) },
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
+                } else if (ui.messages.isEmpty()) {
                     item(key = "empty") {
                         when {
                             ui.syncing -> Box(Modifier.fillMaxWidth().padding(top = 72.dp), contentAlignment = Alignment.TopCenter) {
@@ -178,16 +278,10 @@ fun HomeScreen(
                                 body = stringResource(R.string.no_results_body),
                                 modifier = Modifier.padding(top = 32.dp),
                             )
-                            folder == Folder.Inbox -> EmptyState(
-                                icon = Icons.Outlined.Inbox,
-                                title = stringResource(R.string.inbox_empty_title),
-                                body = stringResource(R.string.inbox_empty_body),
-                                modifier = Modifier.padding(top = 32.dp),
-                            )
                             else -> EmptyState(
-                                icon = Icons.AutoMirrored.Outlined.Send,
-                                title = stringResource(R.string.sent_empty_title),
-                                body = stringResource(R.string.sent_empty_body),
+                                icon = folder.icon(),
+                                title = stringResource(folder.emptyTitleRes()),
+                                body = stringResource(folder.emptyBodyRes()),
                                 modifier = Modifier.padding(top = 32.dp),
                             )
                         }
@@ -202,17 +296,110 @@ fun HomeScreen(
                             items = section.messages,
                             key = { _, message -> message.id },
                         ) { index, message ->
+                            val selected = message.id in selectedIds
                             MailRow(
                                 message = message,
                                 folder = folder,
                                 shape = segmentShape(index, section.messages.size),
-                                onClick = { onOpenMessage(message.id) },
+                                selected = selected,
+                                onLongClick = { selectedIds = selectedIds + message.id },
+                                onAvatarClick = {
+                                    selectedIds = if (selected) selectedIds - message.id else selectedIds + message.id
+                                },
+                                onClick = {
+                                    if (selectionMode) {
+                                        selectedIds = if (selected) selectedIds - message.id else selectedIds + message.id
+                                    } else {
+                                        onOpenMessage(message.id)
+                                    }
+                                },
                                 modifier = Modifier.padding(horizontal = 16.dp).animateItem(),
                             )
                         }
                     }
                 }
             }
+        }
+    }
+
+    if (showMoveDialog) {
+        MoveTargetDialog(
+            currentFolder = folder,
+            onDismiss = { showMoveDialog = false },
+            onMove = { target -> runAction { viewModel.moveMessages(selectedIds.toList(), target) } },
+        )
+    }
+}
+
+@Composable
+private fun SelectionTopBar(
+    count: Int,
+    folder: Folder,
+    busy: Boolean,
+    onClose: () -> Unit,
+    onArchive: () -> Unit,
+    onDelete: () -> Unit,
+    onMove: () -> Unit,
+) {
+    val canMove = folder != Folder.Sent && folder != Folder.Outbox
+    Row(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
+            .height(64.dp).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onClose) {
+            Icon(Icons.Rounded.Close, stringResource(R.string.clear_selection))
+        }
+        Text(
+            stringResource(R.string.selected_count, count),
+            style = MaterialTheme.typography.titleLarge,
+            maxLines = 1,
+            modifier = Modifier.weight(1f).padding(start = 8.dp),
+        )
+        if (canMove && folder != Folder.Archive) {
+            IconButton(onClick = onArchive, enabled = !busy) {
+                Icon(Icons.Outlined.Archive, stringResource(R.string.archive))
+            }
+        }
+        IconButton(onClick = onDelete, enabled = !busy) {
+            Icon(
+                Icons.Outlined.Delete,
+                stringResource(if (folder == Folder.Trash) R.string.delete_forever else R.string.delete),
+            )
+        }
+        if (canMove) {
+            IconButton(onClick = onMove, enabled = !busy) {
+                Icon(Icons.Outlined.DriveFileMove, stringResource(R.string.move))
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderListTopBar(
+    syncing: Boolean,
+    onSync: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
+            .height(64.dp).padding(start = 16.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(R.string.folders_title),
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(onClick = onSync, enabled = !syncing) {
+            if (syncing) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            } else {
+                Icon(Icons.Rounded.Refresh, stringResource(R.string.sync_now))
+            }
+        }
+        IconButton(onClick = onOpenSettings) {
+            Icon(Icons.Rounded.Settings, stringResource(R.string.settings))
         }
     }
 }
@@ -247,7 +434,7 @@ private fun SyncErrorCard(message: String, modifier: Modifier = Modifier) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(22.dp))
             Spacer(Modifier.width(12.dp))
-            androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.sync_failed_title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
                 Text(message, style = MaterialTheme.typography.bodyMedium)
             }

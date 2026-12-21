@@ -39,6 +39,7 @@ data class KiriUiState(
     val account: Account? = null,
     val settings: AppSettings = AppSettings(),
     val folder: Folder = Folder.Inbox,
+    val showFolderList: Boolean = false,
     val messages: List<MessageSummary> = emptyList(),
     val syncing: Boolean = false,
     val searchActive: Boolean = false,
@@ -114,13 +115,15 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refresh() {
-        val account = _ui.value.account ?: return
+        val state = _ui.value
+        val account = state.account ?: return
         if (syncingNow) return
+        val target = if (state.showFolderList) Folder.Inbox else state.folder
         syncingNow = true
         _ui.update { it.copy(syncing = true) }
         viewModelScope.launch {
             try {
-                io { container.repository.syncInbox(account.id) }
+                io { container.repository.syncFolder(account.id, target) }
                 if (_ui.value.account?.id != account.id) return@launch
                 container.settings.setSyncResult(ok = true, error = null)
                 loadMessages()
@@ -138,16 +141,25 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectFolder(folder: Folder) {
-        if (_ui.value.folder == folder && !_ui.value.searchActive) return
+        if (_ui.value.folder == folder && !_ui.value.showFolderList && !_ui.value.searchActive) return
         searchJob?.cancel()
-        _ui.update { it.copy(folder = folder, searchActive = false, query = "", messages = emptyList()) }
-        viewModelScope.launch { loadMessages() }
+        _ui.update { it.copy(folder = folder, showFolderList = false, searchActive = false, query = "", messages = emptyList()) }
+        viewModelScope.launch {
+            loadMessages()
+            if (!folder.isLocalOnly) refresh()
+        }
+    }
+
+    /** Shows the middle tab: a list of Outbox, Archive, Drafts, Spam and Trash. */
+    fun openFolderList() {
+        searchJob?.cancel()
+        _ui.update { it.copy(showFolderList = true, searchActive = false, query = "") }
     }
 
     /** Goes to the Inbox tab with no search and reloads it. */
     fun showInbox() {
         searchJob?.cancel()
-        _ui.update { it.copy(folder = Folder.Inbox, searchActive = false, query = "") }
+        _ui.update { it.copy(folder = Folder.Inbox, showFolderList = false, searchActive = false, query = "") }
         viewModelScope.launch { loadMessages() }
     }
 
@@ -156,7 +168,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             searchJob?.cancel()
             _ui.update { it.copy(searchActive = false, query = "") }
             viewModelScope.launch { loadMessages() }
-        } else {
+        } else if (!_ui.value.showFolderList) {
             _ui.update { it.copy(searchActive = true) }
         }
     }
@@ -185,6 +197,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                         addAccountError = null,
                         account = account,
                         folder = Folder.Inbox,
+                        showFolderList = false,
                         messages = emptyList(),
                         query = "",
                         searchActive = false,
@@ -211,7 +224,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         searchJob?.cancel()
         SyncScheduler.cancel(app)
         _ui.update {
-            it.copy(account = null, messages = emptyList(), folder = Folder.Inbox, query = "", searchActive = false, syncing = false)
+            it.copy(account = null, messages = emptyList(), folder = Folder.Inbox, showFolderList = false, query = "", searchActive = false, syncing = false)
         }
         viewModelScope.launch {
             runCatching { io { container.repository.removeAccount(account.id) } }
@@ -227,11 +240,41 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                 state.copy(messages = state.messages.map { if (it.id == id) it.copy(read = true) else it })
             }
             val uid = message.summary.uid
-            if (message.summary.folder == Folder.Inbox && uid != null) {
-                viewModelScope.launch { io { container.repository.pushSeenFlag(message.summary.accountId, uid) } }
+            if (!message.summary.folder.isLocalOnly && uid != null) {
+                viewModelScope.launch {
+                    io { container.repository.pushSeenFlag(message.summary.accountId, message.summary.folder, uid) }
+                }
             }
         }
         return message
+    }
+
+    /** Archives messages and removes them from the current list. */
+    suspend fun archiveMessages(ids: List<String>): Result<Unit> = applyAction { accountId ->
+        container.repository.archiveMessages(accountId, ids)
+    }
+
+    /** Deletes messages (server mail goes to Trash; mail in Trash is removed for good). */
+    suspend fun deleteMessages(ids: List<String>): Result<Unit> = applyAction { accountId ->
+        container.repository.deleteMessages(accountId, ids)
+    }
+
+    /** Moves messages to another server folder. */
+    suspend fun moveMessages(ids: List<String>, target: Folder): Result<Unit> = applyAction { accountId ->
+        container.repository.moveMessages(accountId, ids, target)
+    }
+
+    private suspend fun applyAction(block: suspend (String) -> Unit): Result<Unit> {
+        val account = _ui.value.account ?: return Result.failure(MailException(MailErrorKind.NotConfigured))
+        return try {
+            io { block(account.id) }
+            loadMessages()
+            Result.success(Unit)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
     }
 
     /** The starting fields for Reply or Reply all. */
@@ -245,7 +288,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         val account = _ui.value.account ?: return Result.failure(MailException(MailErrorKind.NotConfigured))
         return try {
             io { container.repository.send(account.id, draft) }
-            _ui.update { it.copy(folder = Folder.Sent, query = "", searchActive = false) }
+            _ui.update { it.copy(folder = Folder.Sent, showFolderList = false, query = "", searchActive = false) }
             loadMessages()
             Result.success(Unit)
         } catch (error: CancellationException) {

@@ -1,6 +1,7 @@
 package app.kiri.email.mail
 
 import app.kiri.email.data.Account
+import app.kiri.email.data.Folder
 import app.kiri.email.data.TlsMode
 import java.io.BufferedInputStream
 import java.io.Closeable
@@ -65,14 +66,38 @@ class ImapClient(
             if (!authenticated) {
                 command("LOGIN ${ImapWire.quote(account.email)} ${ImapWire.quote(password)}", noIsAuth = true)
                 authenticated = true
+                capability()
             }
         }
     }
 
     /** Lists the special-use Sent mailbox, falling back to "Sent". */
-    fun findSentFolder(): String {
+    fun findSentFolder(): String = findFolders()[Folder.Sent] ?: "Sent"
+
+    /**
+     * Finds server mailboxes for the app folders. Special-use flags win; common English names
+     * are the fallback. Missing mailboxes are left out of the map.
+     */
+    fun findFolders(): Map<Folder, String> {
         val lines = command("LIST \"\" \"*\"").untagged.map { it.text }
-        return ImapWire.sentFolderFromList(lines) ?: "Sent"
+        val boxes = ImapWire.parseMailboxes(lines)
+        fun pick(flag: String, vararg names: String): String? {
+            boxes.firstOrNull { box -> box.flags.any { it.equals(flag, ignoreCase = true) } }?.let { return it.name }
+            return boxes.firstOrNull { box ->
+                names.any { name ->
+                    box.name.equals(name, ignoreCase = true) ||
+                        box.name.endsWith("/$name", ignoreCase = true) ||
+                        box.name.endsWith(".$name", ignoreCase = true)
+                }
+            }?.name
+        }
+        val out = linkedMapOf<Folder, String>()
+        pick("\\Sent", "Sent", "Sent Items", "Sent Messages")?.let { out[Folder.Sent] = it }
+        pick("\\Archive", "Archive", "Archives", "All Mail")?.let { out[Folder.Archive] = it }
+        pick("\\Drafts", "Drafts")?.let { out[Folder.Drafts] = it }
+        pick("\\Junk", "Spam", "Junk", "Junk Email", "Bulk Mail")?.let { out[Folder.Spam] = it }
+        pick("\\Trash", "Trash", "Bin", "Deleted", "Deleted Items")?.let { out[Folder.Trash] = it }
+        return out
     }
 
     fun select(folder: String): SelectInfo {
@@ -124,6 +149,36 @@ class ImapClient(
     /** Sets the server's \Seen flag for one UID in the selected mailbox. */
     fun markSeen(uid: Long) {
         command("UID STORE $uid +FLAGS.SILENT (\\Seen)")
+    }
+
+    /** Moves messages to [destination]. Uses UID MOVE when offered, else COPY + delete + expunge. */
+    fun move(uids: List<Long>, destination: String) {
+        val set = uidSet(uids) ?: return
+        if (capabilities.contains("MOVE")) {
+            command("UID MOVE $set ${ImapWire.quote(destination)}")
+            return
+        }
+        command("UID COPY $set ${ImapWire.quote(destination)}")
+        command("UID STORE $set +FLAGS.SILENT (\\Deleted)")
+        expunge(set)
+    }
+
+    /** Permanently removes messages from the selected mailbox. */
+    fun deletePermanently(uids: List<Long>) {
+        val set = uidSet(uids) ?: return
+        command("UID STORE $set +FLAGS.SILENT (\\Deleted)")
+        expunge(set)
+    }
+
+    private fun expunge(set: String) {
+        if (capabilities.contains("UIDPLUS")) command("UID EXPUNGE $set") else command("EXPUNGE")
+    }
+
+    private fun uidSet(uids: List<Long>): String? {
+        val clean = uids.filter { it > 0 }.distinct().sorted()
+        if (clean.isEmpty()) return null
+        if (clean.size > 10_000) throw MailException(MailErrorKind.Protocol)
+        return clean.joinToString(",")
     }
 
     /** Appends a sent message to [folder]. The message is sent as one IMAP literal. */

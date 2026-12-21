@@ -275,6 +275,10 @@ class ImapWireTest {
         )
         assertEquals("Sent Items", ImapWire.sentFolderFromList(lines))
         assertNull(ImapWire.sentFolderFromList(listOf("* LIST (\\HasNoChildren) \"/\" \"INBOX\"")))
+        val boxes = ImapWire.parseMailboxes(lines)
+        assertEquals(listOf("INBOX", "Sent Items", "Drafts"), boxes.map { it.name })
+        assertTrue(boxes[1].flags.contains("\\SENT"))
+        assertTrue(boxes[2].flags.contains("\\DRAFTS"))
     }
 }
 

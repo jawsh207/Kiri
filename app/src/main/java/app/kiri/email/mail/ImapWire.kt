@@ -8,6 +8,9 @@ data class FetchMeta(
     val internalDate: String?,
 )
 
+/** One mailbox from a LIST response. Flags are upper-case, for example `\\SENT`. */
+data class MailboxInfo(val name: String, val flags: Set<String>)
+
 /**
  * Small IMAP helpers that do not touch a socket, so unit tests can check them directly.
  * Anything that could break out of an IMAP quoted string is rejected.
@@ -46,21 +49,24 @@ object ImapWire {
         return FetchMeta(uid, flags, size, date)
     }
 
-    /** Finds the special-use `\Sent` mailbox in LIST responses, or null when there is none. */
-    fun sentFolderFromList(lines: List<String>): String? {
+    /** Reads mailbox names and flags from LIST responses. */
+    fun parseMailboxes(lines: List<String>): List<MailboxInfo> {
+        val out = mutableListOf<MailboxInfo>()
         for (line in lines) {
             if (!line.startsWith("* LIST", ignoreCase = true)) continue
             val open = line.indexOf('(')
             val close = line.indexOf(')', open + 1)
             if (open < 0 || close < 0) continue
-            val flags = line.substring(open + 1, close).split(' ')
-            if (flags.none { it.equals("\\Sent", ignoreCase = true) }) continue
-            val rest = line.substring(close + 1).trim()
-            val name = mailboxName(rest) ?: continue
-            if (name.isNotBlank()) return name
+            val flags = parseFlags(line.substring(open + 1, close))
+            val name = mailboxName(line.substring(close + 1).trim()) ?: continue
+            if (name.isNotBlank()) out += MailboxInfo(name, flags)
         }
-        return null
+        return out
     }
+
+    /** Finds the special-use `\Sent` mailbox in LIST responses, or null when there is none. */
+    fun sentFolderFromList(lines: List<String>): String? =
+        parseMailboxes(lines).firstOrNull { box -> box.flags.any { it.equals("\\Sent", ignoreCase = true) } }?.name
 
     /** Reads the mailbox name from `"delimiter" "name"` or `NIL name`. */
     private fun mailboxName(rest: String): String? {

@@ -1,6 +1,9 @@
 package app.kiri.email.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -37,7 +40,7 @@ import app.kiri.email.ui.listTime
 
 /** A round initial badge, like the avatars in Contacts. */
 @Composable
-fun InitialAvatar(name: String, address: String, size: Dp = 44.dp) {
+fun InitialAvatar(name: String, address: String, size: Dp = 44.dp, onClick: (() -> Unit)? = null) {
     val scheme = MaterialTheme.colorScheme
     val palettes = listOf(
         scheme.primaryContainer to scheme.onPrimaryContainer,
@@ -50,7 +53,9 @@ fun InitialAvatar(name: String, address: String, size: Dp = 44.dp) {
     val (background, foreground) = palettes[pick]
     val letter = (name.trim().firstOrNull() ?: address.firstOrNull() ?: '?').uppercaseChar().toString()
     Box(
-        Modifier.size(size).clip(CircleShape).background(background),
+        Modifier.size(size).clip(CircleShape).background(background).then(
+            if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
+        ),
         contentAlignment = Alignment.Center,
     ) {
         Text(letter, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = foreground)
@@ -58,9 +63,11 @@ fun InitialAvatar(name: String, address: String, size: Dp = 44.dp) {
 }
 
 /**
- * One message in the Inbox or Sent list. Unread mail is bold and has a small dot. The sender
- * (or, in Sent, the recipients) comes first, then the subject and a preview.
+ * One message in a folder list. Unread mail is bold and has a small dot. The sender (or, in
+ * Sent, the recipients) comes first, then the subject and a preview. Long press or a tap on
+ * the sender image starts multi-select; selected rows use the container colour.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MailRow(
     message: MessageSummary,
@@ -68,6 +75,9 @@ fun MailRow(
     shape: Shape,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    onAvatarClick: (() -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -82,9 +92,10 @@ fun MailRow(
     val avatarAddress = if (folder == Folder.Sent) message.to else message.fromAddress
     val unread = !message.read
     val bodyWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal
-    Surface(onClick = onClick, shape = shape, color = scheme.surfaceBright, modifier = modifier.fillMaxWidth()) {
+    val rowModifier = modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    Surface(shape = shape, color = if (selected) scheme.secondaryContainer else scheme.surfaceBright, modifier = rowModifier) {
         Row(Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 12.dp)) {
-            InitialAvatar(avatarName, avatarAddress, size = 42.dp)
+            InitialAvatar(avatarName, avatarAddress, size = 42.dp, onClick = onAvatarClick)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

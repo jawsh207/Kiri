@@ -37,10 +37,22 @@ data class AccountForm(
     val smtpTls: TlsMode,
 )
 
-/** Local folders. Inbox is synced with the server; Sent keeps a local copy of what was sent. */
+/**
+ * Message folders. Inbox, Archive, Drafts, Spam and Trash sync with the server. Sent keeps
+ * local copies of what was sent, and Outbox is local (Kiri sends mail right away).
+ */
 enum class Folder {
     Inbox,
     Sent,
+    Outbox,
+    Archive,
+    Drafts,
+    Spam,
+    Trash,
+    ;
+
+    val isLocalOnly: Boolean get() = this == Sent || this == Outbox
+    val isOther: Boolean get() = this != Inbox && this != Sent
 }
 
 /** Everything a list row needs. The message body is loaded separately. */

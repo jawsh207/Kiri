@@ -15,6 +15,7 @@ import java.util.UUID
 data class IncomingHeader(
     val id: String,
     val accountId: String,
+    val folder: Folder = Folder.Inbox,
     val uid: Long,
     val fromName: String,
     val fromAddress: String,
@@ -155,7 +156,7 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
         try {
             db.delete("messages", "account_id = ?", arrayOf(accountId))
             db.delete("accounts", "id = ?", arrayOf(accountId))
-            db.delete("meta", "key = ? OR key LIKE ?", arrayOf("baseline_$accountId", "uidvalidity_${accountId}_%"))
+            db.delete("meta", "key = ? OR key LIKE ? OR key LIKE ?", arrayOf("baseline_$accountId", "uidvalidity_${accountId}_%", "folder_${accountId}_%"))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -200,6 +201,7 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
                 size_bytes, body_text, body_html
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, 0, 0, 0, ?, ?, ?, ?, '', '')
             ON CONFLICT(id) DO UPDATE SET
+                folder = excluded.folder,
                 uid = excluded.uid,
                 from_name = excluded.from_name,
                 from_address = excluded.from_address,
@@ -220,7 +222,7 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
                 db.execSQL(
                     sql,
                     arrayOf<Any?>(
-                        row.id, row.accountId, Folder.Inbox.name, row.uid, row.fromName, row.fromAddress, row.to, row.cc,
+                        row.id, row.accountId, row.folder.name, row.uid, row.fromName, row.fromAddress, row.to, row.cc,
                         row.subject, row.dateMillis, if (row.read) 1 else 0, if (row.starred) 1 else 0,
                         row.messageId, row.inReplyTo, row.references, row.sizeBytes,
                     ),
@@ -241,11 +243,23 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
     }
 
     @Synchronized
-    fun deleteInboxUids(accountId: String, uids: List<Long>) {
+    fun deleteFolderUids(accountId: String, folder: Folder, uids: List<Long>) {
         if (uids.isEmpty()) return
         db.beginTransaction()
         try {
-            for (uid in uids) db.delete("messages", "account_id = ? AND folder = ? AND uid = ?", arrayOf(accountId, Folder.Inbox.name, uid.toString()))
+            for (uid in uids) db.delete("messages", "account_id = ? AND folder = ? AND uid = ?", arrayOf(accountId, folder.name, uid.toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    fun deleteMessages(accountId: String, ids: List<String>) {
+        if (ids.isEmpty()) return
+        db.beginTransaction()
+        try {
+            for (id in ids) db.delete("messages", "account_id = ? AND id = ?", arrayOf(accountId, id))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()

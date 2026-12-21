@@ -12,6 +12,13 @@
     <string name="sending">Sending…</string>
     <string name="reply">Reply</string>
     <string name="reply_all">Reply all</string>
+    <string name="archive">Archive</string>
+    <string name="delete">Delete</string>
+    <string name="delete_forever">Delete forever</string>
+    <string name="move">Move</string>
+    <string name="move_to">Move to</string>
+    <string name="selected_count">%1$d selected</string>
+    <string name="clear_selection">Clear selection</string>
     <string name="discard">Discard</string>
     <string name="keep_editing">Keep editing</string>
 
@@ -61,9 +68,17 @@
 
     <!-- Home -->
     <string name="tab_inbox">Inbox</string>
+    <string name="tab_folders">Folders</string>
     <string name="tab_sent">Sent</string>
+    <string name="folders_title">Folders</string>
+    <string name="folder_outbox">Outbox</string>
+    <string name="folder_archive">Archive</string>
+    <string name="folder_drafts">Drafts</string>
+    <string name="folder_spam">Spam</string>
+    <string name="folder_trash">Trash</string>
     <string name="search_inbox">Search inbox</string>
     <string name="search_sent">Search sent mail</string>
+    <string name="search_folder">Search %1$s</string>
     <string name="clear_search">Clear search</string>
     <string name="sync_now">Sync now</string>
     <string name="new_message">New message</string>
@@ -74,6 +89,16 @@
     <string name="inbox_empty_body">New mail will appear here. Pull down to check again.</string>
     <string name="sent_empty_title">No sent messages yet</string>
     <string name="sent_empty_body">Messages you send from Kiri show up here.</string>
+    <string name="outbox_empty_title">Your outbox is empty</string>
+    <string name="outbox_empty_body">Kiri sends mail right away. Messages waiting to send would show here.</string>
+    <string name="archive_empty_title">No archived messages</string>
+    <string name="archive_empty_body">Messages you archive show up here.</string>
+    <string name="drafts_empty_title">No drafts</string>
+    <string name="drafts_empty_body">Drafts saved in your mailbox show up here.</string>
+    <string name="spam_empty_title">No spam</string>
+    <string name="spam_empty_body">Messages marked as spam show up here.</string>
+    <string name="trash_empty_title">Trash is empty</string>
+    <string name="trash_empty_body">Deleted messages stay here until you delete them forever.</string>
     <string name="no_results_title">No matching messages</string>
     <string name="no_results_body">Try a different word, or clear the search.</string>
     <string name="sync_failed_title">Could not sync mail</string>

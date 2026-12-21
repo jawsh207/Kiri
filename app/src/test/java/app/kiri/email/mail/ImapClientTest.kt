@@ -191,6 +191,55 @@ class ImapClientTest {
     }
 
     @Test
+    fun findsSpecialMailboxesAndMovesAndDeletesMessages() {
+        FakeImapServer(TlsMode.Implicit).use { server ->
+            server.addMessage(1, "From: a@example.com\r\nSubject: One\r\n\r\nBody\r\n")
+            server.addMessage(2, "From: b@example.com\r\nSubject: Two\r\n\r\nBody\r\n")
+            val account = TestTls.account("localhost", server.port, TlsMode.Implicit)
+            ImapClient(account, password, TestTls.sockets()).use { imap ->
+                imap.connect()
+                val folders = imap.findFolders()
+                assertEquals("Sent Items", folders[app.kiri.email.data.Folder.Sent])
+                assertEquals("Archive", folders[app.kiri.email.data.Folder.Archive])
+                assertEquals("Drafts", folders[app.kiri.email.data.Folder.Drafts])
+                assertEquals("Spam", folders[app.kiri.email.data.Folder.Spam])
+                assertEquals("Trash", folders[app.kiri.email.data.Folder.Trash])
+                imap.select("INBOX")
+                imap.move(listOf(1L), "Archive")
+                assertTrue(server.commands.any { it.contains("UID MOVE 1 \"Archive\"") })
+                assertEquals(listOf(1L to "Archive"), server.moved.toList())
+                assertEquals(listOf(2L), server.messages.map { it.uid })
+                imap.deletePermanently(listOf(2L))
+                assertTrue(server.commands.any { it.contains("UID STORE 2 +FLAGS.SILENT (\\Deleted)") })
+                assertTrue(server.commands.any { it.contains("UID EXPUNGE 2") })
+                assertTrue(server.messages.isEmpty())
+            }
+            server.assertOk()
+        }
+    }
+
+    @Test
+    fun fallsBackToCopyStoreAndExpungeWhenMoveIsMissing() {
+        FakeImapServer(TlsMode.Implicit).use { server ->
+            server.moveCapable = false
+            server.uidPlus = false
+            server.addMessage(7, "From: a@example.com\r\nSubject: Move me\r\n\r\nBody\r\n")
+            val account = TestTls.account("localhost", server.port, TlsMode.Implicit)
+            ImapClient(account, password, TestTls.sockets()).use { imap ->
+                imap.connect()
+                imap.select("INBOX")
+                imap.move(listOf(7L), "Trash")
+                assertTrue(server.commands.any { it.contains("UID COPY 7 \"Trash\"") })
+                assertTrue(server.commands.any { it.contains("UID STORE 7 +FLAGS.SILENT (\\Deleted)") })
+                assertTrue(server.commands.any { it.trim().contains("EXPUNGE") && !it.contains("UID EXPUNGE") })
+                assertEquals(listOf(7L to "Trash"), server.copied.toList())
+                assertTrue(server.messages.isEmpty())
+            }
+            server.assertOk()
+        }
+    }
+
+    @Test
     fun serverNoOnSelectIsProtocolError() {
         FakeImapServer(TlsMode.Implicit).use { server ->
             val account = TestTls.account("localhost", server.port, TlsMode.Implicit)
