@@ -169,7 +169,7 @@ private fun MessageContent(
         .filter { it.address.isNotBlank() }.distinctBy { it.address.lowercase() }
     val showReplyAll = everyone.size > 1
     val hasImages = message.bodyHtml.isNotBlank() && message.remoteImages.isNotEmpty()
-    val imageUrls = message.remoteImages.map { it.url }.toSet()
+    val imageUrls = remember(message.remoteImages) { message.remoteImages.map { it.url }.toSet() }
 
     Column(
         Modifier.fillMaxSize()

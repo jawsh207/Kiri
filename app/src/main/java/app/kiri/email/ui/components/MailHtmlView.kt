@@ -1,6 +1,5 @@
 package app.kiri.email.ui.components
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.util.Base64
@@ -19,14 +18,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import app.kiri.email.mail.HtmlSanitizer
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.URL
+import javax.net.ssl.HttpsURLConnection
 
 /**
  * Draws cleaned mail HTML in a locked WebView so the email keeps its own styles, tables and
  * images. JavaScript, file access, cookies and storage are off. Every network request is
  * blocked; only https images on the message's image list load, and only after the user taps
- * Show remote images. Links go through [onOpenLink].
+ * Show remote images. Allowed images are fetched by the app with redirect, type and size
+ * checks. Links go through [onOpenLink].
  */
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun MailHtmlView(
     html: String,
@@ -61,6 +64,7 @@ private class MailWebView(context: Context) : WebView(context) {
     private var allowedUrls: Set<String> = emptySet()
     private var lastHtml: String? = null
     private var lastAllow = false
+    private var lastUrls: Set<String> = emptySet()
 
     init {
         settings.javaScriptEnabled = false
@@ -89,13 +93,11 @@ private class MailWebView(context: Context) : WebView(context) {
                 val req = request ?: return blockedImage()
                 val url = req.url?.toString().orEmpty()
                 val scheme = req.url?.scheme?.lowercase()
-                if (scheme == "data" || scheme == "about") return null
-                val allowed = req.method.equals("GET", ignoreCase = true) &&
-                    allowImages &&
-                    HtmlSanitizer.isSafeImageUrl(url) &&
-                    allowedUrls.contains(url) &&
-                    !HtmlSanitizer.isTrackerUrl(url)
-                return if (allowed) null else blockedImage()
+                if (req.isForMainFrame && (scheme == "data" || scheme == "about")) return null
+                if (!HtmlSanitizer.isAllowedImageRequest(req.method.orEmpty(), url, allowImages, allowedUrls)) {
+                    return blockedImage()
+                }
+                return fetchAllowedImage(url, allowedUrls) ?: blockedImage()
             }
 
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -115,10 +117,89 @@ private class MailWebView(context: Context) : WebView(context) {
         allowImages = allow
         allowedUrls = urls
         settings.blockNetworkImage = !allow
-        if (html == lastHtml && allow == lastAllow) return
+        if (html == lastHtml && allow == lastAllow && urls == lastUrls) return
         lastHtml = html
         lastAllow = allow
+        lastUrls = urls
         loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+    }
+
+    /** Fetches one allowlisted image. Redirects must stay on allowlisted, non-tracker https URLs. */
+    private fun fetchAllowedImage(startUrl: String, urls: Set<String>): WebResourceResponse? {
+        var current = startUrl
+        var redirects = 0
+        val userAgent = settings.userAgentString
+        while (true) {
+            val connection = try {
+                URL(current).openConnection() as? HttpsURLConnection
+            } catch (_: Exception) {
+                null
+            } ?: return null
+            try {
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = CONNECT_TIMEOUT_MS
+                connection.readTimeout = READ_TIMEOUT_MS
+                connection.requestMethod = "GET"
+                connection.setRequestProperty("Accept", "image/*")
+                connection.setRequestProperty("Cache-Control", "no-cache")
+                if (!userAgent.isNullOrBlank()) connection.setRequestProperty("User-Agent", userAgent)
+                val code = connection.responseCode
+                if (code in 300..399) {
+                    val location = connection.getHeaderField("Location")
+                    val next = if (location.isNullOrBlank()) {
+                        null
+                    } else {
+                        try {
+                            URL(URL(current), location).toString()
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    val canonical = next?.let { HtmlSanitizer.canonicalImageUrl(it) }
+                    if (canonical == null ||
+                        !urls.contains(canonical) ||
+                        HtmlSanitizer.isTrackerUrl(canonical) ||
+                        redirects >= MAX_REDIRECTS
+                    ) {
+                        return null
+                    }
+                    redirects++
+                    current = canonical
+                } else {
+                    if (code != HttpsURLConnection.HTTP_OK) return null
+                    if (connection.contentLengthLong > MAX_IMAGE_BYTES) return null
+                    val type = connection.contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+                    if (!type.startsWith("image/") || type.length <= 6) return null
+                    val bytes = readLimited(connection.inputStream) ?: return null
+                    return WebResourceResponse(
+                        type,
+                        null,
+                        200,
+                        "OK",
+                        mapOf("Cache-Control" to "no-store"),
+                        ByteArrayInputStream(bytes),
+                    )
+                }
+            } catch (_: Exception) {
+                return null
+            } finally {
+                connection.disconnect()
+            }
+        }
+    }
+
+    private fun readLimited(input: InputStream): ByteArray? {
+        input.use { stream ->
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                if (out.size() + read > MAX_IMAGE_BYTES) return null
+                out.write(buffer, 0, read)
+            }
+            return out.toByteArray()
+        }
     }
 
     private fun blockedImage(): WebResourceResponse = WebResourceResponse(
@@ -131,6 +212,11 @@ private class MailWebView(context: Context) : WebView(context) {
     )
 
     companion object {
+        private const val CONNECT_TIMEOUT_MS = 10_000
+        private const val READ_TIMEOUT_MS = 15_000
+        private const val MAX_IMAGE_BYTES = 4 * 1024 * 1024
+        private const val MAX_REDIRECTS = 3
+
         private val BLOCKED_PIXEL: ByteArray by lazy {
             Base64.decode(
                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=",

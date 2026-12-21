@@ -96,7 +96,9 @@ The cleaned HTML is stored in the encrypted database and drawn by `MailHtmlView.
 locked WebView. JavaScript, file access, content access, cookies, DOM storage and cache are
 off. Every network request is blocked, except HTTPS images on the message's allowlist after
 you tap **Show remote images** near the sender card; all other requests get a transparent
-pixel. Links open only after you tap them: web links go to your browser, and `mailto:` links
+pixel. Allowed image URLs are normalized, then fetched by the app itself: redirects must
+stay on the allowlist, the response must be an image, and each image is capped at 4 MB.
+Links open only after you tap them: web links go to your browser, and `mailto:` links
 open the compose screen. The scheme is checked twice: while cleaning and again before opening.
 
 Opening a message marks it read in the database and tells the server in the background. If that

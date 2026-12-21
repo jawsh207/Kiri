@@ -104,7 +104,7 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_list ON messages(account_id, folder, date_millis)")
         db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_uid ON messages(account_id, folder, uid) WHERE uid IS NOT NULL")
         db.execSQL("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
-        db.version = 6
+        db.version = 4
     }
 
     // ---- Accounts ------------------------------------------------------------------------
@@ -427,18 +427,19 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
                 } finally {
                     database.endTransaction()
                 }
-            } else if (database.version < 6) {
+            } else if (database.version < 4) {
                 database.beginTransaction()
                 try {
                     if (database.version < 2) {
                         database.execSQL("ALTER TABLE messages ADD COLUMN remote_images TEXT NOT NULL DEFAULT ''")
                     }
-                    // Version 6 keeps the original HTML styles for the WebView. Drop bodies
+                    // Version 4 keeps the original HTML styles for the WebView. Drop bodies
                     // cleaned by older versions so they load again on demand.
                     database.execSQL(
-                        "UPDATE messages SET has_body = 0, has_html = 0, remote_blocked = 0, body_text = '', body_html = '', remote_images = '' WHERE folder = 'Inbox'",
+                        "UPDATE messages SET has_body = 0, has_html = 0, remote_blocked = 0, body_text = '', body_html = '', remote_images = '' WHERE folder = ?",
+                        arrayOf(Folder.Inbox.name),
                     )
-                    database.version = 6
+                    database.version = 4
                     database.setTransactionSuccessful()
                 } finally {
                     database.endTransaction()

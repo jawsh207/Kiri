@@ -77,16 +77,46 @@ class HtmlSanitizerTest {
     fun removesTrackingPixelsAndTrackerUrls() {
         val raw = """<img src="https://cdn.example/pixel.gif" width="1" height="1">""" +
             """<img src="https://cdn.example/hidden.png" style="display: none">""" +
+            """<img src="https://cdn.example/hidden-attr.png" hidden>""" +
+            """<img src="https://cdn.example/important.png" style="width: 1px !important; height: 1px !important">""" +
             """<img src="https://www.google-analytics.com/collect?v=1">""" +
+            """<img src="https://www.google-analytics.com./collect?v=1">""" +
             """<img src="https://cdn.example/a.png" width="200" height="80">"""
         val clean = HtmlSanitizer.sanitize(raw)
         assertEquals(listOf(RemoteImage("https://cdn.example/a.png", "")), clean.images)
         assertTrue(clean.html.contains("https://cdn.example/a.png"))
         assertFalse(clean.html.contains("pixel.gif"))
         assertFalse(clean.html.contains("hidden.png"))
+        assertFalse(clean.html.contains("hidden-attr.png"))
+        assertFalse(clean.html.contains("important.png"))
         assertFalse(clean.html.contains("google-analytics"))
         assertTrue(HtmlSanitizer.isTrackerUrl("https://www.google-analytics.com/collect"))
+        assertTrue(HtmlSanitizer.isTrackerUrl("https://www.google-analytics.com./collect"))
         assertFalse(HtmlSanitizer.isTrackerUrl("https://cdn.example/a.png"))
+    }
+
+    @Test
+    fun canonicalizesImageUrlsAndChecksRequests() {
+        val raw = """<img src="https://CDN.Example:443/a/../b.png#part" alt="Pic">"""
+        val clean = HtmlSanitizer.sanitize(raw)
+        val url = "https://cdn.example/b.png"
+        assertEquals(listOf(RemoteImage(url, "Pic")), clean.images)
+        assertTrue(clean.html.contains("src=\"$url\""))
+        assertTrue(HtmlSanitizer.isSafeImageUrl("https://CDN.Example:443/a.png"))
+        assertTrue(HtmlSanitizer.isAllowedImageRequest("GET", "https://CDN.Example:443/a/../b.png#x", true, setOf(url)))
+        assertFalse(HtmlSanitizer.isAllowedImageRequest("GET", url, false, setOf(url)))
+        assertFalse(HtmlSanitizer.isAllowedImageRequest("POST", url, true, setOf(url)))
+        assertFalse(HtmlSanitizer.isAllowedImageRequest("GET", "https://cdn.example/other.png", true, setOf(url)))
+        assertFalse(
+            HtmlSanitizer.isAllowedImageRequest(
+                "GET",
+                "https://www.google-analytics.com/collect",
+                true,
+                setOf("https://www.google-analytics.com/collect"),
+            ),
+        )
+        assertEquals(listOf(RemoteImage("https://cdn.example/c.png", "")), RemoteImages.decode("https://CDN.Example:443/c.png\t"))
+        assertEquals(emptyList<RemoteImage>(), RemoteImages.decode("https://www.google-analytics.com/collect\t"))
     }
 
     @Test
@@ -161,7 +191,8 @@ class HtmlSanitizerTest {
         assertFalse(HtmlSanitizer.isSafeLink("file:///etc/passwd"))
         assertFalse(HtmlSanitizer.isSafeLink("content://provider/x"))
         assertFalse(HtmlSanitizer.isSafeLink("https://"))
-        assertFalse(HtmlSanitizer.isSafeLink("https://exa mple.com"))
+                assertFalse(HtmlSanitizer.isSafeLink(" https://exa mple.com"))
+        assertFalse(HtmlSanitizer.isSafeLink("https://example.com\\@evil.example"))
         assertFalse(HtmlSanitizer.isSafeLink("mailto:not-an-address"))
         assertFalse(HtmlSanitizer.isSafeLink(" //example.com"))
     }

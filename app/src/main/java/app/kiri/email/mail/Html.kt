@@ -35,8 +35,11 @@ object HtmlSanitizer {
     private val CSS_IMPORT = Regex("@import[^;]*(;|$)", RegexOption.IGNORE_CASE)
     private val CSS_URL = Regex("url\\(\\s*(['\"]?)([^)'\"]*)\\1\\s*\\)", RegexOption.IGNORE_CASE)
     private val CSS_DANGEROUS = Regex("expression\\s*\\(|javascript\\s*:|behavior\\s*:|-moz-binding", RegexOption.IGNORE_CASE)
-    private val STYLE_DIM = Regex("(?:^|;)\\s*(width|height)\\s*:\\s*(\\d+)(?:px)?\\s*(?:;|$)", RegexOption.IGNORE_CASE)
-    private val DIMENSION = Regex("^(\\d+)(px)?$", RegexOption.IGNORE_CASE)
+    private val STYLE_DIM = Regex(
+        "(?:^|;)\\s*(width|height)\\s*:\\s*([0-9]*\\.?[0-9]+)\\s*(px|em|rem|%|pt|vw|vh)?\\s*(?:!important\\s*)?(?:;|$)",
+        RegexOption.IGNORE_CASE,
+    )
+    private val DIMENSION = Regex("^([0-9]*\\.?[0-9]+)(px)?$", RegexOption.IGNORE_CASE)
     private val WHITESPACE = Regex("\\s+")
 
     private val TRACKER_HOSTS = setOf(
@@ -45,7 +48,8 @@ object HtmlSanitizer {
         "bat.bing.com", "ads.linkedin.com", "px.ads.linkedin.com", "static.ads-twitter.com",
         "analytics.twitter.com", "pixel.wp.com", "stats.wordpress.com", "cdn.mxpnl.com",
         "api.mixpanel.com", "amazon-adsystem.com", "ib.adnxs.com", "pixel.facebook.com",
-        "connect.facebook.net", "trk.klclick.com", "pixel.quantserve.com",
+        "connect.facebook.net", "trk.klclick.com", "pixel.quantserve.com", "mailtrack.io",
+        "yesware.com", "streak.com", "hubspotlinks.com", "mktoresp.com",
     )
 
     private const val FIT_STYLE =
@@ -74,7 +78,7 @@ object HtmlSanitizer {
         for (element in dirty.allElements.toList()) {
             for (attr in element.attributes().toList()) {
                 val key = attr.key.lowercase()
-                if (EVENT_ATTR.containsMatchIn(key) || key == "srcdoc" || key == "formaction") {
+                if (EVENT_ATTR.containsMatchIn(key) || key == "srcdoc" || key == "formaction" || key == "ping") {
                     element.removeAttr(attr.key)
                 }
             }
@@ -85,12 +89,8 @@ object HtmlSanitizer {
                 if (clean.isBlank()) element.removeAttr("style") else element.attr("style", clean)
             }
             if (element.hasAttr("background")) {
-                val url = element.attr("background").trim()
-                if (isSafeImageUrl(url) && !isTrackerUrl(url) && addImage(images, url, "")) {
-                    element.attr("background", url)
-                } else {
-                    element.removeAttr("background")
-                }
+                val url = keepImage(images, element.attr("background"), "")
+                if (url != null) element.attr("background", url) else element.removeAttr("background")
             }
             if (element.hasAttr("href")) {
                 val href = element.attr("href").trim()
@@ -109,15 +109,13 @@ object HtmlSanitizer {
         }
 
         for (img in dirty.select("img").toList()) {
-            val src = img.attr("src").trim()
             val alt = cleanAlt(img.attr("alt"))
-            if (isTrackingPixel(img) || !isSafeImageUrl(src) || isTrackerUrl(src) || !addImage(images, src, alt)) {
+            val src = if (isTrackingPixel(img)) null else keepImage(images, img.attr("src"), alt)
+            if (src == null) {
                 img.remove()
-                continue
+            } else {
+                img.attr("src", src)
             }
-            img.attr("src", src)
-            img.removeAttr("srcset")
-            img.removeAttr("sizes")
         }
 
         val head = dirty.head()
@@ -146,16 +144,44 @@ object HtmlSanitizer {
         }
     }
 
+    /**
+     * Canonical form of an allowed https image URL: lowercase host without a trailing dot,
+     * no default :443 port, no fragment, and normalized dot segments. Returns null for unsafe URLs.
+     */
+    fun canonicalImageUrl(raw: String): String? {
+        val uri = safeUri(raw, MAX_IMAGE_URL_CHARS) ?: return null
+        if (!uri.scheme.equals("https", ignoreCase = true) || uri.isOpaque) return null
+        val host = uri.host?.lowercase()?.trimEnd('.')?.takeIf { it.isNotEmpty() } ?: return null
+        if (uri.userInfo != null) return null
+        val port = uri.port
+        if (port != -1 && (port < 1 || port > 65535)) return null
+        val normalized = uri.normalize()
+        val path = normalized.rawPath?.ifEmpty { "/" } ?: "/"
+        val query = normalized.rawQuery?.let { "?$it" } ?: ""
+        val portPart = if (port == -1 || port == 443) "" else ":$port"
+        val hostPart = if (host.contains(':') && !host.startsWith("[")) "[$host]" else host
+        return "https://$hostPart$portPart$path$query"
+    }
+
     /** True only for absolute https image links without credentials or control characters. */
-    fun isSafeImageUrl(raw: String): Boolean {
-        val uri = safeUri(raw, MAX_IMAGE_URL_CHARS) ?: return false
-        return uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank() && uri.userInfo == null
+    fun isSafeImageUrl(raw: String): Boolean = canonicalImageUrl(raw) != null
+
+    /** True only for a GET to an allowed https image after the user taps Show remote images. */
+    fun isAllowedImageRequest(
+        method: String,
+        rawUrl: String,
+        imagesAllowed: Boolean,
+        allowedUrls: Set<String>,
+    ): Boolean {
+        if (!imagesAllowed || !method.equals("GET", ignoreCase = true)) return false
+        val url = canonicalImageUrl(rawUrl) ?: return false
+        return allowedUrls.contains(url) && !isTrackerUrl(url)
     }
 
     /** True for known tracker hosts and common tracking pixel paths. */
     fun isTrackerUrl(raw: String): Boolean {
         val uri = safeUri(raw, MAX_IMAGE_URL_CHARS) ?: return false
-        val host = uri.host?.lowercase().orEmpty()
+        val host = uri.host?.lowercase()?.trimEnd('.').orEmpty()
         if (host.isNotEmpty() && TRACKER_HOSTS.any { host == it || host.endsWith(".$it") }) return true
         val path = uri.path.orEmpty().lowercase()
         if (host.endsWith("facebook.com") && path.startsWith("/tr")) return true
@@ -172,7 +198,7 @@ object HtmlSanitizer {
     private fun safeUri(raw: String, maxChars: Int): URI? {
         val url = raw.trim()
         if (url.isEmpty() || url.length > maxChars) return null
-        if (url.any { it.code <= 0x20 || it.code == 0x7f }) return null
+        if (url.any { it.code <= 0x20 || it.code == 0x7f || it == '\\' || it == '"' || it == '<' || it == '>' }) return null
         return try {
             URI(url)
         } catch (_: Exception) {
@@ -184,38 +210,46 @@ object HtmlSanitizer {
         if (css.isBlank()) return ""
         var out = css.replace(CSS_IMPORT, " ")
         out = CSS_URL.replace(out) { match ->
-            val url = match.groupValues[2].trim()
-            if (isSafeImageUrl(url) && !isTrackerUrl(url) && addImage(images, url, "")) match.value else "none"
+            val url = keepImage(images, match.groupValues[2], "")
+            if (url != null) "url(\"$url\")" else "none"
         }
         return out.replace(CSS_DANGEROUS, "")
     }
 
-    private fun addImage(images: MutableList<RemoteImage>, url: String, alt: String): Boolean {
+    /** Returns the canonical URL when safe, non-tracker and within the image cap. */
+    private fun keepImage(images: MutableList<RemoteImage>, rawUrl: String, alt: String): String? {
+        val url = canonicalImageUrl(rawUrl) ?: return null
+        if (isTrackerUrl(url)) return null
         if (images.none { it.url == url }) {
-            if (images.size >= MAX_IMAGES) return false
+            if (images.size >= MAX_IMAGES) return null
             images += RemoteImage(url, alt)
         }
-        return true
+        return url
     }
 
     private fun isTrackingPixel(img: Element): Boolean {
-        val width = dimension(img.attr("width")) ?: styleDimension(img.attr("style"), "width")
-        val height = dimension(img.attr("height")) ?: styleDimension(img.attr("style"), "height")
-        if (width != null && width <= 1) return true
-        if (height != null && height <= 1) return true
-        val style = img.attr("style").lowercase().filterNot { it.isWhitespace() }
-        if (style.contains("display:none") || style.contains("visibility:hidden") || style.contains("opacity:0")) return true
-        val src = img.attr("src").trim()
-        return src.isEmpty() || isTrackerUrl(src)
+        if (img.hasAttr("hidden")) return true
+        val style = img.attr("style")
+        val width = dimension(img.attr("width")) ?: styleDimension(style, "width")
+        val height = dimension(img.attr("height")) ?: styleDimension(style, "height")
+        if (width != null && width <= 1.0) return true
+        if (height != null && height <= 1.0) return true
+        val compact = style.lowercase().filterNot { it.isWhitespace() }
+        return compact.contains("display:none") || compact.contains("visibility:hidden") || compact.contains("opacity:0")
     }
 
-    private fun dimension(value: String): Int? =
-        DIMENSION.matchEntire(value.trim())?.groupValues?.get(1)?.toIntOrNull()
+    private fun dimension(value: String): Double? =
+        DIMENSION.matchEntire(value.trim())?.groupValues?.get(1)?.toDoubleOrNull()
 
-    private fun styleDimension(style: String, name: String): Int? =
-        STYLE_DIM.findAll(style)
-            .firstOrNull { it.groupValues[1].equals(name, ignoreCase = true) }
-            ?.groupValues?.get(2)?.toIntOrNull()
+    private fun styleDimension(style: String, name: String): Double? {
+        val match = STYLE_DIM.findAll(style).firstOrNull { it.groupValues[1].equals(name, ignoreCase = true) } ?: return null
+        val value = match.groupValues[2].toDoubleOrNull() ?: return null
+        val unit = match.groupValues[3].lowercase()
+        return when (unit) {
+            "", "px" -> value
+            else -> if (value <= 0.0) 0.0 else null
+        }
+    }
 
     private fun cleanAlt(raw: String): String =
         raw.filter { it == ' ' || (it.code >= 0x20 && it.code != 0x7f) }
@@ -235,9 +269,9 @@ object RemoteImages {
         return text.lineSequence().take(HtmlSanitizer.MAX_IMAGES).mapNotNull { line ->
             val tab = line.indexOf('\t')
             if (tab <= 0) return@mapNotNull null
-            val url = line.substring(0, tab)
-            if (!HtmlSanitizer.isSafeImageUrl(url)) return@mapNotNull null
+            val url = HtmlSanitizer.canonicalImageUrl(line.substring(0, tab)) ?: return@mapNotNull null
+            if (HtmlSanitizer.isTrackerUrl(url)) return@mapNotNull null
             RemoteImage(url, line.substring(tab + 1).take(200))
-        }.toList()
+        }.distinctBy { it.url }.toList()
     }
 }
