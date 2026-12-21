@@ -1,7 +1,7 @@
 # The Zapstore listing (zapstore.dev). New releases come from this repository's GitHub releases:
 # Zapstore reads each release's notes and its signed kiri-release.apk. Change `repository`
 # below if the GitHub repository has a different URL.
-repository: https://github.com/jawsh207/Letter
+repository: https://github.com/jawsh207/Kiri
 release_filter: '^v[0-9]+\.[0-9]+\.[0-9]+$'
 match: '^kiri-release\.apk$'
 
@@ -20,5 +20,5 @@ description: |
   - Same look as Notes and Contacts: Material 3 Expressive, wallpaper colours, Google Sans Flex.
   - No trackers, no Google sign-in, no Google services, Apache 2.0.
 license: Apache-2.0
-website: https://github.com/jawsh207/Letter
+website: https://github.com/jawsh207/Kiri
 tags: [email, imap, smtp, privacy, security, material-you, no-google]

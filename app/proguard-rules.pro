@@ -6,5 +6,9 @@
 -keep class org.jsoup.** { *; }
 -dontwarn org.jspecify.annotations.**
 
+# WorkManager loads its Room database class by reflection. Room's own rule only covers direct
+# subclasses of RoomDatabase, and WorkDatabase_Impl extends WorkDatabase, so keep it here.
+-keep class androidx.work.impl.WorkDatabase_Impl { <init>(); }
+
 # WorkManager loads its worker by class name from the manifest and Room-like reflection.
 -keep class app.kiri.email.background.SyncWorker { <init>(...); }

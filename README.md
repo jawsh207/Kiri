@@ -84,7 +84,7 @@ a GitHub Release. Signing secrets follow Notes and Contacts: `DEV_KEYSTORE_BASE6
 `RELEASE_KEYSTORE_PASSWORD` (alias `letter`). Dev builds fall back to the debug key when the
 dev secret is missing. Release builds require the release key.
 
-`zapstore.yaml` is ready for a repository at `https://github.com/jawsh207/Letter`; change the
+`zapstore.yaml` is ready for a repository at `https://github.com/jawsh207/Kiri`; change the
 URL if the repository has another name.
 
 See [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) for a plain-language guide to each part.
