@@ -2,6 +2,7 @@ package app.kiri.email.ui.home
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -54,7 +56,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -101,15 +105,32 @@ fun HomeScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    val listState = rememberLazyListState()
+    val density = LocalDensity.current
+    val swipeThreshold = with(density) { 72.dp.toPx() }
     val folder = ui.folder
     var selectedIds by remember { mutableStateOf(emptySet<String>()) }
     var showMoveDialog by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val selectionMode = selectedIds.isNotEmpty()
+    val tabIndex = when {
+        !ui.showFolderList && folder == Folder.Inbox -> 0
+        !ui.showFolderList && folder == Folder.Sent -> 2
+        else -> 1
+    }
+
+    fun openTab(index: Int) {
+        when (index) {
+            0 -> viewModel.selectFolder(Folder.Inbox)
+            1 -> viewModel.openFolderList()
+            2 -> viewModel.selectFolder(Folder.Sent)
+        }
+    }
 
     LaunchedEffect(ui.folder, ui.showFolderList) {
         selectedIds = emptySet()
         showMoveDialog = false
+        listState.scrollToItem(0)
     }
     LaunchedEffect(ui.messages) {
         val existing = ui.messages.map { it.id }.toSet()
@@ -201,21 +222,30 @@ fun HomeScreen(
                 val inboxSelected = !ui.showFolderList && folder == Folder.Inbox
                 ShortNavigationBarItem(
                     selected = inboxSelected,
-                    onClick = { viewModel.selectFolder(Folder.Inbox) },
+                    onClick = {
+                        if (inboxSelected) scope.launch { listState.animateScrollToItem(0) }
+                        else viewModel.selectFolder(Folder.Inbox)
+                    },
                     icon = { Icon(if (inboxSelected) Icons.Filled.Inbox else Icons.Outlined.Inbox, contentDescription = null) },
                     label = { Text(stringResource(R.string.tab_inbox)) },
                 )
                 val foldersSelected = ui.showFolderList || folder.isOther
                 ShortNavigationBarItem(
                     selected = foldersSelected,
-                    onClick = viewModel::openFolderList,
+                    onClick = {
+                        if (ui.showFolderList) scope.launch { listState.animateScrollToItem(0) }
+                        else viewModel.openFolderList()
+                    },
                     icon = { Icon(if (foldersSelected) Icons.Filled.Folder else Icons.Outlined.Folder, contentDescription = null) },
                     label = { Text(stringResource(R.string.tab_folders)) },
                 )
                 val sentSelected = !ui.showFolderList && folder == Folder.Sent
                 ShortNavigationBarItem(
                     selected = sentSelected,
-                    onClick = { viewModel.selectFolder(Folder.Sent) },
+                    onClick = {
+                        if (sentSelected) scope.launch { listState.animateScrollToItem(0) }
+                        else viewModel.selectFolder(Folder.Sent)
+                    },
                     icon = {
                         Icon(
                             if (sentSelected) Icons.AutoMirrored.Filled.Send else Icons.AutoMirrored.Outlined.Send,
@@ -227,16 +257,40 @@ fun HomeScreen(
             }
         },
     ) { padding ->
-        PullToRefreshBox(
-            isRefreshing = ui.syncing,
-            onRefresh = viewModel::refresh,
-            modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()),
+        Box(
+            Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())
+                .pointerInput(tabIndex) {
+                    var total = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { total = 0f },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            total += dragAmount
+                        },
+                        onDragEnd = {
+                            val target = when {
+                                total <= -swipeThreshold -> tabIndex + 1
+                                total >= swipeThreshold -> tabIndex - 1
+                                else -> tabIndex
+                            }
+                            total = 0f
+                            if (target != tabIndex && target in 0..2) openTab(target)
+                        },
+                        onDragCancel = { total = 0f },
+                    )
+                },
         ) {
-            LazyColumn(
+            PullToRefreshBox(
+                isRefreshing = ui.syncing,
+                onRefresh = viewModel::refresh,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 0.dp, bottom = padding.calculateBottomPadding() + 96.dp),
-                verticalArrangement = Arrangement.spacedBy(SEGMENT_GAP),
             ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 0.dp, bottom = padding.calculateBottomPadding() + 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(SEGMENT_GAP),
+                ) {
                 val error = ui.settings.lastSyncError
                 if (!error.isNullOrBlank() && !ui.searchActive) {
                     item(key = "sync-error") {
@@ -326,6 +380,7 @@ fun HomeScreen(
                             )
                         }
                     }
+                }
                 }
             }
         }
