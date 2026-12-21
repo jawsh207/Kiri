@@ -16,7 +16,7 @@ work = "2.10.1"
 # Full-database encryption (BSD-3-Clause).
 sqlcipher = "4.22.0"
 sqlite = "2.7.0"
-# HTML parsing and allowlist cleaning (MIT). Mail HTML is never opened in a WebView.
+# HTML parsing and allowlist cleaning (MIT). Cleaned mail HTML is drawn in a locked WebView.
 jsoup = "1.24.1"
 junit = "4.13.2"
 

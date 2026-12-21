@@ -13,8 +13,9 @@ description: |
 
   - **Encrypted storage**: the database is encrypted with SQLCipher and a key held by Android
     Keystore. Account passwords are wrapped the same way.
-  - **Safe reading**: HTML is cleaned and drawn by the app itself, with no WebView. Remote
-    images, scripts and styles are blocked. Links open only after a tap.
+  - **Safe reading**: HTML is cleaned, then drawn in a locked WebView with JavaScript off.
+    Scripts, forms and trackers are removed; safe styles and layout stay. Remote images are
+    blocked until you tap Show remote images. Links open only after a tap.
   - **WorkManager sync**: about every 15 minutes, on any network or unmetered only. Optional
     private notifications never show the sender or subject.
   - Same look as Notes and Contacts: Material 3 Expressive, wallpaper colours, Google Sans Flex.

@@ -72,7 +72,16 @@ class ImapClient(
 
     /** All mailboxes from LIST, including folders made by the user. */
     fun listMailboxes(): List<MailboxInfo> {
-        val lines = command("LIST \"\" \"*\"").untagged.map { it.text }
+        val lines = command("LIST \"\" \"*\"").untagged.map { line ->
+            // A mailbox name can come as a literal after "{n}". Put it back as a quoted name.
+            val literal = line.literals.firstOrNull()
+            if (literal != null && line.text.endsWith("}")) {
+                val open = line.text.lastIndexOf('{')
+                line.text.substring(0, open) + ImapWire.quote(String(literal, Charsets.UTF_8))
+            } else {
+                line.text
+            }
+        }
         return ImapWire.parseMailboxes(lines)
     }
 
@@ -84,12 +93,17 @@ class ImapClient(
         val tag = newTag()
         write("$tag SELECT ${ImapWire.quote(folder)}\r\n")
         val response = readResponse(tag)
-        if (!response.status.equals("OK", ignoreCase = true)) return null
-        val lines = response.untagged.map { it.text }
-        return SelectInfo(
-            exists = ImapWire.parseExists(lines) ?: 0,
-            uidValidity = ImapWire.parseUidValidity(lines) ?: 0L,
-        )
+        return when (response.status.uppercase()) {
+            "OK" -> {
+                val lines = response.untagged.map { it.text }
+                SelectInfo(
+                    exists = ImapWire.parseExists(lines) ?: 0,
+                    uidValidity = ImapWire.parseUidValidity(lines) ?: 0L,
+                )
+            }
+            "NO" -> null
+            else -> throw MailException(MailErrorKind.Protocol)
+        }
     }
 
     /** All UIDs in the selected mailbox, in ascending order. */
@@ -130,7 +144,7 @@ class ImapClient(
             val response = command("UID FETCH ${chunk.joinToString(",")} (UID BODY.PEEK[])")
             for (line in response.untagged) {
                 if (!line.text.contains("FETCH", ignoreCase = true)) continue
-                val uid = UID.find(line.text)?.groupValues?.get(1)?.toLongOrNull() ?: continue
+                val uid = ImapWire.parseFetchMeta(line.text)?.uid ?: continue
                 val bytes = line.literals.firstOrNull() ?: continue
                 out += FetchedBody(uid, bytes)
             }
@@ -163,7 +177,35 @@ class ImapClient(
     }
 
     private fun expunge(set: String) {
-        if (capabilities.contains("UIDPLUS")) command("UID EXPUNGE $set") else command("EXPUNGE")
+        if (capabilities.contains("UIDPLUS")) {
+            command("UID EXPUNGE $set")
+            return
+        }
+        // Plain EXPUNGE removes every \Deleted message in the mailbox, including mail the
+        // user did not select. Clear \Deleted on the others, expunge, then put it back.
+        val wanted = set.split(',').mapNotNull { it.toLongOrNull() }.toSet()
+        val others = ImapWire.parseSearch(command("UID SEARCH DELETED").untagged.map { it.text })
+            .filter { it !in wanted }
+        if (others.isEmpty()) {
+            command("EXPUNGE")
+            return
+        }
+        for (chunk in others.chunked(5000)) {
+            command("UID STORE ${chunk.joinToString(",")} -FLAGS.SILENT (\\Deleted)")
+        }
+        try {
+            command("EXPUNGE")
+        } catch (error: Throwable) {
+            restoreDeleted(others)
+            throw error
+        }
+        restoreDeleted(others)
+    }
+
+    private fun restoreDeleted(uids: List<Long>) {
+        for (chunk in uids.chunked(5000)) {
+            runCatching { command("UID STORE ${chunk.joinToString(",")} +FLAGS.SILENT (\\Deleted)") }
+        }
     }
 
     private fun uidSet(uids: List<Long>): String? {
@@ -324,7 +366,7 @@ class ImapClient(
         val lines = command("CAPABILITY").untagged.map { it.text }
         for (line in lines) {
             if (line.startsWith("* CAPABILITY", ignoreCase = true)) {
-                line.removePrefix("* CAPABILITY").removePrefix("* capability").trim()
+                line.substring("* CAPABILITY".length).trim()
                     .split(' ').filter { it.isNotEmpty() }.forEach { capabilities += it.uppercase() }
             }
         }
@@ -337,7 +379,6 @@ class ImapClient(
         const val MAX_APPEND_BYTES = 5 * 1024 * 1024
         val CRLF = "\r\n".toByteArray(Charsets.US_ASCII)
         val LITERAL = Regex("\\{(\\d+)\\}$")
-        val UID = Regex("\\bUID (\\d+)", RegexOption.IGNORE_CASE)
         val APPENDUID = Regex("\\[APPENDUID\\s+\\d+\\s+(\\d+)]", RegexOption.IGNORE_CASE)
     }
 }

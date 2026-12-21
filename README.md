@@ -1,6 +1,6 @@
 # Kiri
 
-A secure email client for Android 16+ that works without Google services. Kiri connects
+A secure email client for Android 12+ that works without Google services. Kiri connects
 straight to your own mailbox over IMAP and SMTP, keeps mail encrypted on the phone, and draws
 HTML in a locked WebView so messages keep their own styles, tables and layout.
 
@@ -43,7 +43,8 @@ other push service.
   on the network type you choose. Notifications are optional, off by default, and never show
   the sender, subject or body.
 - **Settings.** Account details, sign out, background sync, unmetered networks only, new-mail
-  notifications, last sync time, app lock, and a short security summary.
+  notifications, last sync time, app lock, a short security summary, and the license (tap the
+  About card).
 - **App lock.** Off by default. Turn it on in Settings to ask for the phone's screen lock or
   fingerprint each time Kiri opens and unlocks saved mail. When Kiri locks, it closes the
   database and clears loaded mail from memory. Background sync pauses while Kiri is locked.

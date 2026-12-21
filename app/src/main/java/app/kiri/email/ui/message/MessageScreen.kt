@@ -46,10 +46,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -198,7 +196,7 @@ private fun MessageContent(
     viewModel: KiriViewModel,
     message: FullMessage,
     folders: List<Folder>,
-    padding: androidx.compose.foundation.layout.PaddingValues,
+    padding: PaddingValues,
     onReply: (ComposeSeed) -> Unit,
     onOpenLink: (String) -> Unit,
     imagesRequested: Boolean,
@@ -290,7 +288,15 @@ private fun MessageContent(
                             onOpenLink = onOpenLink,
                         )
                         Spacer(Modifier.height(14.dp))
-                        SecurityNote(icon = Icons.Outlined.Lock, text = stringResource(R.string.scripts_blocked_note))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Lock, null, Modifier.size(16.dp), tint = scheme.onSurfaceVariant)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                stringResource(R.string.scripts_blocked_note),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     message.bodyText.isNotBlank() -> {
                         SelectionContainer {
@@ -376,11 +382,3 @@ private fun MessageContent(
     }
 }
 
-@Composable
-private fun SecurityNote(icon: ImageVector, text: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.width(8.dp))
-        Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Normal)
-    }
-}

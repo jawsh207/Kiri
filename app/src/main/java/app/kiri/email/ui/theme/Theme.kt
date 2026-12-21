@@ -8,6 +8,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -47,7 +48,7 @@ fun Typography.withFontFamily(family: FontFamily): Typography = copy(
  * step lighter.
  */
 val ColorScheme.searchBar: Color
-    @Composable get() = if (isSystemInDarkTheme()) surfaceContainerHighest else surfaceContainerLowest
+    get() = if (surface.luminance() < 0.5f) surfaceContainerHighest else surfaceContainerLowest
 
 /**
  * Kiri's theme, the same as Notes and Contacts: wallpaper colours on Material 3 Expressive,

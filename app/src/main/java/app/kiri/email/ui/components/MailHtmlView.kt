@@ -4,7 +4,9 @@ import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.util.Base64
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -13,7 +15,12 @@ import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import app.kiri.email.mail.HtmlSanitizer
@@ -39,23 +46,29 @@ fun MailHtmlView(
     modifier: Modifier = Modifier,
 ) {
     val latestOnOpenLink = rememberUpdatedState(onOpenLink)
-    AndroidView(
-        modifier = modifier.fillMaxWidth().wrapContentHeight(),
-        factory = { context ->
-            MailWebView(context).apply {
-                onLink = { url -> latestOnOpenLink.value(url) }
-            }
-        },
-        onRelease = { it.destroy() },
-        update = { view ->
-            view.onLink = { url -> latestOnOpenLink.value(url) }
-            view.updateContent(html, imagesAllowed, imageUrls)
-        },
-    )
+    // If the WebView renderer dies, make a fresh view instead of leaving a dead one on screen.
+    var generation by remember { mutableIntStateOf(0) }
+    key(generation) {
+        AndroidView(
+            modifier = modifier.fillMaxWidth().wrapContentHeight(),
+            factory = { context ->
+                MailWebView(context).apply {
+                    onLink = { url -> latestOnOpenLink.value(url) }
+                    onRendererGone = { generation++ }
+                }
+            },
+            onRelease = { it.destroy() },
+            update = { view ->
+                view.onLink = { url -> latestOnOpenLink.value(url) }
+                view.updateContent(html, imagesAllowed, imageUrls)
+            },
+        )
+    }
 }
 
 private class MailWebView(context: Context) : WebView(context) {
     var onLink: (String) -> Unit = {}
+    var onRendererGone: () -> Unit = {}
 
     @Volatile
     private var allowImages = false
@@ -110,6 +123,14 @@ private class MailWebView(context: Context) : WebView(context) {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 view?.requestLayout()
+            }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                val dead = view ?: return true
+                (dead.parent as? ViewGroup)?.removeView(dead)
+                dead.destroy()
+                onRendererGone()
+                return true
             }
         }
     }

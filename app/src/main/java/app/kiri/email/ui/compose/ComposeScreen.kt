@@ -1,6 +1,7 @@
 package app.kiri.email.ui.compose
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,7 +13,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -31,8 +31,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,6 +38,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -53,7 +53,6 @@ import app.kiri.email.ui.KiriViewModel
 import app.kiri.email.ui.components.BackTopBar
 import app.kiri.email.ui.components.ErrorBanner
 import kotlinx.coroutines.delay
-import java.util.UUID
 import kotlinx.coroutines.launch
 
 /**
@@ -71,19 +70,21 @@ fun ComposeScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    // Mail content stays in plain memory, not in saveable state that Android may write out.
-    var to by remember(seed) { mutableStateOf(seed.to) }
-    var cc by remember(seed) { mutableStateOf(seed.cc) }
-    var bcc by remember(seed) { mutableStateOf(seed.bcc) }
-    var subject by remember(seed) { mutableStateOf(seed.subject) }
-    var body by remember(seed) { mutableStateOf(seed.body) }
-    var showCcBcc by remember(seed) { mutableStateOf(seed.cc.isNotBlank() || seed.bcc.isNotBlank()) }
-    var sending by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var leaving by remember { mutableStateOf(false) }
+    // Mail content stays in plain memory in the view model, not in saveable state that
+    // Android may write out, and a rotation keeps the message being written.
+    val compose = viewModel.composeUiState(seed)
+    var to by compose.to
+    var cc by compose.cc
+    var bcc by compose.bcc
+    var subject by compose.subject
+    var body by compose.body
+    var showCcBcc by compose.showCcBcc
+    var sending by compose.sending
+    var error by compose.error
+    var leaving by compose.leaving
     // One stable key for this draft, so autosave, Back and Send always update the same row.
-    val draftKey = remember(seed) { seed.draftId ?: UUID.randomUUID().toString() }
-    var hasDraft by remember(seed) { mutableStateOf(seed.draftId != null) }
+    val draftKey = compose.draftKey
+    var hasDraft by compose.hasDraft
 
     fun hasContent(): Boolean = to.isNotBlank() || cc.isNotBlank() || bcc.isNotBlank() || subject.isNotBlank() || body.isNotBlank()
     fun seedForSave(): ComposeSeed = ComposeSeed(
@@ -315,10 +316,10 @@ private fun ComposeField(
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant),
             cursorBrush = SolidColor(scheme.primary),
             keyboardOptions = keyboardOptions,
-            modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
+            modifier = Modifier.fillMaxWidth().padding(top = 3.dp).semantics { contentDescription = label },
         )
         if (trailing != null) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End) { trailing() }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { trailing() }
         }
     }
 }

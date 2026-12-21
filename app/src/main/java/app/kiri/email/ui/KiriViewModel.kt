@@ -2,6 +2,8 @@ package app.kiri.email.ui
 
 import android.app.Application
 import android.util.Log
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.kiri.email.KiriApplication
@@ -55,6 +57,24 @@ data class KiriUiState(
 )
 
 /**
+ * Editable fields of one compose screen. They live in the view model so a rotation keeps the
+ * message being written, but stay in memory only and are never written to saved state.
+ */
+class ComposeUiState(seed: ComposeSeed) {
+    val to = mutableStateOf(seed.to)
+    val cc = mutableStateOf(seed.cc)
+    val bcc = mutableStateOf(seed.bcc)
+    val subject = mutableStateOf(seed.subject)
+    val body = mutableStateOf(seed.body)
+    val showCcBcc = mutableStateOf(seed.cc.isNotBlank() || seed.bcc.isNotBlank())
+    val sending = mutableStateOf(false)
+    val error = mutableStateOf<String?>(null)
+    val leaving = mutableStateOf(false)
+    val hasDraft = mutableStateOf(seed.draftId != null)
+    val draftKey: String = seed.draftId ?: java.util.UUID.randomUUID().toString()
+}
+
+/**
  * The single view model for Kiri, as in Notes and Contacts. It loads the account, lists,
  * sync and send results, and connects the UI to [app.kiri.email.data.MailRepository].
  */
@@ -74,13 +94,42 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingDraftUpload: Pair<String, String>? = null
     private var dataScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var lockedOut = false
+    private var lastSyncSchedule: Pair<Boolean, Boolean>? = null
+
+    /** Screens above the tabs. Kept here so rotation does not throw the back stack away. */
+    val screens = mutableStateListOf<Screen>(Screen.Home)
+    private var composeState: ComposeUiState? = null
+    private var composeSeed: ComposeSeed? = null
+
+    fun composeUiState(seed: ComposeSeed): ComposeUiState {
+        val current = composeState
+        if (current != null && composeSeed === seed) return current
+        return ComposeUiState(seed).also {
+            composeState = it
+            composeSeed = seed
+        }
+    }
+
+    fun clearComposeUiState() {
+        composeState = null
+        composeSeed = null
+    }
+
+    override fun onCleared() {
+        dataScope.cancel()
+        super.onCleared()
+    }
 
     init {
-        // Settings arrive as they change. WorkManager is updated when an account is present.
+        // Settings arrive as they change. WorkManager is updated only when a sync choice changes.
         viewModelScope.launch {
             container.settings.settings.collect { settings ->
                 _ui.update { it.copy(settings = settings) }
-                if (_ui.value.account != null) SyncScheduler.schedule(app, settings)
+                val scheduleKey = settings.backgroundSync to settings.wifiOnly
+                if (_ui.value.account != null && scheduleKey != lastSyncSchedule) {
+                    lastSyncSchedule = scheduleKey
+                    SyncScheduler.schedule(app, settings)
+                }
             }
         }
         viewModelScope.launch {
@@ -112,6 +161,9 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         pendingSync = null
         pendingDraftUpload = null
         syncGeneration++
+        screens.clear()
+        screens.add(Screen.Home)
+        clearComposeUiState()
         _ui.value = KiriUiState(booting = true, appLock = true, settings = _ui.value.settings)
         try {
             io { container.closeDatabase() }
@@ -124,11 +176,20 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun <T> io(block: suspend () -> T): T = withContext(Dispatchers.IO) { block() }
 
+    /** Like runCatching, but lets coroutine cancellation through. */
+    private suspend fun <T> attempt(block: suspend () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        Result.failure(error)
+    }
+
     private suspend fun boot() {
         try {
             val account = io { container.repository.accounts().firstOrNull() }
             val folders = if (account != null) {
-                runCatching { io { container.repository.folders(account.id) } }
+                attempt { io { container.repository.folders(account.id) } }
                     .getOrDefault(listOf(Folder.Outbox, Folder.Drafts))
             } else {
                 listOf(Folder.Outbox, Folder.Drafts)
@@ -211,7 +272,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                         .onFailure { error ->
                             container.settings.setSyncResult(ok = false, error = app.getString(mailErrorRes(error)))
                         }
-                    val folders = runCatching { io { container.repository.folders(accountId) } }.getOrNull()
+                    val folders = attempt { io { container.repository.folders(accountId) } }.getOrNull()
                     if (folders != null) _ui.update { it.copy(folders = folders) }
                     loadMessages()
                 }
@@ -288,7 +349,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         dataScope.launch {
             try {
                 val account = io { container.repository.addAccount(form) }
-                val folders = runCatching { io { container.repository.folders(account.id) } }
+                val folders = attempt { io { container.repository.folders(account.id) } }
                     .getOrDefault(listOf(Folder.Outbox, Folder.Drafts))
                 searchJob?.cancel()
                 _ui.update {
@@ -338,7 +399,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         dataScope.launch {
             // Delete storage and the password before leaving the account, so a process death
             // cannot leave a half-signed-out account behind.
-            val removed = runCatching { io { container.repository.removeAccount(account.id) } }
+            val removed = attempt { io { container.repository.removeAccount(account.id) } }
             signingOutAccountId = null
             if (removed.isFailure) {
                 Log.e("Kiri", "Could not remove account", removed.exceptionOrNull())
@@ -346,7 +407,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                 SyncScheduler.schedule(app, _ui.value.settings)
                 return@launch
             }
-            runCatching { container.settings.clearSyncResult() }
+            attempt { container.settings.clearSyncResult() }
             _ui.update { state ->
                 if (state.account?.id != account.id) {
                     state
@@ -508,17 +569,25 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Moves all secrets under the device-locked Keystore key. */
     suspend fun enableAppLock(cipher: Cipher): Boolean = io {
-        runCatching {
+        try {
             container.secrets.enableLock(cipher)
             true
-        }.getOrDefault(false)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            false
+        }
     }
 
     /** Moves all secrets back to the normal key and removes app lock. */
     suspend fun disableAppLock(): Boolean = io {
-        runCatching {
+        try {
             container.secrets.disableLock()
             true
-        }.getOrDefault(false)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            false
+        }
     }
 }

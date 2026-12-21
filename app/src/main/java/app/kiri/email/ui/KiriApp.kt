@@ -1,6 +1,5 @@
 package app.kiri.email.ui
 
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -24,13 +23,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -62,8 +59,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** Every screen above the tabs, kept on a small back stack. */
-private sealed interface Screen {
+/** Every screen above the tabs, kept on a small back stack in the view model. */
+sealed interface Screen {
     data object Home : Screen
     data object Settings : Screen
     data object License : Screen
@@ -78,6 +75,11 @@ object InboxRequest {
 
     fun trigger() {
         _count.update { it + 1 }
+    }
+
+    /** Clears the request after it is handled, so it runs once. */
+    fun consume() {
+        _count.value = 0
     }
 }
 
@@ -142,17 +144,24 @@ private fun SignedInApp(viewModel: KiriViewModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    val stack = remember { mutableStateListOf<Screen>(Screen.Home) }
+    val stack = viewModel.screens
     val current = stack.lastOrNull() ?: Screen.Home
     val motion = MaterialTheme.motionScheme
-    val goBack: () -> Unit = { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
+    val goBack: () -> Unit = {
+        if (stack.size > 1) {
+            val removed = stack.removeAt(stack.lastIndex)
+            if (removed is Screen.Compose) viewModel.clearComposeUiState()
+        }
+    }
     BackHandler(enabled = stack.size > 1) { goBack() }
     val inboxRequest by InboxRequest.count.collectAsStateWithLifecycle()
     LaunchedEffect(inboxRequest) {
         if (inboxRequest > 0) {
             stack.clear()
             stack.add(Screen.Home)
+            viewModel.clearComposeUiState()
             viewModel.showInbox()
+            InboxRequest.consume()
         }
     }
 
@@ -167,9 +176,7 @@ private fun SignedInApp(viewModel: KiriViewModel) {
                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
                     try {
                         context.startActivity(intent)
-                    } catch (_: ActivityNotFoundException) {
-                        scope.launch { snackbar.showSnackbar(context.getString(R.string.link_failed)) }
-                    } catch (_: SecurityException) {
+                    } catch (_: Exception) {
                         scope.launch { snackbar.showSnackbar(context.getString(R.string.link_failed)) }
                     }
                 }
@@ -226,6 +233,7 @@ private fun SignedInApp(viewModel: KiriViewModel) {
                     onSent = {
                         stack.clear()
                         stack.add(Screen.Home)
+                        viewModel.clearComposeUiState()
                         scope.launch { snackbar.showSnackbar(context.getString(R.string.message_sent)) }
                     },
                 )

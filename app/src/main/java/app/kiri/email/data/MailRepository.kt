@@ -36,6 +36,8 @@ class MailRepository(
     /** Serializes draft uploads and server draft deletions across sync and compose. */
     private val draftSyncMutex = Mutex()
     private val draftQueueLock = Any()
+    /** Message ids marked read on this phone whose \Seen flag is still being sent to the server. */
+    private val pendingSeen: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     suspend fun accounts(): List<Account> = withContext(Dispatchers.IO) { db.accounts() }
 
@@ -98,8 +100,13 @@ class MailRepository(
     }
 
     suspend fun removeAccount(accountId: String) = withContext(Dispatchers.IO) {
-        db.deleteAccount(accountId)
-        secrets.removePassword(accountId)
+        folderMutex.withLock {
+            // Remove the password first: if the vault is locked this fails before mail is deleted.
+            secrets.removePassword(accountId)
+            db.deleteAccount(accountId)
+            val prefix = "$accountId:"
+            pendingSeen.filter { it.startsWith(prefix) }.forEach(pendingSeen::remove)
+        }
     }
 
     suspend fun messages(accountId: String, folder: Folder, query: String): List<MessageSummary> =
@@ -256,8 +263,10 @@ class MailRepository(
                 val fetchedRows = fetched.map { header ->
                     val parsed = MimeParser.parseHeaders(header.headerBytes)
                     val date = MimeParser.parseInternalDate(header.internalDate) ?: parsed.dateMillis ?: now
+                    val id = messageId(account.id, folder, header.uid)
+                    val serverSeen = header.flags.any { it.equals("\\SEEN", ignoreCase = true) }
                     IncomingHeader(
-                        id = messageId(account.id, folder, header.uid),
+                        id = id,
                         accountId = account.id,
                         folder = folder,
                         uid = header.uid,
@@ -267,7 +276,8 @@ class MailRepository(
                         cc = parsed.cc,
                         subject = parsed.subject,
                         dateMillis = date,
-                        read = header.flags.any { it.equals("\\SEEN", ignoreCase = true) },
+                        // Keep mail read on this phone while its \Seen update is still on the way.
+                        read = serverSeen || id in pendingSeen,
                         starred = header.flags.any { it.equals("\\FLAGGED", ignoreCase = true) },
                         messageId = parsed.messageId,
                         inReplyTo = parsed.inReplyTo,
@@ -314,6 +324,11 @@ class MailRepository(
                 }
                 if (hiddenUids.isNotEmpty()) db.deleteFolderUids(account.id, folder, hiddenUids.toList())
                 db.upsertHeaders(rows)
+                for (header in fetched) {
+                    if (header.flags.any { it.equals("\\SEEN", ignoreCase = true) }) {
+                        pendingSeen.remove(messageId(account.id, folder, header.uid))
+                    }
+                }
 
                 val haveBody = cached.filterValues { it }.keys
                 val rowUids = rows.mapTo(HashSet()) { it.uid }
@@ -374,6 +389,7 @@ class MailRepository(
         }
         if (!summary.read) {
             db.markRead(messageId, true)
+            pendingSeen += messageId
             summary = summary.copy(read = true)
         }
         db.fullMessage(messageId)?.copy(summary = summary)
@@ -382,11 +398,12 @@ class MailRepository(
     /** Best-effort: tells the IMAP server the message was read. Failures do not disturb reading. */
     suspend fun pushSeenFlag(accountId: String, folder: Folder, uid: Long) = withContext(Dispatchers.IO) {
         if (folder.isLocalOnly) return@withContext
-        val account = db.account(accountId) ?: return@withContext
-        val password = secrets.getPassword(accountId) ?: return@withContext
-        val path = cachedPath(accountId, folder)
-        if (path.isNullOrBlank()) return@withContext
+        val id = messageId(accountId, folder, uid)
         try {
+            val account = db.account(accountId) ?: return@withContext
+            val password = secrets.getPassword(accountId) ?: return@withContext
+            val path = cachedPath(accountId, folder)
+            if (path.isNullOrBlank()) return@withContext
             networkCall {
                 ImapClient(account, password).use { imap ->
                     imap.connect()
@@ -394,8 +411,12 @@ class MailRepository(
                     imap.markSeen(uid)
                 }
             }
+        } catch (error: CancellationException) {
+            throw error
         } catch (_: Exception) {
             // The next sync will show the server's flag again; nothing is lost.
+        } finally {
+            pendingSeen.remove(id)
         }
     }
 
@@ -418,40 +439,40 @@ class MailRepository(
     suspend fun deleteMessages(accountId: String, ids: List<String>) = withContext(Dispatchers.IO) {
         folderMutex.withLock {
             draftSyncMutex.withLock {
-            val wanted = ids.toSet()
-            val summaries = wanted.mapNotNull { db.summary(it) }.filter { it.accountId == accountId }
-            if (summaries.isEmpty()) return@withLock
-            val localDraftRecords = summaries.filter { it.uid == null && it.folder == Folder.Drafts }
-                .mapNotNull { db.localDraft(accountId, it.id) }
-            val draftKeys = localDraftRecords.map { it.messageId }.filter { it.isNotBlank() }.distinct()
-            if (draftKeys.isNotEmpty()) queueDraftDeletes(accountId, draftKeys)
-            val local = summaries.filter { it.uid == null }
-            if (local.isNotEmpty()) db.deleteMessages(accountId, local.map { it.id })
-            if (draftKeys.isNotEmpty() && removeServerDrafts(accountId, draftKeys)) {
-                removePendingDraftDeletes(accountId, draftKeys)
-                db.deleteServerDraftCopies(accountId, draftKeys)
-            }
-            val server = summaries.filter { it.uid != null && !it.folder.isLocalOnly }
-            if (server.isEmpty()) return@withLock
-            val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
-            val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
-            val trashPath = cachedPath(accountId, Folder.Trash)
-            networkCall {
-                ImapClient(account, password).use { imap ->
-                    imap.connect()
-                    for ((folder, rows) in server.groupBy { it.folder }) {
-                        val source = cachedPath(accountId, folder) ?: throw MailException(MailErrorKind.Protocol)
-                        if (imap.selectOrNull(source) == null) throw MailException(MailErrorKind.Protocol)
-                        val uids = rows.mapNotNull { it.uid }
-                        if (folder == Folder.Trash || trashPath.isNullOrBlank()) {
-                            imap.deletePermanently(uids)
-                        } else {
-                            imap.move(uids, trashPath)
+                val wanted = ids.toSet()
+                val summaries = wanted.mapNotNull { db.summary(it) }.filter { it.accountId == accountId }
+                if (summaries.isEmpty()) return@withLock
+                val localDraftRecords = summaries.filter { it.uid == null && it.folder == Folder.Drafts }
+                    .mapNotNull { db.localDraft(accountId, it.id) }
+                val draftKeys = localDraftRecords.map { it.messageId }.filter { it.isNotBlank() }.distinct()
+                if (draftKeys.isNotEmpty()) queueDraftDeletes(accountId, draftKeys)
+                val local = summaries.filter { it.uid == null }
+                if (local.isNotEmpty()) db.deleteMessages(accountId, local.map { it.id })
+                if (draftKeys.isNotEmpty() && removeServerDrafts(accountId, draftKeys)) {
+                    removePendingDraftDeletes(accountId, draftKeys)
+                    db.deleteServerDraftCopies(accountId, draftKeys)
+                }
+                val server = summaries.filter { it.uid != null && !it.folder.isLocalOnly }
+                if (server.isEmpty()) return@withLock
+                val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
+                val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
+                val trashPath = cachedPath(accountId, Folder.Trash)
+                networkCall {
+                    ImapClient(account, password).use { imap ->
+                        imap.connect()
+                        for ((folder, rows) in server.groupBy { it.folder }) {
+                            val source = cachedPath(accountId, folder) ?: throw MailException(MailErrorKind.Protocol)
+                            if (imap.selectOrNull(source) == null) throw MailException(MailErrorKind.Protocol)
+                            val uids = rows.mapNotNull { it.uid }
+                            if (folder == Folder.Trash || trashPath.isNullOrBlank()) {
+                                imap.deletePermanently(uids)
+                            } else {
+                                imap.move(uids, trashPath)
+                            }
                         }
                     }
                 }
-            }
-            db.deleteMessages(accountId, server.map { it.id })
+                db.deleteMessages(accountId, server.map { it.id })
             }
         }
     }
@@ -500,6 +521,8 @@ class MailRepository(
                     imap.append(account.sentFolder.ifBlank { "Sent" }, built.bytes)
                 }
             }
+        } catch (error: CancellationException) {
+            throw error
         } catch (_: Exception) {
             // The message was sent; the local Sent copy below is what the app shows.
         }
@@ -695,9 +718,7 @@ class MailRepository(
         const val PREFETCH_TOTAL_BYTES = 8_000_000L
         const val MAX_BODY_BYTES = 8_000_000L
 
-        fun inboxId(accountId: String, uid: Long): String = "$accountId:INBOX:$uid"
-
         fun messageId(accountId: String, folder: Folder, uid: Long): String =
-            if (folder == Folder.Inbox) inboxId(accountId, uid) else "$accountId:${folder.key}:$uid"
+            if (folder == Folder.Inbox) "$accountId:INBOX:$uid" else "$accountId:${folder.key}:$uid"
     }
 }

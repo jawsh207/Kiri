@@ -66,6 +66,7 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
     override suspend fun doWork(): Result {
         val app = applicationContext as? KiriApplication ?: return Result.failure()
         val container = app.container
+        var syncedAccountId: String? = null
         return try {
             val settings = container.settings.settings.first()
             if (!settings.backgroundSync) return Result.success()
@@ -73,6 +74,7 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
             if (container.secrets.isLockEnabled() && !container.secrets.isUnlocked()) return Result.success()
             val account = withContext(Dispatchers.IO) { container.repository.accounts().firstOrNull() }
                 ?: return Result.success()
+            syncedAccountId = account.id
             val outcome = withContext(Dispatchers.IO) { container.repository.syncInbox(account.id) }
             // The account may have signed out while this sync was running: do not report or notify then.
             val stillPresent = withContext(Dispatchers.IO) { container.repository.accounts().any { it.id == account.id } }
@@ -85,6 +87,19 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
+            // After sign-out or a mid-sync lock there is nothing to report and nothing to retry.
+            val accountId = syncedAccountId
+            val stop = withContext(Dispatchers.IO) {
+                val secrets = container.secrets
+                if (secrets.isLockEnabled() && !secrets.isUnlocked()) {
+                    true
+                } else if (accountId == null) {
+                    false
+                } else {
+                    runCatching { container.repository.accounts().none { it.id == accountId } }.getOrDefault(false)
+                }
+            }
+            if (stop) return Result.success()
             container.settings.setSyncResult(ok = false, error = applicationContext.getString(mailErrorRes(error)))
             if (runAttemptCount < 2) Result.retry() else Result.failure()
         }

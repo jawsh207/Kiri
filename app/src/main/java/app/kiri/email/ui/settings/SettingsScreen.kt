@@ -10,12 +10,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -29,7 +26,6 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -37,24 +33,26 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kiri.email.R
 import app.kiri.email.ui.KiriViewModel
 import app.kiri.email.ui.authenticateWithDeviceLock
 import app.kiri.email.ui.components.BackTopBar
 import app.kiri.email.ui.components.ListRow
+import app.kiri.email.ui.components.ListRowContent
 import app.kiri.email.ui.components.SEGMENT_GAP
 import app.kiri.email.ui.components.SectionHeader
 import app.kiri.email.ui.components.segmentShape
@@ -80,12 +78,20 @@ fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit, onOpenLicense: 
     var confirmDisableLock by remember { mutableStateOf(false) }
     var lockBusy by remember { mutableStateOf(false) }
     var lockNotice by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var notifyAllowed by remember { mutableStateOf(true) }
 
     fun notificationsAllowed(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
+    LaunchedEffect(Unit) { notifyAllowed = notificationsAllowed() }
+    LifecycleResumeEffect(Unit) {
+        notifyAllowed = notificationsAllowed()
+        if (notifyAllowed) notifyDenied = false
+        onPauseOrDispose { }
+    }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        notifyAllowed = granted
         if (granted) {
             notifyDenied = false
             viewModel.setNotifyNewMail(true)
@@ -105,6 +111,7 @@ fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit, onOpenLicense: 
                 viewModel.setNotifyNewMail(false)
             }
             notificationsAllowed() -> {
+                notifyAllowed = true
                 notifyDenied = false
                 viewModel.setNotifyNewMail(true)
             }
@@ -289,8 +296,18 @@ fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit, onOpenLicense: 
                 ListRow(
                     icon = Icons.Outlined.Notifications,
                     title = stringResource(R.string.settings_notify_title),
-                    summary = stringResource(if (notifyDenied) R.string.settings_notify_blocked else R.string.settings_notify_summary),
-                    summaryColor = if (notifyDenied) MaterialTheme.colorScheme.error else null,
+                    summary = stringResource(
+                        if (notifyDenied || (settings.notifyNewMail && !notifyAllowed)) {
+                            R.string.settings_notify_blocked
+                        } else {
+                            R.string.settings_notify_summary
+                        },
+                    ),
+                    summaryColor = if (notifyDenied || (settings.notifyNewMail && !notifyAllowed)) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        null
+                    },
                     shape = segmentShape(2, 4),
                     onClick = { onNotifyChange(!settings.notifyNewMail) },
                     trailing = {
@@ -370,15 +387,5 @@ fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit, onOpenLicense: 
 /** One protection inside the security card: icon, title and a short explanation. */
 @Composable
 private fun SecurityPoint(icon: ImageVector, title: String, summary: String) {
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.width(16.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
+    ListRowContent(icon, title, summary = summary)
 }

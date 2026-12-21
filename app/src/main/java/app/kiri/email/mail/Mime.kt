@@ -28,7 +28,6 @@ data class ParsedHeaders(
 data class ParsedContent(
     val text: String,
     val html: String,
-    val remoteBlocked: Boolean,
     val unsupported: String?,
     val preview: String,
     val images: List<RemoteImage> = emptyList(),
@@ -77,7 +76,7 @@ object MimeParser {
         if (text.isEmpty() && html.isNotEmpty()) text = collapse(HtmlSanitizer.toPlainText(html)).take(MAX_TEXT_CHARS)
         if (text.isEmpty() && html.isEmpty() && unsupported != null) text = unsupported
         val preview = collapse(text).take(MAX_PREVIEW_CHARS)
-        return ParsedMessage(headers, ParsedContent(text, html, acc.remoteBlocked, unsupported, preview, acc.images))
+        return ParsedMessage(headers, ParsedContent(text, html, unsupported, preview, acc.images))
     }
 
     /** Decodes RFC 2047 encoded words (`=?UTF-8?B?...?=`) in a header value. */
@@ -177,7 +176,10 @@ object MimeParser {
 
     private fun parseHeaderMap(headerBytes: ByteArray): Map<String, List<String>> {
         if (headerBytes.isEmpty()) return emptyMap()
-        val lines = decodeHeaderBytes(headerBytes).split('\n')
+        // Decode each header line on its own so one Latin-1 byte does not garble UTF-8 lines.
+        val lines = headerBytes.toString(Charsets.ISO_8859_1).split('\n').map { raw ->
+            decodeHeaderBytes(raw.trimEnd('\r').toByteArray(Charsets.ISO_8859_1))
+        }
         val map = LinkedHashMap<String, MutableList<String>>()
         var currentName: String? = null
         var currentValue = StringBuilder()
@@ -190,8 +192,7 @@ object MimeParser {
             currentName = null
             currentValue = StringBuilder()
         }
-        for (rawLine in lines) {
-            val line = rawLine.trimEnd('\r')
+        for (line in lines) {
             if (line.isEmpty()) break
             if ((line.startsWith(" ") || line.startsWith("\t")) && currentName != null) {
                 if (currentValue.length < 32 * 1024) currentValue.append(' ').append(line.trim())
@@ -242,7 +243,22 @@ object MimeParser {
     private fun cleanReferences(value: String): String {
         if (value.isBlank()) return ""
         val ids = Regex("<[^<>\\s]{1,900}>").findAll(value).map { it.value }.toList()
-        return if (ids.isNotEmpty()) ids.joinToString(" ").take(MAX_ID_CHARS) else cleanMessageId(value)
+        return if (ids.isNotEmpty()) joinIds(ids, MAX_ID_CHARS) else cleanMessageId(value)
+    }
+
+    /** Joins whole message ids up to [limit] characters, so no id is cut in the middle. */
+    fun joinIds(ids: List<String>, limit: Int): String {
+        val out = StringBuilder()
+        for (id in ids) {
+            if (out.isEmpty()) {
+                if (id.length <= limit) out.append(id)
+            } else if (out.length + 1 + id.length <= limit) {
+                out.append(' ').append(id)
+            } else {
+                break
+            }
+        }
+        return out.toString()
     }
 
     // ---- Bodies --------------------------------------------------------------------------
@@ -250,7 +266,6 @@ object MimeParser {
     private class Accumulator {
         var plain: String = ""
         var html: String = ""
-        var remoteBlocked: Boolean = false
         var unsupported: String? = null
         var images: List<RemoteImage> = emptyList()
         var parts: Int = 0
@@ -302,7 +317,10 @@ object MimeParser {
         val contentType = parseContentType(headers["content-type"]?.firstOrNull())
         val disposition = headers["content-disposition"]?.firstOrNull().orEmpty()
         if (disposition.substringBefore(';').trim().equals("attachment", ignoreCase = true)) return
-        if (contentType.type == "multipart/encrypted") {
+        if (contentType.type == "multipart/encrypted" ||
+            contentType.type == "application/pkcs7-mime" ||
+            contentType.type == "application/x-pkcs7-mime"
+        ) {
             if (acc.unsupported == null) acc.unsupported = ENCRYPTED_NOTICE
             return
         }
@@ -319,11 +337,15 @@ object MimeParser {
             return
         }
         if (split.bodyBytes.size > MAX_PART_BYTES) return
-        val charset = charsetFor(contentType.params["charset"])
+        val charset = charsetFor(contentType.params["charset"] ?: contentType.params["charset*"])
         when (contentType.type) {
             "text/plain" -> {
                 if (acc.plain.isNotBlank()) return
                 val text = decodeBody(split.bodyBytes, headers, charset)
+                if (text.contains("-----BEGIN PGP MESSAGE-----")) {
+                    if (acc.unsupported == null) acc.unsupported = ENCRYPTED_NOTICE
+                    return
+                }
                 if (text.isNotBlank()) acc.plain = text.take(MAX_TEXT_CHARS)
             }
             "text/html" -> {
@@ -331,7 +353,6 @@ object MimeParser {
                 val rawHtml = decodeBody(split.bodyBytes, headers, charset)
                 if (rawHtml.isNotBlank()) {
                     val clean = HtmlSanitizer.sanitize(rawHtml)
-                    if (clean.remoteBlocked) acc.remoteBlocked = true
                     if (clean.images.isNotEmpty()) acc.images = clean.images
                     if (clean.html.isNotBlank()) acc.html = clean.html
                 }

@@ -169,11 +169,7 @@ fun HomeScreen(
 
     BackHandler(enabled = ui.searchActive) { viewModel.setSearchActive(false) }
     BackHandler(enabled = !ui.searchActive && (ui.showFolderList || folder != Folder.Inbox)) {
-        when {
-            ui.showFolderList -> viewModel.selectFolder(Folder.Inbox)
-            folder.isOther -> viewModel.openFolderList()
-            else -> viewModel.selectFolder(Folder.Inbox)
-        }
+        if (!ui.showFolderList && folder.isOther) viewModel.openFolderList() else viewModel.selectFolder(Folder.Inbox)
     }
     BackHandler(enabled = selectionMode) {
         selectedIds = emptySet()
@@ -549,7 +545,7 @@ private fun FolderPage(
         contentBottom = contentBottom,
         modifier = modifier,
     ) {
-        val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val words = query.trim().lowercase().split(WHITESPACE_SPLIT).filter { it.isNotEmpty() }
         val shownFolders = if (words.isEmpty()) folders else folders.filter { target ->
             val label = target.title(context).lowercase()
             words.all { label.contains(it) }
@@ -627,6 +623,8 @@ private fun SelectionTopBar(
 }
 
 private class DaySection(val title: String, val messages: List<MessageSummary>)
+
+private val WHITESPACE_SPLIT = Regex("\\s+")
 
 /** Splits the already newest-first list into Today, Yesterday and Earlier. */
 private fun sections(messages: List<MessageSummary>, context: android.content.Context): List<DaySection> {

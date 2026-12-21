@@ -13,7 +13,6 @@ class HtmlSanitizerTest {
         val clean = HtmlSanitizer.sanitize(
             """<div class="footer" style="font-size:11px;color:#666666"><p>Hello <b>bold</b> <a href="https://example.com/page">ok</a> <a href="mailto:me@example.com">mail</a></p><table><tr><td>One</td><td>Two</td></tr></table></div>""",
         )
-        assertFalse(clean.remoteBlocked)
         assertTrue(clean.images.isEmpty())
         val out = clean.html
         assertTrue(out.contains("<b>bold</b>"))
@@ -39,7 +38,6 @@ class HtmlSanitizerTest {
             <a href="data:text/html,hi">data</a></body></html>
         """.trimIndent()
         val clean = HtmlSanitizer.sanitize(raw)
-        assertFalse(clean.remoteBlocked)
         assertTrue(clean.images.isEmpty())
         val out = clean.html.lowercase()
         assertFalse(out.contains("<script"))
@@ -64,7 +62,6 @@ class HtmlSanitizerTest {
             """<img src="http://plain.example/b.png"><img src="data:image/png;base64,AAAA">""" +
             """<img src="https://user:pass@cdn.example/c.png"></p>"""
         val clean = HtmlSanitizer.sanitize(raw)
-        assertTrue(clean.remoteBlocked)
         assertEquals(listOf(RemoteImage("https://cdn.example/a.png", "Logo")), clean.images)
         assertTrue(clean.html.contains("src=\"https://cdn.example/a.png\""))
         assertTrue(clean.html.contains("alt=\"Logo\""))
@@ -142,7 +139,6 @@ class HtmlSanitizerTest {
             """<div style="background:url(https://www.google-analytics.com/x.gif)">Ad</div>"""
         val clean = HtmlSanitizer.sanitize(raw)
         assertEquals(setOf("https://cdn.example/bg.png", "https://cdn.example/c.png"), clean.images.map { it.url }.toSet())
-        assertTrue(clean.remoteBlocked)
         assertTrue(clean.html.contains("https://cdn.example/bg.png"))
         assertTrue(clean.html.contains("https://cdn.example/c.png"))
         assertFalse(clean.html.contains("evil.example"))
@@ -163,7 +159,6 @@ class HtmlSanitizerTest {
     @Test
     fun styleOnlyMessageIsNotMarkedAsRemote() {
         val clean = HtmlSanitizer.sanitize("<style>.footer { font-size: 12px }</style><p class=\"footer\">Hi</p>")
-        assertFalse(clean.remoteBlocked)
         assertTrue(clean.images.isEmpty())
         assertTrue(clean.html.contains("font-size: 12px"))
         assertTrue(clean.html.contains("class=\"footer\""))

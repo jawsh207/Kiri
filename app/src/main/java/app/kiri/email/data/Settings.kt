@@ -57,8 +57,10 @@ class SettingsStore(context: Context) {
             if (ok) {
                 values[LAST_SUCCESS_AT] = now
                 values.remove(LAST_ERROR)
+            } else if (error == null) {
+                values.remove(LAST_ERROR)
             } else {
-                values[LAST_ERROR] = error ?: ""
+                values[LAST_ERROR] = error
             }
         }
     }

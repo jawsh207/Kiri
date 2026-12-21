@@ -63,7 +63,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,6 +73,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -105,7 +106,10 @@ import kotlinx.coroutines.delay
 fun SetupScreen(viewModel: KiriViewModel) {
     var adding by rememberSaveable { mutableStateOf(false) }
     if (adding) {
-        AddAccountScreen(viewModel, onBack = { adding = false })
+        AddAccountScreen(viewModel, onBack = {
+            viewModel.clearAddAccountError()
+            adding = false
+        })
     } else {
         WelcomeScreen(onAdd = { adding = true })
     }
@@ -500,7 +504,7 @@ private fun FormField(
             cursorBrush = SolidColor(scheme.primary),
             keyboardOptions = keyboardOptions,
             visualTransformation = visualTransformation,
-            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp).semantics { contentDescription = label },
             decorationBox = { field ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) { field() }

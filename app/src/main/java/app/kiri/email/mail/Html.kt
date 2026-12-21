@@ -9,10 +9,9 @@ import java.net.URI
 /** One remote image kept for the Show remote images button. Only https links are kept. */
 data class RemoteImage(val url: String, val alt: String)
 
-/** HTML ready for the WebView, whether remote images exist, and those images in order. */
+/** HTML ready for the WebView, and its remote images in order. */
 data class SanitizedHtml(
     val html: String,
-    val remoteBlocked: Boolean,
     val images: List<RemoteImage> = emptyList(),
 )
 
@@ -57,10 +56,10 @@ object HtmlSanitizer {
     private const val FIT_STYLE =
         "body{overflow-wrap:break-word}img{max-width:100%!important;height:auto!important}table{max-width:100%!important}"
 
-    /** Returns safe HTML for display, whether remote images exist, and the image list. */
+    /** Returns safe HTML for display and its remote image list. */
     fun sanitize(rawHtml: String): SanitizedHtml {
         val input = if (rawHtml.length > MAX_INPUT_CHARS) rawHtml.substring(0, MAX_INPUT_CHARS) else rawHtml
-        if (input.isBlank()) return SanitizedHtml("", false)
+        if (input.isBlank()) return SanitizedHtml("")
         // Jsoup only parses; it never downloads images, styles or frames.
         val dirty: Document = Jsoup.parse(input)
         val images = mutableListOf<RemoteImage>()
@@ -124,7 +123,7 @@ object HtmlSanitizer {
         head.prependElement("meta").attr("name", "viewport").attr("content", "width=device-width, initial-scale=1")
         head.appendElement("style").appendText(FIT_STYLE)
         dirty.outputSettings().prettyPrint(false).charset("UTF-8")
-        return SanitizedHtml("<!DOCTYPE html>\n" + dirty.html(), images.isNotEmpty(), images)
+        return SanitizedHtml("<!DOCTYPE html>\n" + dirty.html(), images)
     }
 
     /** Plain text from cleaned HTML, used for previews and quoted replies. */

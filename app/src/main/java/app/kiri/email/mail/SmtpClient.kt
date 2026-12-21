@@ -118,18 +118,25 @@ class SmtpClient(
             if (reply.code == 235) return
             if (reply.code != 500 && reply.code != 502 && reply.code != 504) throw MailException(MailErrorKind.Auth)
         }
-        if (!login) throw MailException(MailErrorKind.Auth)
+        if (!login) throw MailException(MailErrorKind.Protocol)
         send("AUTH LOGIN")
-        expect(readReply(), 334)
+        expectAuthStep(readReply())
         send(Base64.getEncoder().encodeToString(account.email.toByteArray(Charsets.UTF_8)))
-        expect(readReply(), 334)
+        expectAuthStep(readReply())
         send(Base64.getEncoder().encodeToString(password.toByteArray(Charsets.UTF_8)))
         val reply = readReply()
-        if (reply.code != 235) {
-            if (reply.code == 535 || reply.code == 534 || reply.code == 530) throw MailException(MailErrorKind.Auth)
-            throw MailException(MailErrorKind.Protocol)
-        }
+        if (reply.code == 235) return
+        throw MailException(authErrorKind(reply.code))
     }
+
+    /** AUTH steps expect 334; an auth refusal is an Auth error, not a protocol error. */
+    private fun expectAuthStep(reply: Reply) {
+        if (reply.code == 334) return
+        throw MailException(authErrorKind(reply.code))
+    }
+
+    private fun authErrorKind(code: Int): MailErrorKind =
+        if (code == 530 || code == 534 || code == 535) MailErrorKind.Auth else MailErrorKind.Protocol
 
     private fun attach(target: Socket) {
         socket = target
@@ -216,9 +223,6 @@ object OutgoingMail {
         if (recipients.isEmpty()) throw MailException(MailErrorKind.NotConfigured)
         for (address in recipients + account.email) {
             if (!Addresses.isValid(address)) throw MailException(MailErrorKind.NotConfigured)
-        }
-        for (list in listOf(draft.to, draft.cc, draft.bcc)) {
-            for (address in list) if (!Addresses.isValid(address.address)) throw MailException(MailErrorKind.NotConfigured)
         }
         val domain = account.email.substringAfterLast('@').lowercase(Locale.US)
             .takeIf { Regex("^[a-z0-9.-]{1,200}$").matches(it) && !it.startsWith('.') && !it.endsWith('.') } ?: "kiri.local"
@@ -312,6 +316,6 @@ object OutgoingMail {
     private fun references(raw: String, inReplyTo: String): String {
         val ids = Regex("<[^<>\\s]{1,900}>").findAll(raw).map { it.value }.toMutableList()
         if (inReplyTo.isNotEmpty() && inReplyTo !in ids) ids += inReplyTo
-        return ids.distinct().joinToString(" ").take(1900)
+        return MimeParser.joinIds(ids.distinct(), 1900)
     }
 }

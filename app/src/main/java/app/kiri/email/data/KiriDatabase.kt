@@ -371,16 +371,22 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             put("body_html", "")
             put("remote_images", "")
         }
-        val updated = db.update(
-            "messages",
-            values,
-            "id = ? AND account_id = ? AND folder = ? AND uid IS NULL",
-            arrayOf(draftId, accountId, folderKey),
-        )
-        if (updated == 0) {
-            values.put("id", draftId)
-            values.putNull("draft_uid")
-            db.insertOrThrow("messages", null, values)
+        db.beginTransaction()
+        try {
+            val updated = db.update(
+                "messages",
+                values,
+                "id = ? AND account_id = ? AND folder = ? AND uid IS NULL",
+                arrayOf(draftId, accountId, folderKey),
+            )
+            if (updated == 0) {
+                values.put("id", draftId)
+                values.putNull("draft_uid")
+                db.insertOrThrow("messages", null, values)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
         return draftId
     }
@@ -464,12 +470,19 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
     /** Removes cached server Drafts rows that belong to deleted local drafts. */
     @Synchronized
     fun deleteServerDraftCopies(accountId: String, messageIds: List<String>) {
-        for (messageId in messageIds) {
-            db.delete(
-                "messages",
-                "account_id = ? AND folder = ? AND uid IS NOT NULL AND lower(message_id) = lower(?)",
-                arrayOf(accountId, Folder.Drafts.key, messageId),
-            )
+        if (messageIds.isEmpty()) return
+        db.beginTransaction()
+        try {
+            for (messageId in messageIds) {
+                db.delete(
+                    "messages",
+                    "account_id = ? AND folder = ? AND uid IS NOT NULL AND lower(message_id) = lower(?)",
+                    arrayOf(accountId, Folder.Drafts.key, messageId),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
     }
 

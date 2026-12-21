@@ -17,7 +17,10 @@ First working version.
   server's Sent mailbox.
 - Search cached mail, pull to refresh, and sync in the background with WorkManager only
   (no UnifiedPush, no FCM).
+- Optional app lock bound to the phone's screen lock or fingerprint; while locked, Kiri
+  closes the database and clears loaded mail from memory, and background sync waits.
 - Optional private notifications that never show sender, subject or body.
 - Encrypted database (SQLCipher) with a Keystore-wrapped key; Keystore-wrapped account
-  passwords; no Android backup or device transfer; screenshots blocked.
-- Apache 2.0 license, NOTICE, Google Sans Flex OFL text, unit tests and a GitHub Actions build.
+  passwords; no Android backup or device transfer; screenshots and overlays blocked.
+- Apache 2.0 license, NOTICE and license screen, Google Sans Flex OFL text, unit tests and a
+  GitHub Actions build.

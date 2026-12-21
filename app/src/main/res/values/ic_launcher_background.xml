@@ -1,4 +1,4 @@
 <resources>
-    <!-- Red, behind the white envelope glyph. -->
-    <color name="ic_launcher_background">#D32F2F</color>
+    <!-- Dark red, behind the white envelope glyph. -->
+    <color name="ic_launcher_background">#B71C1C</color>
 </resources>

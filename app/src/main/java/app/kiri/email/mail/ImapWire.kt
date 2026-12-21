@@ -23,6 +23,7 @@ object ImapWire {
     private val SIZE = Regex("\\bRFC822\\.SIZE (\\d+)", RegexOption.IGNORE_CASE)
     private val INTERNALDATE = Regex("\\bINTERNALDATE \"([^\"]+)\"", RegexOption.IGNORE_CASE)
     private val UIDVALIDITY = Regex("\\[UIDVALIDITY (\\d+)]", RegexOption.IGNORE_CASE)
+    private val EXISTS = Regex("^\\* (\\d+) EXISTS", RegexOption.IGNORE_CASE)
 
     /** Quotes one IMAP string argument. Refuses control characters that could add a command. */
     fun quote(value: String): String {
@@ -37,11 +38,11 @@ object ImapWire {
         lines.firstNotNullOfOrNull { UIDVALIDITY.find(it)?.groupValues?.get(1)?.toLongOrNull() }
 
     fun parseExists(lines: List<String>): Int? =
-        lines.firstNotNullOfOrNull { Regex("^\\* (\\d+) EXISTS", RegexOption.IGNORE_CASE).find(it)?.groupValues?.get(1)?.toIntOrNull() }
+        lines.firstNotNullOfOrNull { EXISTS.find(it)?.groupValues?.get(1)?.toIntOrNull() }
 
     fun parseSearch(lines: List<String>): List<Long> =
         lines.filter { it.startsWith("* SEARCH", ignoreCase = true) }
-            .flatMap { line -> line.substringAfter("SEARCH", "").trim().split(' ').mapNotNull { it.toLongOrNull() } }
+            .flatMap { line -> line.substring("* SEARCH".length).trim().split(' ').mapNotNull { it.toLongOrNull() } }
 
     fun parseFetchMeta(text: String): FetchMeta? {
         val uid = UID.find(text)?.groupValues?.get(1)?.toLongOrNull() ?: return null

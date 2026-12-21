@@ -111,7 +111,18 @@ object Addresses {
         var escaped = false
         var angle = 0
         var paren = 0
-        for (ch in text) {
+        var i = 0
+        while (i < text.length) {
+            val ch = text[i]
+            // Keep an RFC 2047 encoded word whole, so separators inside it do not split the list.
+            if (!quoted && paren == 0 && ch == '=' && i + 1 < text.length && text[i + 1] == '?') {
+                val end = text.indexOf("?=", i + 2)
+                if (end >= 0) {
+                    current.append(text, i, end + 2)
+                    i = end + 2
+                    continue
+                }
+            }
             when {
                 escaped -> { current.append(ch); escaped = false }
                 ch == '\\' && (quoted || paren > 0) -> { current.append(ch); escaped = true }
@@ -130,6 +141,7 @@ object Addresses {
                 }
                 else -> current.append(ch)
             }
+            i++
         }
         out += current.toString()
         return out

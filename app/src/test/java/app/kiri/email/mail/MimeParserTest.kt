@@ -34,7 +34,6 @@ class MimeParserTest {
         assertEquals("<root@example.com> <parent@example.com>", parsed.headers.references)
         assertEquals("Hi Bob,\nThis is a test.", parsed.content.text)
         assertEquals("", parsed.content.html)
-        assertFalse(parsed.content.remoteBlocked)
         assertEquals(1_750_156_200_000L, parsed.headers.dateMillis)
         assertEquals("Hi Bob, This is a test.", parsed.content.preview)
     }
@@ -86,7 +85,6 @@ class MimeParserTest {
         )
         val parsed = MimeParser.parse(message)
         assertEquals("Plain version", parsed.content.text)
-        assertTrue(parsed.content.remoteBlocked)
         val html = parsed.content.html
         assertTrue(html.contains("https://example.com"))
         assertTrue(html.contains("<b>bold</b>"))
@@ -110,7 +108,6 @@ class MimeParserTest {
         val parsed = MimeParser.parse(message)
         assertEquals("Hello there Second line", parsed.content.text)
         assertTrue(parsed.content.html.isNotBlank())
-        assertFalse(parsed.content.remoteBlocked)
     }
 
     @Test

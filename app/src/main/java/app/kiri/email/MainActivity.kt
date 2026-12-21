@@ -1,7 +1,6 @@
 package app.kiri.email
 
 import android.content.Intent
-import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -18,8 +17,8 @@ import app.kiri.email.ui.theme.KiriTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        // Stop other apps from drawing a fake screen over Kiri.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window.setHideOverlayWindows(true)
+        // Stop other apps from drawing a fake screen over Kiri (available on minSdk 31).
+        window.setHideOverlayWindows(true)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         if (intent?.action == ACTION_OPEN_INBOX) InboxRequest.trigger()
