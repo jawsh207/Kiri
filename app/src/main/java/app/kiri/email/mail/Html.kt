@@ -45,8 +45,12 @@ object HtmlSanitizer {
         .addAttributes("ol", "start")
         .addEnforcedAttribute("a", "rel", "noopener noreferrer nofollow")
 
-    private val REMOTE_TAGS = "img, picture, source, video, audio, iframe, frame, frameset, object, embed, applet, link, base, form, input, button, select, textarea, svg, canvas, style, meta"
+    private val REMOTE_TAGS = "img, picture, source, video, audio, iframe, frame, frameset, object, embed, applet, link, base, form, input, button, select, textarea, svg, canvas, meta"
     private val REMOTE_STYLE = Regex("url\\s*\\(|@import", RegexOption.IGNORE_CASE)
+    private val STYLE_COMMENT = Regex("/\\*.*?\\*/", RegexOption.DOT_MATCHES_ALL)
+    private val STYLE_RULE = Regex("([^{}]+)\\{([^{}]*)\\}", RegexOption.DOT_MATCHES_ALL)
+    private val SMALL_SELECTOR = Regex("^[.#][a-z0-9_-]+$|^[a-z][a-z0-9_-]*(\\.[a-z0-9_-]+)?$", RegexOption.IGNORE_CASE)
+    private const val MAX_STYLE_RULES = 200
     private val FONT_SIZE = Regex("font-size\\s*:\\s*([^;!}]+)", RegexOption.IGNORE_CASE)
     private val FONT_SHORTHAND = Regex("(?:^|;)\\s*font\\s*:\\s*([^;!}]+)", RegexOption.IGNORE_CASE)
     private val FONT_SIZE_NUMBER = Regex("^([0-9]*\\.?[0-9]+)\\s*(px|pt|em|rem|%)?$", RegexOption.IGNORE_CASE)
@@ -134,13 +138,45 @@ object HtmlSanitizer {
 
     /** Turns small font hints into `<small>` before the cleaner strips styles and `<font>`. */
     private fun keepSmallText(dirty: Document) {
+        val small = linkedSetOf<Element>()
         for (element in dirty.select("[style]").toList()) {
             if (element.normalName().equals("small", ignoreCase = true)) continue
-            if (hasSmallFontSize(element.attr("style"))) wrapChildren(element, "small")
+            if (hasSmallFontSize(element.attr("style"))) small.add(element)
         }
         for (font in dirty.select("font[size]").toList()) {
-            if (font.attr("size").trim() in SMALL_FONT_SIZES) wrapChildren(font, "small")
+            if (font.attr("size").trim() in SMALL_FONT_SIZES) small.add(font)
         }
+        for (selectors in smallStyleSelectors(dirty)) {
+            for (selector in selectors) {
+                val elements = try {
+                    dirty.select(selector)
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                for (element in elements) {
+                    if (!element.normalName().equals("small", ignoreCase = true)) small.add(element)
+                }
+            }
+        }
+        for (element in small) wrapChildren(element, "small")
+    }
+
+    /** Simple class, id or tag rules with a small font size from embedded `<style>` blocks. */
+    private fun smallStyleSelectors(dirty: Document): List<List<String>> {
+        val out = mutableListOf<List<String>>()
+        for (style in dirty.select("style")) {
+            if (out.size >= MAX_STYLE_RULES) break
+            val css = style.data().replace(STYLE_COMMENT, " ")
+            for (match in STYLE_RULE.findAll(css)) {
+                if (out.size >= MAX_STYLE_RULES) break
+                if (!hasSmallFontSize(match.groupValues[2])) continue
+                val selectors = match.groupValues[1].split(',')
+                    .map { it.trim().lowercase() }
+                    .filter { it.length <= 80 && SMALL_SELECTOR.matches(it) }
+                if (selectors.isNotEmpty()) out += selectors
+            }
+        }
+        return out
     }
 
     private fun hasSmallFontSize(style: String): Boolean {

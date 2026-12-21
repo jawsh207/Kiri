@@ -104,7 +104,7 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_list ON messages(account_id, folder, date_millis)")
         db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_uid ON messages(account_id, folder, uid) WHERE uid IS NOT NULL")
         db.execSQL("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
-        db.version = 2
+        db.version = 3
     }
 
     // ---- Accounts ------------------------------------------------------------------------
@@ -427,11 +427,18 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
                 } finally {
                     database.endTransaction()
                 }
-            } else if (database.version < 2) {
+            } else if (database.version < 3) {
                 database.beginTransaction()
                 try {
-                    database.execSQL("ALTER TABLE messages ADD COLUMN remote_images TEXT NOT NULL DEFAULT ''")
-                    database.version = 2
+                    if (database.version < 2) {
+                        database.execSQL("ALTER TABLE messages ADD COLUMN remote_images TEXT NOT NULL DEFAULT ''")
+                    }
+                    // Version 3 cleaning keeps small footer hints and image placeholders.
+                    // Drop bodies cleaned by older versions so they load again on demand.
+                    database.execSQL(
+                        "UPDATE messages SET has_body = 0, has_html = 0, remote_blocked = 0, body_text = '', body_html = '', remote_images = '' WHERE folder = 'INBOX'",
+                    )
+                    database.version = 3
                     database.setTransactionSuccessful()
                 } finally {
                     database.endTransaction()

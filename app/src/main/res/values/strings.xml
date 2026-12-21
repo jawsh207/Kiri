@@ -95,7 +95,7 @@
     <string name="message_body_error">Could not load this message.</string>
     <string name="message_no_body">This message has no text.</string>
     <string name="message_too_large">This message is too large to load safely.</string>
-    <string name="remote_blocked_note">Remote images are blocked.</string>
+    <string name="remote_blocked_note">Remote content is blocked.</string>
     <string name="scripts_blocked_note">HTML was cleaned. Scripts are blocked.</string>
     <string name="show_remote_images">Show remote images</string>
     <string name="remote_images_loading">Loading images…</string>

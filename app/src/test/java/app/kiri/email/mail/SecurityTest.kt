@@ -106,6 +106,30 @@ class HtmlSanitizerTest {
     }
 
     @Test
+    fun keepsSmallTextFromStyleBlocks() {
+        val clean = HtmlSanitizer.sanitize(
+            "<style>.footer { font-size: 12px; color: #777 } #note { font-size: 0.8em } @media (max-width: 600px) { .small { font-size: 10px } }</style>" +
+                "<p>Body</p><div class=\"footer\">Class footer</div><span id=\"note\">Id note</span><p class=\"small\">Media small</p>" +
+                "<script>x()</script><img src=\"https://cdn.example/a.png\">",
+        )
+        assertTrue(clean.html.contains("<div><small>Class footer</small></div>"))
+        assertTrue(clean.html.contains("<span><small>Id note</small></span>"))
+        assertTrue(clean.html.contains("<p><small>Media small</small></p>"))
+        assertTrue(clean.remoteBlocked)
+        assertFalse(clean.html.contains("<style"))
+        assertFalse(clean.html.contains("font-size"))
+        assertFalse(clean.html.contains("<script"))
+    }
+
+    @Test
+    fun styleOnlyMessageIsNotMarkedAsRemote() {
+        val clean = HtmlSanitizer.sanitize("<style>.footer { font-size: 12px }</style><p class=\"footer\">Hi</p>")
+        assertFalse(clean.remoteBlocked)
+        assertTrue(clean.images.isEmpty())
+        assertTrue(clean.html.contains("<p><small>Hi</small></p>"))
+    }
+
+    @Test
     fun rendersSmallFooterSmallerThanBody() {
         val clean = HtmlSanitizer.sanitize("<p>Body text</p><div style=\"font-size:11px\">Footer text</div>")
         val annotated = renderMailHtml(clean.html, Color.Black, Color(0xFF666666), Color(0xFFEEEEEE), emptySet(), emptyList(), "[Image]") {}
