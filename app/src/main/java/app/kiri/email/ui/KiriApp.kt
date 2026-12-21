@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
@@ -87,8 +88,10 @@ object InboxRequest {
 fun KiriApp() {
     val context = LocalContext.current
     val secrets = (context.applicationContext as KiriApplication).container.secrets
-    val lockEnabled by secrets.lockEnabled.collectAsStateWithLifecycle()
-    val unlocked by secrets.unlocked.collectAsStateWithLifecycle()
+    // Plain collection keeps these current while the app is stopped, so the first frame
+    // after returning is already the lock screen instead of the last unlocked screen.
+    val lockEnabled by secrets.lockEnabled.collectAsState()
+    val unlocked by secrets.unlocked.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
     val activity = remember(context) { context.findActivity() }
     // Leaving the screen closes the vault, so the next open asks for the screen lock again.

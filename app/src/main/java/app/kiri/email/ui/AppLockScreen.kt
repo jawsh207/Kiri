@@ -82,7 +82,7 @@ internal fun authenticateWithDeviceLock(
     val executor = ContextCompat.getMainExecutor(activity)
     val callback = object : BiometricPrompt.AuthenticationCallback() {
         override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-            onResult(result.cryptoObject?.cipher ?: cipher)
+            onResult(result.cryptoObject?.cipher)
         }
 
         override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {

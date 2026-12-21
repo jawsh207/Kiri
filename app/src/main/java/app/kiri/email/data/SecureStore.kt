@@ -29,7 +29,7 @@ class SecureStore(context: Context) {
     private val context = context.applicationContext
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val random = SecureRandom()
-    private val _lockEnabled = MutableStateFlow(prefs.getBoolean(KEY_LOCK_ENABLED, false) || hasLockVault())
+    private val _lockEnabled = MutableStateFlow(hasLockVault())
     private val _unlocked = MutableStateFlow(false)
 
     /** True while app lock is on: Kiri must ask for the screen lock before showing mail. */
@@ -189,7 +189,6 @@ class SecureStore(context: Context) {
             val editor = prefs.edit()
                 .putString(KEY_WRAPPED_DEK, pack(iv, wrapped))
                 .putString(KEY_VAULT, vault)
-                .putBoolean(KEY_LOCK_ENABLED, true)
                 .remove(KEY_DATABASE)
             for (key in prefs.all.keys) {
                 if (key.startsWith(PREFIX_PASSWORD)) editor.remove(key)
@@ -249,7 +248,7 @@ class SecureStore(context: Context) {
                 editor.putString(key, legacyEncrypt(value))
             }
         }
-        editor.remove(KEY_WRAPPED_DEK).remove(KEY_VAULT).remove(KEY_LOCK_ENABLED)
+        editor.remove(KEY_WRAPPED_DEK).remove(KEY_VAULT)
         if (!editor.commit()) throw SecretException()
         runCatching { deleteKey(LOCK_KEY_ALIAS) }
         clearSession()
@@ -434,7 +433,6 @@ class SecureStore(context: Context) {
         const val PREFIX_PASSWORD = "password_"
         const val KEY_VAULT = "lock_vault"
         const val KEY_WRAPPED_DEK = "lock_wrapped_dek"
-        const val KEY_LOCK_ENABLED = "lock_enabled"
         const val LEGACY_KEY_ALIAS = "kiri_master_key_v1"
         const val LOCK_KEY_ALIAS = "kiri_lock_key_v1"
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
