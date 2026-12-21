@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -42,12 +43,16 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kiri.email.R
 import app.kiri.email.ui.KiriViewModel
+import app.kiri.email.ui.authenticateWithDeviceLock
 import app.kiri.email.ui.components.BackTopBar
 import app.kiri.email.ui.components.ListRow
 import app.kiri.email.ui.components.SEGMENT_GAP
 import app.kiri.email.ui.components.SectionHeader
 import app.kiri.email.ui.components.segmentShape
+import app.kiri.email.ui.findActivity
+import app.kiri.email.ui.hasSecureScreenLock
 import app.kiri.email.ui.syncStatusText
+import kotlinx.coroutines.launch
 
 /**
  * Settings in grouped cards, in the same style as Notes' Settings: the mailbox and sign out,
@@ -60,8 +65,12 @@ fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
     val account = ui.account ?: return
     val settings = ui.settings
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var confirmSignOut by remember { mutableStateOf(false) }
     var notifyDenied by remember { mutableStateOf(false) }
+    var confirmDisableLock by remember { mutableStateOf(false) }
+    var lockBusy by remember { mutableStateOf(false) }
+    var lockNotice by remember { mutableStateOf<Pair<Int, Int>?>(null) }
 
     fun notificationsAllowed(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -100,6 +109,83 @@ fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
         }.getOrNull().orEmpty()
+    }
+
+    val requestAppLockChange: (Boolean) -> Unit = { enabled ->
+        if (!lockBusy) {
+            if (!enabled) {
+                confirmDisableLock = true
+            } else if (!context.hasSecureScreenLock()) {
+                lockNotice = R.string.app_lock_no_screen_title to R.string.app_lock_no_screen_body
+            } else {
+                val host = context.findActivity()
+                if (host == null) {
+                    lockNotice = R.string.app_lock_failed_title to R.string.app_lock_failed_body
+                } else {
+                    lockBusy = true
+                    scope.launch {
+                        val cipher = runCatching { viewModel.newAppLockCipher() }.getOrNull()
+                        if (cipher == null) {
+                            lockBusy = false
+                            lockNotice = R.string.app_lock_failed_title to R.string.app_lock_failed_body
+                            return@launch
+                        }
+                        authenticateWithDeviceLock(
+                            activity = host,
+                            title = context.getString(R.string.app_lock_prompt_title),
+                            subtitle = context.getString(R.string.app_lock_prompt_subtitle),
+                            cipher = cipher,
+                        ) { unlockedCipher ->
+                            if (unlockedCipher == null) {
+                                lockBusy = false
+                                return@authenticateWithDeviceLock
+                            }
+                            scope.launch {
+                                val ok = viewModel.enableAppLock(unlockedCipher)
+                                lockBusy = false
+                                if (!ok) lockNotice = R.string.app_lock_failed_title to R.string.app_lock_failed_body
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (confirmDisableLock) {
+        AlertDialog(
+            onDismissRequest = { confirmDisableLock = false },
+            title = { Text(stringResource(R.string.app_lock_off_title)) },
+            text = { Text(stringResource(R.string.app_lock_off_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDisableLock = false
+                    lockBusy = true
+                    scope.launch {
+                        val ok = viewModel.disableAppLock()
+                        lockBusy = false
+                        if (!ok) lockNotice = R.string.app_lock_remove_failed_title to R.string.app_lock_remove_failed_body
+                    }
+                }) {
+                    Text(stringResource(R.string.app_lock_turn_off), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDisableLock = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
+
+    val notice = lockNotice
+    if (notice != null) {
+        AlertDialog(
+            onDismissRequest = { lockNotice = null },
+            title = { Text(stringResource(notice.first)) },
+            text = { Text(stringResource(notice.second)) },
+            confirmButton = {
+                TextButton(onClick = { lockNotice = null }) { Text(stringResource(R.string.ok)) }
+            },
+        )
     }
 
     if (confirmSignOut) {
@@ -218,9 +304,24 @@ fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
             item {
                 ListRow(
                     icon = Icons.Outlined.Lock,
+                    title = stringResource(R.string.security_app_lock_title),
+                    summary = stringResource(
+                        if (ui.appLock) R.string.security_app_lock_summary_on else R.string.security_app_lock_summary_off,
+                    ),
+                    shape = segmentShape(0, 5),
+                    onClick = { requestAppLockChange(!ui.appLock) },
+                    trailing = {
+                        Switch(checked = ui.appLock, onCheckedChange = requestAppLockChange, enabled = !lockBusy)
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+            item {
+                ListRow(
+                    icon = Icons.Outlined.Lock,
                     title = stringResource(R.string.security_storage_title),
                     summary = stringResource(R.string.security_storage_summary),
-                    shape = segmentShape(0, 4),
+                    shape = segmentShape(1, 5),
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
@@ -229,7 +330,7 @@ fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
                     icon = Icons.Outlined.Code,
                     title = stringResource(R.string.security_html_title),
                     summary = stringResource(R.string.security_html_summary),
-                    shape = segmentShape(1, 4),
+                    shape = segmentShape(2, 5),
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
@@ -238,7 +339,7 @@ fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
                     icon = Icons.Outlined.Lock,
                     title = stringResource(R.string.security_tls_title),
                     summary = stringResource(R.string.security_tls_summary),
-                    shape = segmentShape(2, 4),
+                    shape = segmentShape(3, 5),
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
@@ -247,7 +348,7 @@ fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
                     icon = Icons.Outlined.CloudOff,
                     title = stringResource(R.string.security_gms_title),
                     summary = stringResource(R.string.security_gms_summary),
-                    shape = segmentShape(3, 4),
+                    shape = segmentShape(4, 5),
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }

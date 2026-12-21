@@ -55,6 +55,8 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
         return try {
             val settings = container.settings.settings.first()
             if (!settings.backgroundSync) return Result.success()
+            // With app lock on, the Keystore key cannot be used until the user unlocks Kiri.
+            if (container.secrets.isLockEnabled() && !container.secrets.isUnlocked()) return Result.success()
             val account = withContext(Dispatchers.IO) { container.repository.accounts().firstOrNull() }
                 ?: return Result.success()
             val outcome = withContext(Dispatchers.IO) { container.repository.syncInbox(account.id) }

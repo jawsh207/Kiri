@@ -43,7 +43,10 @@ other push service.
   on the network type you choose. Notifications are optional, off by default, and never show
   the sender, subject or body.
 - **Settings.** Account details, sign out, background sync, unmetered networks only, new-mail
-  notifications, last sync time, and a short security summary.
+  notifications, last sync time, app lock, and a short security summary.
+- **App lock.** Off by default. Turn it on in Settings to ask for the phone's screen lock or
+  fingerprint each time Kiri opens and unlocks saved mail. Background sync pauses while Kiri
+  is locked.
 
 ### Not in 0.1.0 yet
 
@@ -55,7 +58,7 @@ other push service.
 - **Star action** is not added yet; star flags from the server are only shown.
 - **No offline outbox.** Sent mail is sent right away. Drafts saved by other mail apps show
   in the Drafts folder but are read-only here.
-- **One account**, no app lock or biometric unlock yet.
+- **One account.**
 - **No UnifiedPush.** This is on purpose: background sync is WorkManager only.
 
 ## Security design
@@ -63,6 +66,7 @@ other push service.
 | Area | What Kiri does |
 | --- | --- |
 | Storage | SQLCipher encrypts the whole database. Its random 256-bit passphrase and each account password are wrapped with a non-exportable AES-256-GCM key in Android Keystore. `PRAGMA secure_delete` and `cipher_memory_security` are on. |
+| App lock | Off by default. When on, all secrets move to one vault encrypted with a random data key. That data key is wrapped by a second Keystore key that needs the phone's screen lock or a fingerprint for every use (auth-per-use). Kiri asks for it each time it opens and when it returns from the background. Leaving the screen closes the vault and clears the data key from memory, and background sync waits until Kiri is unlocked. Turning app lock off moves secrets back to the normal key. |
 | Backups | `allowBackup=false`, no cloud backup, no device transfer, no Android Auto Backup rules that include data. |
 | Connections | IMAP over implicit TLS or STARTTLS; SMTP over implicit TLS or STARTTLS. TLS 1.3/1.2 only. Hostname checked. Release builds trust system CAs only; dev builds also trust user-installed CAs so a local test server can be used. Credentials are sent only after TLS is active. |
 | HTML | Drawn in a locked WebView with JavaScript off, file access off, cookies off and no cache. Jsoup removes scripts, frames, objects, forms, event attributes, unsafe links, CSS imports, trackers and tracking pixels; safe styles, tables and layout stay. Every request is blocked except HTTPS images on the message's allowlist, and those load only after the user taps **Show remote images** near the sender card. The app fetches allowed images itself, rejects redirects to URLs not on the allowlist, requires an image content type, and caps each image at 4 MB. Links open only after a tap and only for `http`, `https` and `mailto`. |
@@ -72,7 +76,7 @@ other push service.
 | Input | Header values are cleaned and encoded. Addresses are validated. SMTP RCPT uses envelope addresses, so Bcc never appears in headers. |
 | Limits | Every header, line, literal, part, MIME depth, body and database list has a size cap. |
 | Build | Release builds use R8 with resource shrinking. No Google Play services, Firebase, FCM, Play Integrity, Crashlytics or trackers. |
-| Permissions | Kiri asks for `INTERNET`, `ACCESS_NETWORK_STATE` and (optional) `POST_NOTIFICATIONS` only. WorkManager's library adds `WAKE_LOCK`, `RECEIVE_BOOT_COMPLETED` and `FOREGROUND_SERVICE` so scheduled sync can run and restart after a reboot, plus a signature-level `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`. |
+| Permissions | Kiri asks for `INTERNET`, `ACCESS_NETWORK_STATE`, `USE_BIOMETRIC` (install-time, for the app lock prompt; it gives no access to biometric data) and (optional) `POST_NOTIFICATIONS` only. WorkManager's library adds `WAKE_LOCK`, `RECEIVE_BOOT_COMPLETED` and `FOREGROUND_SERVICE` so scheduled sync can run and restart after a reboot, plus a signature-level `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`. |
 
 There is no logging of mail content or passwords. SQLCipher's logger is set to a no-op target.
 Secrets are never written to Compose saved state.

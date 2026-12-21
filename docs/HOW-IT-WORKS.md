@@ -23,8 +23,9 @@ Google service: no Google sign-in, no Firebase, no push service.
 | Inbox, Folders and Sent | Search pill (with settings) and search field, grouped message cards, pull to refresh, New message button, searchable folder list, multi-select actions | `ui/home/HomeScreen.kt` |
 | Message | Subject, sender, recipients, date, cleaned body, Reply, Reply all, Archive, Delete and Move | `ui/message/MessageScreen.kt` |
 | Compose | To, Cc, Bcc, subject, body; Send; discard check | `ui/compose/ComposeScreen.kt` |
-| Settings | Account, sign out, WorkManager sync choices, notifications, last sync, security summary, version | `ui/settings/SettingsScreen.kt` |
-| App shell | Loading, storage error, welcome or signed-in screens, back stack, link handling | `ui/KiriApp.kt` |
+| Settings | Account, sign out, WorkManager sync choices, notifications, last sync, app lock, security summary, version | `ui/settings/SettingsScreen.kt` |
+| App lock | Covers the app while the vault is closed and asks for the phone's screen lock or fingerprint | `ui/AppLockScreen.kt` |
+| App shell | Loading, lock gate, storage error, welcome or signed-in screens, back stack, link handling | `ui/KiriApp.kt` |
 
 Shared pieces are in `ui/components/`: grouped cards and shapes (`Lists.kt`, `TopBars.kt`),
 the search pill and search field (`SearchPill.kt`), message rows and avatars (`MailRow.kt`),
@@ -37,7 +38,7 @@ WebView (`MailHtmlView.kt`). Colours and Google Sans Flex are in
 | Job | File |
 | --- | --- |
 | Shared objects, WorkManager worker, scheduler and notification | `background/SyncWorker.kt` |
-| Keystore wrapping for the database key and account passwords | `data/SecureStore.kt` |
+| Keystore wrapping for the database key and account passwords; app lock vault and device-bound lock key | `data/SecureStore.kt` |
 | Encrypted SQLCipher database and its queries | `data/KiriDatabase.kt` |
 | Sync, load, send, sign in and sign out | `data/MailRepository.kt` |
 | User settings and last sync result (DataStore) | `data/Settings.kt` |
@@ -62,6 +63,20 @@ app storage. The database passphrase is created the same way. Both are left out 
 backup because `allowBackup` is false and the data extraction rules exclude everything.
 
 OAuth sign-in is not in this version. Use an app password from your provider.
+
+## App lock
+
+App lock is off by default. Turn it on in Settings; the same screen lock or fingerprint
+prompt confirms the change. When it is on, all secrets move into one vault encrypted with a
+random data key. That data key is wrapped by a second Android Keystore key that needs the
+phone's screen lock or a fingerprint for every use. The old non-auth key is deleted.
+
+Each time Kiri opens, or returns from the background, a lock screen asks for the screen lock
+or fingerprint before the vault opens and before the database is read. Leaving the screen
+closes the vault and clears the data key from memory. Background sync waits quietly while
+Kiri is locked. Turning app lock off asks for confirmation, moves the secrets back to the
+normal Keystore key and deletes the lock key. A rotation or a theme change does not lock the
+app.
 
 ## Sync and background work
 
@@ -179,6 +194,7 @@ again.
 | Internet | IMAP and SMTP connections |
 | Network state | WorkManager waits for the network type you choose |
 | Notifications | Optional; asked only when you turn on new-mail notifications |
+| Biometric | Install-time permission for the app lock screen lock/fingerprint prompt; gives no access to biometric data |
 | Wake lock, receive boot completed, foreground service | Added by the WorkManager library, not by Kiri's own code, so a scheduled sync can run and be rescheduled after a reboot |
 | Dynamic receiver permission (signature level) | Added by AndroidX; only this app's signed copy can send it |
 

@@ -26,6 +26,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -37,8 +38,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.kiri.email.KiriApplication
 import app.kiri.email.R
 import app.kiri.email.data.ComposeSeed
 import app.kiri.email.mail.HtmlSanitizer
@@ -79,7 +84,33 @@ object InboxRequest {
  * going forward and back out going back, as in Notes and Contacts.
  */
 @Composable
-fun KiriApp(viewModel: KiriViewModel = viewModel()) {
+fun KiriApp() {
+    val context = LocalContext.current
+    val secrets = (context.applicationContext as KiriApplication).container.secrets
+    val lockEnabled by secrets.lockEnabled.collectAsStateWithLifecycle()
+    val unlocked by secrets.unlocked.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val activity = remember(context) { context.findActivity() }
+    // Leaving the screen closes the vault, so the next open asks for the screen lock again.
+    // A rotation recreates the activity and must not lock the app.
+    DisposableEffect(lifecycleOwner, secrets) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && secrets.isLockEnabled() && activity?.isChangingConfigurations != true) {
+                secrets.lock()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    if (lockEnabled && !unlocked) {
+        AppLockScreen(secrets)
+    } else {
+        KiriContent()
+    }
+}
+
+@Composable
+private fun KiriContent(viewModel: KiriViewModel = viewModel()) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     when {
         ui.booting -> Scaffold { padding ->

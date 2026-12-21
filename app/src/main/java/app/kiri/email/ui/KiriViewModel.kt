@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import javax.crypto.Cipher
 
 /** Everything the main screens show. Screens with local input keep it in their own state. */
 data class KiriUiState(
@@ -46,6 +47,7 @@ data class KiriUiState(
     val query: String = "",
     val addingAccount: Boolean = false,
     val addAccountError: String? = null,
+    val appLock: Boolean = false,
 )
 
 /**
@@ -74,6 +76,9 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update { it.copy(settings = settings) }
                 if (_ui.value.account != null) SyncScheduler.schedule(app, settings)
             }
+        }
+        viewModelScope.launch {
+            container.secrets.lockEnabled.collect { enabled -> _ui.update { it.copy(appLock = enabled) } }
         }
         viewModelScope.launch { boot() }
     }
@@ -451,5 +456,24 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setNotifyNewMail(enabled: Boolean) {
         viewModelScope.launch { container.settings.setNotifyNewMail(enabled) }
+    }
+
+    /** A cipher that wraps the new app-lock data key. The screen lock prompt must authorize it. */
+    suspend fun newAppLockCipher(): Cipher = io { container.secrets.newLockEncryptCipher() }
+
+    /** Moves all secrets under the device-locked Keystore key. */
+    suspend fun enableAppLock(cipher: Cipher): Boolean = io {
+        runCatching {
+            container.secrets.enableLock(cipher)
+            true
+        }.getOrDefault(false)
+    }
+
+    /** Moves all secrets back to the normal key and removes app lock. */
+    suspend fun disableAppLock(): Boolean = io {
+        runCatching {
+            container.secrets.disableLock()
+            true
+        }.getOrDefault(false)
     }
 }
