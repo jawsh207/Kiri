@@ -1,5 +1,6 @@
 package app.kiri.email.ui.components
 
+import android.content.Context
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Archive
@@ -11,6 +12,7 @@ import androidx.compose.material.icons.outlined.Report
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import app.kiri.email.R
 import app.kiri.email.data.Folder
@@ -26,9 +28,11 @@ private fun standardLabelRes(folder: Folder): Int? = when (folder.key) {
     else -> null
 }
 
+fun Folder.title(context: Context): String =
+    standardLabelRes(this)?.let { context.getString(it) } ?: title ?: key
+
 @Composable
-fun Folder.title(): String =
-    standardLabelRes(this)?.let { stringResource(it) } ?: title ?: key
+fun Folder.title(): String = title(LocalContext.current)
 
 fun Folder.icon(): ImageVector = when (key) {
     Folder.Inbox.key -> Icons.Outlined.Inbox

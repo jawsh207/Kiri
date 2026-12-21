@@ -29,8 +29,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Everything the main screens show. Screens with local input keep it in their own state. */
@@ -65,7 +63,6 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingSync: Pair<String, Folder>? = null
     private var syncJob: Job? = null
     private var syncGeneration = 0
-    private val draftMutex = Mutex()
     private var draftUploadJob: Job? = null
     private var pendingDraftUpload: Pair<String, String>? = null
 
@@ -222,8 +219,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         if (!active) {
             searchJob?.cancel()
             _ui.update { it.copy(searchActive = false, query = "") }
-            viewModelScope.launch { loadMessages() }
-        } else if (!_ui.value.showFolderList) {
+            if (!_ui.value.showFolderList) viewModelScope.launch { loadMessages() }
+        } else {
             _ui.update { it.copy(searchActive = true) }
         }
     }
@@ -232,6 +229,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         val clean = text.replace('\n', ' ').take(120)
         _ui.update { it.copy(query = clean) }
         searchJob?.cancel()
+        if (_ui.value.showFolderList) return
         searchJob = viewModelScope.launch {
             delay(140)
             loadMessages()
@@ -325,22 +323,19 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         return message
     }
 
-    /** Saves or updates a local draft. Draft saves and deletes run one at a time. */
+    /** Saves or updates a local draft, then uploads it in the background. */
     suspend fun saveDraft(draftId: String, seed: ComposeSeed): Result<String> {
         val account = _ui.value.account ?: return Result.failure(MailException(MailErrorKind.NotConfigured))
-        val result = draftMutex.withLock {
-            try {
-                val id = io { container.repository.saveDraft(account.id, draftId, seed) }
-                loadMessages()
-                Result.success(id)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                Result.failure(error)
-            }
+        return try {
+            val id = io { container.repository.saveDraft(account.id, draftId, seed) }
+            loadMessages()
+            scheduleDraftUpload(account.id, draftId)
+            Result.success(id)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Result.failure(error)
         }
-        if (result.isSuccess) scheduleDraftUpload(account.id, draftId)
-        return result
     }
 
     /** Uploads the latest draft state in the background; failures keep the draft for retry. */
@@ -351,15 +346,13 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             while (true) {
                 val next = pendingDraftUpload ?: break
                 pendingDraftUpload = null
-                draftMutex.withLock {
-                    try {
-                        io { container.repository.uploadDraft(next.first, next.second) }
-                        loadMessages()
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (_: Exception) {
-                        // The local draft is safe; the Drafts sync retries the upload.
-                    }
+                try {
+                    io { container.repository.uploadDraft(next.first, next.second) }
+                    loadMessages()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    // The local draft is safe; the Drafts sync retries the upload.
                 }
             }
         }
@@ -371,15 +364,13 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     /** Removes a local draft from the Drafts folder. */
     suspend fun deleteDraft(id: String) {
         val account = _ui.value.account ?: return
-        draftMutex.withLock {
-            try {
-                io { container.repository.deleteDraft(account.id, id) }
-                loadMessages()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                // A draft that is already gone needs no error.
-            }
+        try {
+            io { container.repository.deleteDraft(account.id, id) }
+            loadMessages()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // A draft that is already gone needs no error.
         }
     }
 
@@ -389,8 +380,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Deletes messages (server mail goes to Trash; mail in Trash is removed for good). */
-    suspend fun deleteMessages(ids: List<String>): Result<Unit> = draftMutex.withLock {
-        applyAction { accountId -> container.repository.deleteMessages(accountId, ids) }
+    suspend fun deleteMessages(ids: List<String>): Result<Unit> = applyAction { accountId ->
+        container.repository.deleteMessages(accountId, ids)
     }
 
     /** Moves messages to another server folder. */

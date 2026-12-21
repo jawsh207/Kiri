@@ -51,13 +51,15 @@ data class LocalSent(
 /** A local draft row and its link to the uploaded copy in the server Drafts folder. */
 data class LocalDraftRecord(
     val id: String,
-    val accountId: String,
     val seed: ComposeSeed,
     val messageId: String,
     val dateMillis: Long,
     val serverUid: Long?,
     val dirty: Boolean,
 )
+
+private const val DRAFT_COLUMNS =
+    "id, to_addrs, cc_addrs, bcc_addrs, subject, body_text, in_reply_to, refs, message_id, date_millis, draft_uid, draft_dirty"
 
 /**
  * The encrypted local store. SQLCipher encrypts the whole file with a random key that is
@@ -373,73 +375,98 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
 
     /** All local drafts for an account, with their server copy links. */
     @Synchronized
-    fun localDrafts(accountId: String): List<LocalDraftRecord> {
+    fun localDrafts(accountId: String): List<LocalDraftRecord> = readLocalDrafts(
+        "SELECT $DRAFT_COLUMNS FROM messages WHERE account_id = ? AND folder = ? AND uid IS NULL ORDER BY date_millis DESC, id DESC",
+        arrayOf(accountId, Folder.Drafts.key),
+    )
+
+    @Synchronized
+    fun localDraft(accountId: String, id: String): LocalDraftRecord? = readLocalDrafts(
+        "SELECT $DRAFT_COLUMNS FROM messages WHERE account_id = ? AND id = ? AND folder = ? AND uid IS NULL LIMIT 1",
+        arrayOf(accountId, id, Folder.Drafts.key),
+    ).firstOrNull()
+
+    private fun readLocalDrafts(sql: String, args: Array<String>): List<LocalDraftRecord> {
         val out = mutableListOf<LocalDraftRecord>()
-        db.rawQuery(
-            "SELECT id, account_id, to_addrs, cc_addrs, bcc_addrs, subject, body_text, in_reply_to, refs, message_id, date_millis, draft_uid, draft_dirty " +
-                "FROM messages WHERE account_id = ? AND folder = ? AND uid IS NULL ORDER BY date_millis DESC, id DESC",
-            arrayOf(accountId, Folder.Drafts.key),
-        ).use { cursor ->
-            while (cursor.moveToNext()) out += cursor.toLocalDraft()
+        db.rawQuery(sql, args).use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getString(0)
+                out += LocalDraftRecord(
+                    id = id,
+                    seed = ComposeSeed(
+                        to = cursor.getString(1),
+                        cc = cursor.getString(2),
+                        bcc = cursor.getString(3),
+                        subject = cursor.getString(4),
+                        body = cursor.getString(5),
+                        inReplyTo = cursor.getString(6),
+                        references = cursor.getString(7),
+                        draftId = id,
+                    ),
+                    messageId = cursor.getString(8),
+                    dateMillis = cursor.getLong(9),
+                    serverUid = if (cursor.isNull(10)) null else cursor.getLong(10),
+                    dirty = cursor.getInt(11) != 0,
+                )
+            }
         }
         return out
     }
 
+    /** Marks a draft uploaded; a save that happened during the upload keeps it dirty. */
     @Synchronized
-    fun localDraft(accountId: String, id: String): LocalDraftRecord? {
-        db.rawQuery(
-            "SELECT id, account_id, to_addrs, cc_addrs, bcc_addrs, subject, body_text, in_reply_to, refs, message_id, date_millis, draft_uid, draft_dirty " +
-                "FROM messages WHERE account_id = ? AND id = ? AND folder = ? AND uid IS NULL",
-            arrayOf(accountId, id, Folder.Drafts.key),
-        ).use { cursor ->
-            return if (cursor.moveToFirst()) cursor.toLocalDraft() else null
+    fun setDraftUploaded(accountId: String, id: String, expectedDateMillis: Long, serverUid: Long) {
+        db.execSQL(
+            "UPDATE messages SET draft_uid = ?, draft_dirty = CASE WHEN date_millis = ? THEN 0 ELSE 1 END " +
+                "WHERE account_id = ? AND id = ? AND folder = ? AND uid IS NULL",
+            arrayOf<Any?>(serverUid, expectedDateMillis, accountId, id, Folder.Drafts.key),
+        )
+    }
+
+    /** Links a server copy and marks the draft for upload only if it matches the sync snapshot. */
+    @Synchronized
+    fun updateDraftLink(
+        accountId: String,
+        id: String,
+        expectedDateMillis: Long,
+        expectedDirty: Boolean,
+        expectedServerUid: Long?,
+        serverUid: Long?,
+    ) {
+        db.execSQL(
+            "UPDATE messages SET draft_uid = ?, draft_dirty = 1 " +
+                "WHERE account_id = ? AND id = ? AND folder = ? AND uid IS NULL " +
+                "AND date_millis = ? AND draft_dirty = ? AND draft_uid IS ?",
+            arrayOf<Any?>(
+                serverUid,
+                accountId,
+                id,
+                Folder.Drafts.key,
+                expectedDateMillis,
+                if (expectedDirty) 1 else 0,
+                expectedServerUid,
+            ),
+        )
+    }
+
+    /** Removes cached server Drafts rows that belong to deleted local drafts. */
+    @Synchronized
+    fun deleteServerDraftCopies(accountId: String, messageIds: List<String>) {
+        for (messageId in messageIds) {
+            db.delete(
+                "messages",
+                "account_id = ? AND folder = ? AND uid IS NOT NULL AND lower(message_id) = lower(?)",
+                arrayOf(accountId, Folder.Drafts.key, messageId),
+            )
         }
     }
 
-    private fun Cursor.toLocalDraft(): LocalDraftRecord {
-        val id = getString(0)
-        val accountId = getString(1)
-        return LocalDraftRecord(
-            id = id,
-            accountId = accountId,
-            seed = ComposeSeed(
-                to = getString(2),
-                cc = getString(3),
-                bcc = getString(4),
-                subject = getString(5),
-                body = getString(6),
-                inReplyTo = getString(7),
-                references = getString(8),
-                draftId = id,
-            ),
-            messageId = getString(9),
-            dateMillis = getLong(10),
-            serverUid = if (isNull(11)) null else getLong(11),
-            dirty = getInt(12) != 0,
-        )
-    }
-
+    /** Clears all server links after a Drafts folder reset so drafts upload a fresh copy. */
     @Synchronized
-    fun setDraftUploaded(accountId: String, id: String, serverUid: Long) {
+    fun resetDraftLinks(accountId: String) {
         db.execSQL(
-            "UPDATE messages SET draft_uid = ?, draft_dirty = 0 WHERE account_id = ? AND id = ? AND folder = ? AND uid IS NULL",
-            arrayOf<Any?>(serverUid, accountId, id, Folder.Drafts.key),
-        )
-    }
-
-    @Synchronized
-    fun setDraftLink(accountId: String, id: String, serverUid: Long?, dirty: Boolean) {
-        db.execSQL(
-            "UPDATE messages SET draft_uid = ?, draft_dirty = ? WHERE account_id = ? AND id = ? AND folder = ? AND uid IS NULL",
-            arrayOf<Any?>(serverUid, if (dirty) 1 else 0, accountId, id, Folder.Drafts.key),
-        )
-    }
-
-    @Synchronized
-    fun setDraftDirty(accountId: String, id: String) {
-        db.execSQL(
-            "UPDATE messages SET draft_dirty = 1 WHERE account_id = ? AND id = ? AND folder = ? AND uid IS NULL",
-            arrayOf<Any?>(accountId, id, Folder.Drafts.key),
+            "UPDATE messages SET draft_uid = NULL, draft_dirty = 1 WHERE account_id = ? AND folder = ? AND uid IS NULL",
+            arrayOf<Any?>(accountId, Folder.Drafts.key),
         )
     }
 

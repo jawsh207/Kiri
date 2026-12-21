@@ -32,9 +32,7 @@ import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -85,10 +83,11 @@ import java.time.Instant
 import java.time.ZoneId
 
 /**
- * The main screen: a pinned search pill (turning into a search field when tapped) with sync
- * and settings buttons, three bottom tabs (Inbox, Folders, Sent), a New message button, pull
- * to refresh, and the message list under Today, Yesterday and Earlier. Long press or a tap on
- * a sender image starts multi-select for Archive, Delete and Move.
+ * The main screen: a pinned search pill (turning into a search field when tapped) with a
+ * settings button, three bottom tabs (Inbox, Folders, Sent), a New message button, pull to
+ * refresh, and the message list under Today, Yesterday and Earlier. Search also filters the
+ * folder list. Long press or a tap on a sender image starts multi-select for Archive, Delete
+ * and Move.
  */
 @Composable
 fun HomeScreen(
@@ -125,12 +124,11 @@ fun HomeScreen(
             else -> viewModel.selectFolder(Folder.Inbox)
         }
     }
-    val placeholder = if (folder == Folder.Inbox) {
-        stringResource(R.string.search_inbox)
-    } else if (folder == Folder.Sent) {
-        stringResource(R.string.search_sent)
-    } else {
-        stringResource(R.string.search_folder, folder.title())
+    val placeholder = when {
+        ui.showFolderList -> stringResource(R.string.search_folders)
+        folder == Folder.Inbox -> stringResource(R.string.search_inbox)
+        folder == Folder.Sent -> stringResource(R.string.search_sent)
+        else -> stringResource(R.string.search_folder, folder.title())
     }
     val selectedSummaries = ui.messages.filter { it.id in selectedIds }
     val canServerMove = selectedSummaries.isNotEmpty() && selectedSummaries.all { it.uid != null && !it.folder.isLocalOnly }
@@ -166,11 +164,6 @@ fun HomeScreen(
                         onArchive = { runAction { viewModel.archiveMessages(selectedIds.toList()) } },
                         onDelete = { runAction { viewModel.deleteMessages(selectedIds.toList()) } },
                         onMove = { showMoveDialog = true },
-                    )
-                    ui.showFolderList -> FolderListTopBar(
-                        syncing = ui.syncing,
-                        onSync = viewModel::refresh,
-                        onOpenSettings = onOpenSettings,
                     )
                     ui.searchActive -> SearchField(
                         value = ui.query,
@@ -251,18 +244,34 @@ fun HomeScreen(
                     }
                 }
                 if (ui.showFolderList) {
+                    val words = ui.query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                    val shownFolders = if (words.isEmpty()) ui.folders else ui.folders.filter { target ->
+                        val label = target.title(context).lowercase()
+                        words.all { label.contains(it) }
+                    }
                     item(key = "folders-top") { Spacer(Modifier.height(8.dp)) }
-                    itemsIndexed(
-                        items = ui.folders,
-                        key = { _, item -> "folder:${item.key}" },
-                    ) { index, target ->
-                        ListRow(
-                            icon = target.icon(),
-                            title = target.title(),
-                            shape = segmentShape(index, ui.folders.size),
-                            onClick = { viewModel.selectFolder(target) },
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                        )
+                    if (shownFolders.isEmpty()) {
+                        item(key = "folders-empty") {
+                            EmptyState(
+                                icon = Icons.Outlined.Search,
+                                title = stringResource(R.string.no_results_title),
+                                body = stringResource(R.string.no_results_body),
+                                modifier = Modifier.padding(top = 32.dp),
+                            )
+                        }
+                    } else {
+                        itemsIndexed(
+                            items = shownFolders,
+                            key = { _, item -> "folder:${item.key}" },
+                        ) { index, target ->
+                            ListRow(
+                                icon = target.icon(),
+                                title = target.title(),
+                                shape = segmentShape(index, shownFolders.size),
+                                onClick = { viewModel.selectFolder(target) },
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                        }
                     }
                 } else if (ui.messages.isEmpty()) {
                     item(key = "empty") {
@@ -373,35 +382,6 @@ private fun SelectionTopBar(
             IconButton(onClick = onMove, enabled = !busy) {
                 Icon(Icons.Outlined.DriveFileMove, stringResource(R.string.move))
             }
-        }
-    }
-}
-
-@Composable
-private fun FolderListTopBar(
-    syncing: Boolean,
-    onSync: () -> Unit,
-    onOpenSettings: () -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
-            .height(64.dp).padding(start = 16.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            stringResource(R.string.folders_title),
-            style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.weight(1f),
-        )
-        IconButton(onClick = onSync, enabled = !syncing) {
-            if (syncing) {
-                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-            } else {
-                Icon(Icons.Rounded.Refresh, stringResource(R.string.sync_now))
-            }
-        }
-        IconButton(onClick = onOpenSettings) {
-            Icon(Icons.Rounded.Settings, stringResource(R.string.settings))
         }
     }
 }

@@ -20,7 +20,7 @@ Google service: no Google sign-in, no Firebase, no push service.
 | --- | --- | --- |
 | Welcome | Explains the three main points and opens the account form | `ui/setup/SetupScreen.kt` |
 | Add account | Email, app password, display name, IMAP and SMTP servers; checks both sign-ins | `ui/setup/SetupScreen.kt` |
-| Inbox, Folders and Sent | Search pill, sync and settings buttons, grouped message cards, pull to refresh, New message button, folder list, multi-select actions | `ui/home/HomeScreen.kt` |
+| Inbox, Folders and Sent | Search pill (with settings) and search field, grouped message cards, pull to refresh, New message button, searchable folder list, multi-select actions | `ui/home/HomeScreen.kt` |
 | Message | Subject, sender, recipients, date, cleaned body, Reply, Reply all, Archive, Delete and Move | `ui/message/MessageScreen.kt` |
 | Compose | To, Cc, Bcc, subject, body; Send; discard check | `ui/compose/ComposeScreen.kt` |
 | Settings | Account, sign out, WorkManager sync choices, notifications, last sync, security summary, version | `ui/settings/SettingsScreen.kt` |
@@ -135,11 +135,16 @@ Back. Tapping a local draft opens it in Compose with To, Cc, Bcc, Subject, Body 
 headers. Each local draft also has a copy in the server Drafts folder. Kiri appends it with
 `(\Draft \Seen)` and stores the server UID from APPENDUID (or from
 `UID SEARCH HEADER Message-ID` when APPENDUID is missing). When the draft changes, Kiri
-deletes the old server UID and appends the new copy with the same stable Message-ID. When a
-draft is sent or deleted, Kiri deletes the server copy too. Failed uploads and deletions stay
-marked in the local database and retry on the next save or sync. Local drafts are kept when
-server mail syncs or resets, and their uploaded copies are hidden from the server list. If
-the server has no Drafts folder, local drafts still work on the phone.
+appends the new copy first, finds old copies by the stable Message-ID, and deletes them after
+the append succeeds. A failed upload leaves the old copy and keeps the draft marked dirty.
+When a draft is sent or deleted, Kiri queues its Message-ID for server deletion before the
+local row is removed, then deletes matching server copies. Failed uploads and deletions stay
+marked in the local database and retry on a save or sync. Pending deletions run before a
+Drafts sync reads headers, so deleted drafts do not come back as server drafts. Local drafts
+are kept when server mail syncs or resets, and their uploaded copies are hidden from the
+server list. A Drafts UIDVALIDITY change clears server links and uploads fresh copies because
+old UIDs now mean different messages. If the server has no Drafts folder, local drafts still
+work on the phone.
 
 Kiri sends through SMTP over TLS with AUTH PLAIN or AUTH LOGIN. It only sends credentials
 after TLS is active. On success the message is saved in the local Sent folder; Kiri then
@@ -157,7 +162,7 @@ The SQLCipher file `kiri.db` holds three tables:
   upload or link repair).
 - `meta`: the first-sync baseline flag, the last seen UIDVALIDITY for each folder, discovered
   server folder paths, the folder list shown in the Folders tab, and queued server draft
-  deletions when the server was unreachable.
+  deletion Message-IDs when the server was unreachable.
 
 The database uses `PRAGMA secure_delete = ON` so deleted rows are overwritten, and
 `PRAGMA cipher_memory_security = ON` to reduce secrets in swap. SQLCipher's own logging is

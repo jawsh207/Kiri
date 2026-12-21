@@ -37,7 +37,8 @@ other push service.
   blocked until you tap **Show remote images** near the sender card; only allowed HTTPS
   images load. Links work only after a tap and only for `http`, `https` and `mailto`.
 - **Search.** Finds words in the sender, recipients, subject and preview of cached mail.
-- **Pull to refresh.** Refreshes the current folder when you pull down or tap the sync button.
+  On the Folders tab, the same search bar filters the folder list by name.
+- **Pull to refresh.** Refreshes the current folder when you pull down.
 - **Background sync.** WorkManager asks Android's JobScheduler to sync about every 15 minutes
   on the network type you choose. Notifications are optional, off by default, and never show
   the sender, subject or body.
