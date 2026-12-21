@@ -31,9 +31,6 @@ data class IncomingHeader(
     val sizeBytes: Long,
 )
 
-/** A cached inbox row: its server UID and whether its body is already stored. */
-data class CachedUid(val uid: Long, val hasBody: Boolean)
-
 /** A sent message kept only on this phone (also appended to the server's Sent folder). */
 data class LocalSent(
     val accountId: String,
@@ -199,13 +196,13 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
 
     // ---- Inbox sync ----------------------------------------------------------------------
 
+    /** Server UID to whether its body is already stored. */
     @Synchronized
-    fun cachedUids(accountId: String, folder: Folder): Map<Long, CachedUid> {
-        val out = LinkedHashMap<Long, CachedUid>()
+    fun cachedUids(accountId: String, folder: Folder): Map<Long, Boolean> {
+        val out = LinkedHashMap<Long, Boolean>()
         db.rawQuery("SELECT uid, has_body FROM messages WHERE account_id = ? AND folder = ? AND uid IS NOT NULL", arrayOf(accountId, folder.key)).use { cursor ->
             while (cursor.moveToNext()) {
-                val uid = cursor.getLong(0)
-                out[uid] = CachedUid(uid, cursor.getInt(1) != 0)
+                out[cursor.getLong(0)] = cursor.getInt(1) != 0
             }
         }
         return out
@@ -255,10 +252,10 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
     }
 
     @Synchronized
-    fun updateBody(id: String, preview: String, hasHtml: Boolean, remoteBlocked: Boolean, bodyText: String, bodyHtml: String, remoteImages: String) {
+    fun updateBody(id: String, preview: String, bodyText: String, bodyHtml: String, remoteImages: String) {
         db.execSQL(
-            "UPDATE messages SET body_text = ?, body_html = ?, remote_images = ?, has_body = 1, has_html = ?, remote_blocked = ?, preview = ? WHERE id = ?",
-            arrayOf<Any?>(bodyText, bodyHtml, remoteImages, if (hasHtml) 1 else 0, if (remoteBlocked) 1 else 0, preview, id),
+            "UPDATE messages SET body_text = ?, body_html = ?, remote_images = ?, has_body = 1, preview = ? WHERE id = ?",
+            arrayOf<Any?>(bodyText, bodyHtml, remoteImages, preview, id),
         )
     }
 
@@ -498,7 +495,7 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
     // ---- Reading -------------------------------------------------------------------------
 
     private val summaryColumns =
-        "id, account_id, folder, uid, from_name, from_address, to_addrs, cc_addrs, subject, preview, date_millis, read, starred, has_body, has_html, remote_blocked, message_id, in_reply_to, refs, size_bytes"
+        "id, account_id, folder, uid, from_name, from_address, to_addrs, cc_addrs, subject, preview, date_millis, read, starred, has_body, message_id, in_reply_to, refs, size_bytes"
 
     /**
      * Lists messages newest first. [query] matches sender, recipients, subject or preview text,
@@ -563,8 +560,6 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
         read = getInt(getColumnIndexOrThrow("read")) != 0,
         starred = getInt(getColumnIndexOrThrow("starred")) != 0,
         hasBody = getInt(getColumnIndexOrThrow("has_body")) != 0,
-        hasHtml = getInt(getColumnIndexOrThrow("has_html")) != 0,
-        remoteBlocked = getInt(getColumnIndexOrThrow("remote_blocked")) != 0,
         messageId = getString(getColumnIndexOrThrow("message_id")),
         inReplyTo = getString(getColumnIndexOrThrow("in_reply_to")),
         references = getString(getColumnIndexOrThrow("refs")),

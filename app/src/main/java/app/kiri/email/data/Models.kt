@@ -86,8 +86,6 @@ data class MessageSummary(
     val read: Boolean,
     val starred: Boolean,
     val hasBody: Boolean,
-    val hasHtml: Boolean,
-    val remoteBlocked: Boolean,
     val messageId: String,
     val inReplyTo: String,
     val references: String,

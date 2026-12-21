@@ -121,7 +121,6 @@
     <string name="scripts_blocked_note">Scripts, trackers and forms were removed.</string>
     <string name="show_remote_images">Show remote images</string>
     <string name="link_failed">No app found to open this link.</string>
-    <string name="message_reply_label">On %1$s, %2$s wrote:</string>
 
     <!-- Compose -->
     <string name="compose_title">New message</string>
@@ -134,7 +133,6 @@
     <string name="field_body">Write your message</string>
     <string name="error_recipients">Enter at least one valid email address in To, Cc or Bcc.</string>
     <string name="error_address">Check the email addresses. Separate them with commas.</string>
-    <string name="error_send">Could not send this message. Check your connection and try again.</string>
 
     <!-- Settings -->
     <string name="settings_title">Settings</string>

@@ -27,6 +27,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -41,15 +43,14 @@ import app.kiri.email.ui.listTime
 @Composable
 fun InitialAvatar(name: String, address: String, size: Dp = 44.dp, onClick: (() -> Unit)? = null) {
     val scheme = MaterialTheme.colorScheme
-    val palettes = listOf(
-        scheme.primaryContainer to scheme.onPrimaryContainer,
-        scheme.secondaryContainer to scheme.onSecondaryContainer,
-        scheme.tertiaryContainer to scheme.onTertiaryContainer,
-        scheme.surfaceContainerHighest to scheme.onSurfaceVariant,
-    )
     val key = address.lowercase().ifBlank { name.lowercase() }
-    val pick = if (key.isEmpty()) 0 else (key.sumOf { it.code } % palettes.size)
-    val (background, foreground) = palettes[pick]
+    val pick = if (key.isEmpty()) 0 else (key.sumOf { it.code } % 4)
+    val (background, foreground) = when (pick) {
+        0 -> scheme.primaryContainer to scheme.onPrimaryContainer
+        1 -> scheme.secondaryContainer to scheme.onSecondaryContainer
+        2 -> scheme.tertiaryContainer to scheme.onTertiaryContainer
+        else -> scheme.surfaceContainerHighest to scheme.onSurfaceVariant
+    }
     val letter = (name.trim().firstOrNull() ?: address.firstOrNull() ?: '?').uppercaseChar().toString()
     Box(
         Modifier.size(size).clip(CircleShape).background(background).then(
@@ -91,6 +92,7 @@ fun MailRow(
     val avatarName = if (outgoing) message.to else message.fromName
     val avatarAddress = if (outgoing) message.to else message.fromAddress
     val unread = !message.read
+    val unreadLabel = stringResource(R.string.unread)
     val bodyWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal
     val rowModifier = modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick)
     Surface(shape = shape, color = if (selected) scheme.secondaryContainer else scheme.surfaceBright, modifier = rowModifier) {
@@ -138,7 +140,10 @@ fun MailRow(
                     }
                     if (unread) {
                         Spacer(Modifier.width(6.dp))
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(scheme.primary))
+                        Box(
+                            Modifier.size(8.dp).clip(CircleShape).background(scheme.primary)
+                                .semantics { contentDescription = unreadLabel },
+                        )
                     }
                 }
                 if (message.preview.isNotBlank()) {

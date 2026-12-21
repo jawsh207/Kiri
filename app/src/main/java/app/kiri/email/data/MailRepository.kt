@@ -31,6 +31,8 @@ class MailRepository(
     private val db: KiriDatabase,
     private val secrets: SecureStore,
 ) {
+    /** Serializes server folder changes across sync, delete and move, so a sync cannot bring a deleted row back. */
+    private val folderMutex = Mutex()
     /** Serializes draft uploads and server draft deletions across sync and compose. */
     private val draftSyncMutex = Mutex()
     private val draftQueueLock = Any()
@@ -102,8 +104,6 @@ class MailRepository(
 
     suspend fun messages(accountId: String, folder: Folder, query: String): List<MessageSummary> =
         withContext(Dispatchers.IO) { db.messages(accountId, folder, query) }
-
-    suspend fun summary(messageId: String): MessageSummary? = withContext(Dispatchers.IO) { db.summary(messageId) }
 
     private fun folderMetaKey(accountId: String, folder: Folder): String = "folder_${accountId}_${folder.key}"
 
@@ -188,18 +188,22 @@ class MailRepository(
 
     /** Syncs the Inbox with the server and counts new mail for notifications. */
     suspend fun syncInbox(accountId: String): SyncOutcome = withContext(Dispatchers.IO) {
-        val outcome = syncFolderInternal(accountId, Folder.Inbox, notify = true)
-        syncDraftCopies(accountId)
-        outcome
+        folderMutex.withLock {
+            val outcome = syncFolderInternal(accountId, Folder.Inbox, notify = true)
+            syncDraftCopies(accountId)
+            outcome
+        }
     }
 
     /** Syncs one folder with the server. A missing server folder is empty, not an error. */
     suspend fun syncFolder(accountId: String, folder: Folder): SyncOutcome = withContext(Dispatchers.IO) {
         if (folder.isLocalOnly) return@withContext SyncOutcome(0)
-        if (folder == Folder.Drafts) draftSyncMutex.withLock { processPendingDraftDeletesLocked(accountId) }
-        val outcome = syncFolderInternal(accountId, folder, notify = folder == Folder.Inbox)
-        syncDraftCopies(accountId)
-        outcome
+        folderMutex.withLock {
+            if (folder == Folder.Drafts) draftSyncMutex.withLock { processPendingDraftDeletesLocked(accountId) }
+            val outcome = syncFolderInternal(accountId, folder, notify = folder == Folder.Inbox)
+            syncDraftCopies(accountId)
+            outcome
+        }
     }
 
     private fun syncFolderInternal(accountId: String, folder: Folder, notify: Boolean): SyncOutcome {
@@ -311,7 +315,7 @@ class MailRepository(
                 if (hiddenUids.isNotEmpty()) db.deleteFolderUids(account.id, folder, hiddenUids.toList())
                 db.upsertHeaders(rows)
 
-                val haveBody = cached.filterValues { it.hasBody }.keys
+                val haveBody = cached.filterValues { it }.keys
                 val rowUids = rows.mapTo(HashSet()) { it.uid }
                 val dateByUid = rows.associate { it.uid to it.dateMillis }
                 val candidates = fetched
@@ -397,13 +401,13 @@ class MailRepository(
 
     /** Moves messages to Archive. */
     suspend fun archiveMessages(accountId: String, ids: List<String>) = withContext(Dispatchers.IO) {
-        moveServerMessages(accountId, ids, Folder.Archive)
+        folderMutex.withLock { moveServerMessages(accountId, ids, Folder.Archive) }
     }
 
     /** Moves messages to another server folder. User-made folders work the same way. */
     suspend fun moveMessages(accountId: String, ids: List<String>, target: Folder) = withContext(Dispatchers.IO) {
         if (target.isLocalOnly || target == Folder.Outbox) throw MailException(MailErrorKind.Protocol)
-        moveServerMessages(accountId, ids, target)
+        folderMutex.withLock { moveServerMessages(accountId, ids, target) }
     }
 
     /**
@@ -412,7 +416,8 @@ class MailRepository(
      * phone.
      */
     suspend fun deleteMessages(accountId: String, ids: List<String>) = withContext(Dispatchers.IO) {
-        draftSyncMutex.withLock {
+        folderMutex.withLock {
+            draftSyncMutex.withLock {
             val wanted = ids.toSet()
             val summaries = wanted.mapNotNull { db.summary(it) }.filter { it.accountId == accountId }
             if (summaries.isEmpty()) return@withLock
@@ -447,6 +452,7 @@ class MailRepository(
                 }
             }
             db.deleteMessages(accountId, server.map { it.id })
+            }
         }
     }
 
@@ -528,13 +534,15 @@ class MailRepository(
 
     /** Removes a local draft and its copy in the server Drafts folder. */
     suspend fun deleteDraft(accountId: String, id: String) = withContext(Dispatchers.IO) {
-        draftSyncMutex.withLock {
-            val key = db.localDraft(accountId, id)?.messageId?.takeIf { it.isNotBlank() }
-            if (key != null) queueDraftDeletes(accountId, listOf(key))
-            db.deleteLocalDraft(accountId, id)
-            if (key != null && removeServerDrafts(accountId, listOf(key))) {
-                removePendingDraftDeletes(accountId, listOf(key))
-                db.deleteServerDraftCopies(accountId, listOf(key))
+        folderMutex.withLock {
+            draftSyncMutex.withLock {
+                val key = db.localDraft(accountId, id)?.messageId?.takeIf { it.isNotBlank() }
+                if (key != null) queueDraftDeletes(accountId, listOf(key))
+                db.deleteLocalDraft(accountId, id)
+                if (key != null && removeServerDrafts(accountId, listOf(key))) {
+                    removePendingDraftDeletes(accountId, listOf(key))
+                    db.deleteServerDraftCopies(accountId, listOf(key))
+                }
             }
         }
     }
@@ -545,7 +553,7 @@ class MailRepository(
      * A missing Drafts folder or a network error leaves the draft dirty for a later retry.
      */
     suspend fun uploadDraft(accountId: String, draftId: String) = withContext(Dispatchers.IO) {
-        draftSyncMutex.withLock { uploadDraftLocked(accountId, draftId) }
+        folderMutex.withLock { draftSyncMutex.withLock { uploadDraftLocked(accountId, draftId) } }
     }
 
     private fun uploadDraftLocked(accountId: String, draftId: String) {
@@ -673,8 +681,6 @@ class MailRepository(
             db.updateBody(
                 id = id,
                 preview = parsed.content.preview,
-                hasHtml = parsed.content.html.isNotBlank(),
-                remoteBlocked = parsed.content.remoteBlocked,
                 bodyText = parsed.content.text,
                 bodyHtml = parsed.content.html,
                 remoteImages = RemoteImages.encode(parsed.content.images),

@@ -102,7 +102,7 @@ class HtmlSanitizerTest {
         val url = "https://cdn.example/b.png"
         assertEquals(listOf(RemoteImage(url, "Pic")), clean.images)
         assertTrue(clean.html.contains("src=\"$url\""))
-        assertTrue(HtmlSanitizer.isSafeImageUrl("https://CDN.Example:443/a.png"))
+        assertEquals("https://cdn.example/a.png", HtmlSanitizer.canonicalImageUrl("https://CDN.Example:443/a.png"))
         assertTrue(HtmlSanitizer.isAllowedImageRequest("GET", "https://CDN.Example:443/a/../b.png#x", true, setOf(url)))
         assertFalse(HtmlSanitizer.isAllowedImageRequest("GET", url, false, setOf(url)))
         assertFalse(HtmlSanitizer.isAllowedImageRequest("POST", url, true, setOf(url)))
@@ -175,10 +175,10 @@ class HtmlSanitizerTest {
         val encoded = RemoteImages.encode(list)
         assertEquals(listOf(list[0].copy(alt = "Logo one"), list[1]), RemoteImages.decode(encoded))
         assertEquals(emptyList<RemoteImage>(), RemoteImages.decode("http://plain.example/a.png\tNo\nhttps://cdn.example/c.png"))
-        assertTrue(HtmlSanitizer.isSafeImageUrl("https://cdn.example/a.png"))
-        assertFalse(HtmlSanitizer.isSafeImageUrl("http://cdn.example/a.png"))
-        assertFalse(HtmlSanitizer.isSafeImageUrl("https://u:p@cdn.example/a.png"))
-        assertFalse(HtmlSanitizer.isSafeImageUrl("https://"))
+        assertNotNull(HtmlSanitizer.canonicalImageUrl("https://cdn.example/a.png"))
+        assertNull(HtmlSanitizer.canonicalImageUrl("http://cdn.example/a.png"))
+        assertNull(HtmlSanitizer.canonicalImageUrl("https://u:p@cdn.example/a.png"))
+        assertNull(HtmlSanitizer.canonicalImageUrl("https://"))
     }
 
     @Test
@@ -223,7 +223,7 @@ class AddressesTest {
         )
         assertEquals(listOf("Doe, Jane", "", "", "", "Bob"), list.map { it.name })
         assertEquals(listOf("jane@example.com", "a@example.com", "b@example.com", "c@example.com", "bob@example.com"), list.map { it.address })
-        assertEquals("Doe, Jane <jane@example.com>", list.first().format())
+        assertEquals("\"Doe, Jane\" <jane@example.com>", list.first().format())
         assertEquals("c@example.com", list[3].format())
         assertTrue(Addresses.parseList("not an address, also bad").isEmpty())
         assertTrue(Addresses.parseList("").isEmpty())
@@ -273,9 +273,11 @@ class ImapWireTest {
             "* LIST (\\HasNoChildren \\Sent) \"/\" \"Sent Items\"",
             "* LIST (\\HasNoChildren \\Drafts) \"/\" Drafts",
         )
-        assertEquals("Sent Items", ImapWire.sentFolderFromList(lines))
-        assertNull(ImapWire.sentFolderFromList(listOf("* LIST (\\HasNoChildren) \"/\" \"INBOX\"")))
         val boxes = ImapWire.parseMailboxes(lines)
+        assertEquals("Sent Items", ImapWire.specialFolders(boxes)[app.kiri.email.data.Folder.Sent])
+        assertNull(
+            ImapWire.specialFolders(ImapWire.parseMailboxes(listOf("* LIST (\\HasNoChildren) \"/\" \"INBOX\"")))[app.kiri.email.data.Folder.Sent],
+        )
         assertEquals(listOf("INBOX", "Sent Items", "Drafts"), boxes.map { it.name })
         assertTrue(boxes[1].flags.contains("\\SENT"))
         assertTrue(boxes[2].flags.contains("\\DRAFTS"))
@@ -396,7 +398,7 @@ class ReplyAndPresetsTest {
                 id = "m", accountId = "id", folder = folder, uid = 1L,
                 fromName = fromName, fromAddress = from, to = to, cc = cc,
                 subject = "Plan", preview = "", dateMillis = 1_750_156_200_000L, read = true, starred = false,
-                hasBody = true, hasHtml = false, remoteBlocked = false,
+                hasBody = true,
                 messageId = "<m@example.com>", inReplyTo = "", references = "<root@example.com>",
                 sizeBytes = 10,
             ),

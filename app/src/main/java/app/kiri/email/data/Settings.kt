@@ -19,7 +19,6 @@ data class AppSettings(
     val backgroundSync: Boolean = true,
     val wifiOnly: Boolean = false,
     val notifyNewMail: Boolean = false,
-    val lastSyncAt: Long = 0L,
     val lastSuccessAt: Long = 0L,
     val lastSyncError: String? = null,
 )
@@ -34,7 +33,6 @@ class SettingsStore(context: Context) {
                 backgroundSync = values[BACKGROUND] ?: true,
                 wifiOnly = values[WIFI_ONLY] ?: false,
                 notifyNewMail = values[NOTIFY] ?: false,
-                lastSyncAt = values[LAST_SYNC_AT] ?: 0L,
                 lastSuccessAt = values[LAST_SUCCESS_AT] ?: 0L,
                 lastSyncError = values[LAST_ERROR],
             )
@@ -56,7 +54,6 @@ class SettingsStore(context: Context) {
     suspend fun setSyncResult(ok: Boolean, error: String?) {
         val now = System.currentTimeMillis()
         context.settingsDataStore.edit { values ->
-            values[LAST_SYNC_AT] = now
             if (ok) {
                 values[LAST_SUCCESS_AT] = now
                 values.remove(LAST_ERROR)
@@ -69,7 +66,6 @@ class SettingsStore(context: Context) {
     /** Removes the last sync result, for example when the account signs out. */
     suspend fun clearSyncResult() {
         context.settingsDataStore.edit { values ->
-            values.remove(LAST_SYNC_AT)
             values.remove(LAST_SUCCESS_AT)
             values.remove(LAST_ERROR)
         }
@@ -79,7 +75,6 @@ class SettingsStore(context: Context) {
         val BACKGROUND = booleanPreferencesKey("background_sync")
         val WIFI_ONLY = booleanPreferencesKey("wifi_only")
         val NOTIFY = booleanPreferencesKey("notify_new_mail")
-        val LAST_SYNC_AT = longPreferencesKey("last_sync_at")
         val LAST_SUCCESS_AT = longPreferencesKey("last_success_at")
         val LAST_ERROR = stringPreferencesKey("last_sync_error")
     }

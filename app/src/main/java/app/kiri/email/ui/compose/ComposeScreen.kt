@@ -100,17 +100,24 @@ fun ComposeScreen(
     val dirty = to != seed.to || cc != seed.cc || bcc != seed.bcc || subject != seed.subject || body != seed.body
     val requestBack: () -> Unit = {
         if (!sending && !leaving) {
-            if (!dirty) {
+            // A saved new draft cleared back to empty is not dirty, but must still be removed.
+            if (!dirty && !(hasDraft && !hasContent())) {
                 onBack()
             } else {
                 leaving = true
                 scope.launch {
                     if (hasContent()) {
-                        viewModel.saveDraft(draftKey, seedForSave())
-                            .onSuccess { leaving = false; onBack() }
-                            .onFailure { leaving = false; error = context.getString(mailErrorRes(it)) }
+                        if (!dirty) {
+                            leaving = false
+                            onBack()
+                        } else {
+                            viewModel.saveDraft(draftKey, seedForSave())
+                                .onSuccess { hasDraft = true; leaving = false; onBack() }
+                                .onFailure { leaving = false; error = context.getString(mailErrorRes(it)) }
+                        }
                     } else {
                         if (hasDraft) viewModel.deleteDraft(draftKey)
+                        hasDraft = false
                         leaving = false
                         onBack()
                     }
@@ -123,10 +130,12 @@ fun ComposeScreen(
 
     // Save as the user types, after a short pause. Empty drafts are removed instead.
     LaunchedEffect(to, cc, bcc, subject, body, sending, leaving) {
-        if (sending || leaving || !dirty) return@LaunchedEffect
+        if (sending || leaving) return@LaunchedEffect
+        val needsDelete = !hasContent() && hasDraft
+        if (!dirty && !needsDelete) return@LaunchedEffect
         delay(900)
         if (hasContent()) {
-            viewModel.saveDraft(draftKey, seedForSave()).onSuccess { hasDraft = true }
+            if (dirty) viewModel.saveDraft(draftKey, seedForSave()).onSuccess { hasDraft = true }
         } else if (hasDraft) {
             viewModel.deleteDraft(draftKey)
             hasDraft = false
@@ -159,13 +168,18 @@ fun ComposeScreen(
         )
         scope.launch {
             // Keep a draft copy if sending fails. Sends and deletes use the same draft key.
-            viewModel.saveDraft(draftKey, seedForSave())
+            if (viewModel.saveDraft(draftKey, seedForSave()).isSuccess) hasDraft = true
             val result = viewModel.send(draft)
-            sending = false
             result.onSuccess {
+                // Keep sending on until the draft is gone, so a second tap cannot send again.
                 viewModel.deleteDraft(draftKey)
+                hasDraft = false
+                sending = false
                 onSent()
-            }.onFailure { error = context.getString(mailErrorRes(it)) }
+            }.onFailure {
+                sending = false
+                error = context.getString(mailErrorRes(it))
+            }
         }
     }
 

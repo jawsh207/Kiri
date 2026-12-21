@@ -42,7 +42,7 @@ class ImapClientTest {
             val sentCopy = "Subject: Re: Hello there\r\n\r\nMy reply\r\n.Leading dot line\r\n".toByteArray(Charsets.ISO_8859_1)
             ImapClient(account, password, TestTls.sockets()).use { imap ->
                 imap.connect()
-                assertEquals("Sent Items", imap.findSentFolder())
+                assertTrue(imap.listMailboxes().any { it.name == "Sent Items" })
 
                 val info = imap.select("INBOX")
                 assertEquals(3, info.exists)
@@ -198,7 +198,7 @@ class ImapClientTest {
             val account = TestTls.account("localhost", server.port, TlsMode.Implicit)
             ImapClient(account, password, TestTls.sockets()).use { imap ->
                 imap.connect()
-                val folders = imap.findFolders()
+                val folders = ImapWire.specialFolders(imap.listMailboxes())
                 assertEquals("Sent Items", folders[app.kiri.email.data.Folder.Sent])
                 assertEquals("Archive", folders[app.kiri.email.data.Folder.Archive])
                 assertEquals("Drafts", folders[app.kiri.email.data.Folder.Drafts])

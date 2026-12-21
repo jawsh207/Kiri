@@ -70,7 +70,6 @@ private class MailWebView(context: Context) : WebView(context) {
     init {
         settings.javaScriptEnabled = false
         settings.domStorageEnabled = false
-        settings.databaseEnabled = false
         settings.allowFileAccess = false
         settings.allowContentAccess = false
         settings.javaScriptCanOpenWindowsAutomatically = false

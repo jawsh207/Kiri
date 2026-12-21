@@ -1,5 +1,6 @@
 package app.kiri.email.ui.setup
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.MutableTransitionState
@@ -307,6 +308,9 @@ private fun AddAccountScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
             ),
         )
     }
+
+    // System Back returns to the welcome screen; while checking servers it does nothing.
+    BackHandler { if (!busy) onBack() }
 
     Scaffold(topBar = { BackTopBar(stringResource(R.string.add_account_title), onBack = { if (!busy) onBack() }) }) { padding ->
         Column(

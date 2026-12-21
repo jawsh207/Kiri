@@ -2,6 +2,7 @@ package app.kiri.email.mail
 
 import app.kiri.email.data.Account
 import app.kiri.email.data.ComposeSeed
+import app.kiri.email.data.Folder
 import app.kiri.email.data.FullMessage
 import java.net.URI
 import java.net.URLDecoder
@@ -18,7 +19,7 @@ object Reply {
     fun seed(message: FullMessage, account: Account, all: Boolean): ComposeSeed {
         val summary = message.summary
         val me = account.email.lowercase(Locale.US)
-        val sentByMe = summary.folder == app.kiri.email.data.Folder.Sent
+        val sentByMe = summary.folder == Folder.Sent
         val toList = Addresses.parseList(summary.to)
         val ccList = Addresses.parseList(summary.cc)
         // A reply to your own Sent copy goes to its recipients, not back to you.

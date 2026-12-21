@@ -165,9 +165,6 @@ object HtmlSanitizer {
         return "https://$hostPart$portPart$path$query"
     }
 
-    /** True only for absolute https image links without credentials or control characters. */
-    fun isSafeImageUrl(raw: String): Boolean = canonicalImageUrl(raw) != null
-
     /** True only for a GET to an allowed https image after the user taps Show remote images. */
     fun isAllowedImageRequest(
         method: String,

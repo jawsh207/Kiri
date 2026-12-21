@@ -1,8 +1,10 @@
 package app.kiri.email.ui.settings
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -73,6 +75,11 @@ fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
             notifyDenied = true
         }
     }
+    val openNotificationSettings: () -> Unit = {
+        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        runCatching { context.startActivity(intent) }
+    }
     val onNotifyChange: (Boolean) -> Unit = { enabled ->
         when {
             !enabled -> {
@@ -83,6 +90,7 @@ fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
                 notifyDenied = false
                 viewModel.setNotifyNewMail(true)
             }
+            notifyDenied -> openNotificationSettings()
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             else -> viewModel.setNotifyNewMail(true)
         }

@@ -2,8 +2,14 @@ package app.kiri.email.mail
 
 /** One mailbox: an address and, when the header had one, a display name. */
 data class MailAddress(val name: String, val address: String) {
-    /** "Name <address>", or just the address when there is no name. */
-    fun format(): String = if (name.isBlank()) address else "$name <$address>"
+    /** "Name <address>", or just the address when there is no name. Special names are quoted. */
+    fun format(): String {
+        if (name.isBlank()) return address
+        val needsQuote = name.contains("=?") || name.any { it in "()<>[]:;@\\,.\"" }
+        if (!needsQuote) return "$name <$address>"
+        val quoted = name.replace("\\", "\\\\").replace("\"", "\\\"")
+        return "\"$quoted\" <$address>"
+    }
 }
 
 /** Reads, checks and writes email addresses for headers and the compose fields. */

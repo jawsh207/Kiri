@@ -1,5 +1,7 @@
 package app.kiri.email.mail
 
+import app.kiri.email.data.Folder
+
 /** The metadata part of one FETCH response. */
 data class FetchMeta(
     val uid: Long,
@@ -64,16 +66,12 @@ object ImapWire {
         return out
     }
 
-    /** Finds the special-use `\Sent` mailbox in LIST responses, or null when there is none. */
-    fun sentFolderFromList(lines: List<String>): String? =
-        parseMailboxes(lines).firstOrNull { box -> box.flags.any { it.equals("\\Sent", ignoreCase = true) } }?.name
-
     /**
      * Maps standard app folders to server mailbox names. Special-use flags win. Fallback
      * names match only the exact name or an INBOX child like "INBOX.Sent", so a user folder
      * such as "Work/Archive" is not taken for the system Archive.
      */
-    fun specialFolders(boxes: List<MailboxInfo>): Map<app.kiri.email.data.Folder, String> {
+    fun specialFolders(boxes: List<MailboxInfo>): Map<Folder, String> {
         val roleFlags = listOf("\\Sent", "\\Archive", "\\All", "\\Drafts", "\\Junk", "\\Trash")
         fun hasRoleFlag(box: MailboxInfo): Boolean =
             box.flags.any { flag -> roleFlags.any { it.equals(flag, ignoreCase = true) } }
@@ -89,12 +87,12 @@ object ImapWire {
             }
             return boxes.firstOrNull { box -> !hasRoleFlag(box) && names.any { matchesName(box.name, it) } }?.name
         }
-        val out = linkedMapOf<app.kiri.email.data.Folder, String>()
-        pick(listOf("Sent", "Sent Items", "Sent Messages"), "\\Sent")?.let { out[app.kiri.email.data.Folder.Sent] = it }
-        pick(listOf("Archive", "Archives", "All Mail"), "\\Archive", "\\All")?.let { out[app.kiri.email.data.Folder.Archive] = it }
-        pick(listOf("Drafts"), "\\Drafts")?.let { out[app.kiri.email.data.Folder.Drafts] = it }
-        pick(listOf("Spam", "Junk", "Junk Email", "Bulk Mail"), "\\Junk")?.let { out[app.kiri.email.data.Folder.Spam] = it }
-        pick(listOf("Trash", "Bin", "Deleted", "Deleted Items"), "\\Trash")?.let { out[app.kiri.email.data.Folder.Trash] = it }
+        val out = linkedMapOf<Folder, String>()
+        pick(listOf("Sent", "Sent Items", "Sent Messages"), "\\Sent")?.let { out[Folder.Sent] = it }
+        pick(listOf("Archive", "Archives", "All Mail"), "\\Archive", "\\All")?.let { out[Folder.Archive] = it }
+        pick(listOf("Drafts"), "\\Drafts")?.let { out[Folder.Drafts] = it }
+        pick(listOf("Spam", "Junk", "Junk Email", "Bulk Mail"), "\\Junk")?.let { out[Folder.Spam] = it }
+        pick(listOf("Trash", "Bin", "Deleted", "Deleted Items"), "\\Trash")?.let { out[Folder.Trash] = it }
         return out
     }
 

@@ -179,10 +179,10 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                     val next = pendingSync
                     pendingSync = null
                     val state = _ui.value
-                    val stillWanted = next != null && state.account?.id == accountId && (
-                        if (state.showFolderList) next.second == Folder.Inbox else state.folder == next.second
-                    )
-                    if (stillWanted && next != null) {
+                    if (next != null && state.account?.id == accountId && (
+                            if (state.showFolderList) next.second == Folder.Inbox else state.folder == next.second
+                        )
+                    ) {
                         // Keep the sync indicator on while the queued folder syncs.
                         requestSync(next.first, next.second)
                     } else {

@@ -1,7 +1,6 @@
 package app.kiri.email.mail
 
 import app.kiri.email.data.Account
-import app.kiri.email.data.Folder
 import app.kiri.email.data.TlsMode
 import java.io.BufferedInputStream
 import java.io.Closeable
@@ -71,20 +70,11 @@ class ImapClient(
         }
     }
 
-    /** Lists the special-use Sent mailbox, falling back to "Sent". */
-    fun findSentFolder(): String = findFolders()[Folder.Sent] ?: "Sent"
-
     /** All mailboxes from LIST, including folders made by the user. */
     fun listMailboxes(): List<MailboxInfo> {
         val lines = command("LIST \"\" \"*\"").untagged.map { it.text }
         return ImapWire.parseMailboxes(lines)
     }
-
-    /**
-     * Finds server mailboxes for the app folders. Special-use flags win; common English names
-     * are the fallback. Missing mailboxes are left out of the map.
-     */
-    fun findFolders(): Map<Folder, String> = ImapWire.specialFolders(listMailboxes())
 
     fun select(folder: String): SelectInfo =
         selectOrNull(folder) ?: throw MailException(MailErrorKind.Protocol)

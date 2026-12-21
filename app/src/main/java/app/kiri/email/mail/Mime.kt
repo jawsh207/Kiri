@@ -488,8 +488,8 @@ object MimeParser {
         else -> -1
     }
 
-    /** Splits a multipart body at lines `--boundary` and `--boundary--`. */
-    fun splitMultipart(body: ByteArray, boundary: String): List<ByteArray> {
+    /** Splits a multipart body at lines `--boundary` and `--boundary--`, up to [MAX_PARTS]. */
+    private fun splitMultipart(body: ByteArray, boundary: String): List<ByteArray> {
         val delimiter = "--$boundary".toByteArray(Charsets.ISO_8859_1)
         val closing = "--$boundary--".toByteArray(Charsets.ISO_8859_1)
         val parts = mutableListOf<ByteArray>()
@@ -514,7 +514,10 @@ object MimeParser {
                     } else if (end >= partStart + 1 && body[end - 1] == 10.toByte()) {
                         end -= 1
                     }
-                    if (end >= partStart) parts += body.copyOfRange(partStart, end)
+                    if (end >= partStart) {
+                        parts += body.copyOfRange(partStart, end)
+                        if (parts.size >= MAX_PARTS) return parts
+                    }
                 }
                 if (isClosing) {
                     partStart = -1
@@ -525,7 +528,7 @@ object MimeParser {
             if (lineEnd >= body.size) break
             pos = next
         }
-        if (partStart in 0 until body.size) parts += body.copyOfRange(partStart, body.size)
+        if (partStart in 0 until body.size && parts.size < MAX_PARTS) parts += body.copyOfRange(partStart, body.size)
         return parts
     }
 
