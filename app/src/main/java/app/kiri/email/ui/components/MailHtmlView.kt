@@ -64,7 +64,6 @@ private class MailWebView(context: Context) : WebView(context) {
     private var allowedUrls: Set<String> = emptySet()
     private val userAgent: String
     private var lastHtml: String? = null
-    private var lastAllow = false
     private var lastUrls: Set<String> = emptySet()
 
     init {
@@ -119,9 +118,8 @@ private class MailWebView(context: Context) : WebView(context) {
         allowImages = allow
         allowedUrls = urls
         settings.blockNetworkImage = !allow
-        if (html == lastHtml && allow == lastAllow && urls == lastUrls) return
+        if (html == lastHtml && urls == lastUrls) return
         lastHtml = html
-        lastAllow = allow
         lastUrls = urls
         loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
     }
