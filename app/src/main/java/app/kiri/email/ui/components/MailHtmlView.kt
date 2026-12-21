@@ -62,6 +62,7 @@ private class MailWebView(context: Context) : WebView(context) {
 
     @Volatile
     private var allowedUrls: Set<String> = emptySet()
+    private val userAgent: String
     private var lastHtml: String? = null
     private var lastAllow = false
     private var lastUrls: Set<String> = emptySet()
@@ -84,6 +85,7 @@ private class MailWebView(context: Context) : WebView(context) {
         settings.loadWithOverviewMode = false
         settings.builtInZoomControls = false
         settings.displayZoomControls = false
+        userAgent = settings.userAgentString.orEmpty()
         overScrollMode = View.OVER_SCROLL_NEVER
         isVerticalScrollBarEnabled = false
         isHorizontalScrollBarEnabled = false
@@ -128,7 +130,6 @@ private class MailWebView(context: Context) : WebView(context) {
     private fun fetchAllowedImage(startUrl: String, urls: Set<String>): WebResourceResponse? {
         var current = startUrl
         var redirects = 0
-        val userAgent = settings.userAgentString
         while (true) {
             val connection = try {
                 URL(current).openConnection() as? HttpsURLConnection
@@ -142,7 +143,7 @@ private class MailWebView(context: Context) : WebView(context) {
                 connection.requestMethod = "GET"
                 connection.setRequestProperty("Accept", "image/*")
                 connection.setRequestProperty("Cache-Control", "no-cache")
-                if (!userAgent.isNullOrBlank()) connection.setRequestProperty("User-Agent", userAgent)
+                if (userAgent.isNotBlank()) connection.setRequestProperty("User-Agent", userAgent)
                 val code = connection.responseCode
                 if (code in 300..399) {
                     val location = connection.getHeaderField("Location")
