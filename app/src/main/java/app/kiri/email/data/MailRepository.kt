@@ -8,6 +8,7 @@ import app.kiri.email.mail.MailErrorKind
 import app.kiri.email.mail.MailException
 import app.kiri.email.mail.MimeParser
 import app.kiri.email.mail.OutgoingMail
+import app.kiri.email.mail.RemoteImages
 import app.kiri.email.mail.SmtpClient
 import app.kiri.email.mail.networkCall
 import kotlinx.coroutines.Dispatchers
@@ -273,6 +274,7 @@ class MailRepository(
                 remoteBlocked = parsed.content.remoteBlocked,
                 bodyText = parsed.content.text,
                 bodyHtml = parsed.content.html,
+                remoteImages = RemoteImages.encode(parsed.content.images),
             )
         }
     }

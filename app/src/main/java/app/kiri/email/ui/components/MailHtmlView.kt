@@ -1,5 +1,11 @@
 package app.kiri.email.ui.components
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -8,8 +14,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
@@ -19,7 +31,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.kiri.email.R
 import app.kiri.email.mail.HtmlSanitizer
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
@@ -28,25 +44,71 @@ import org.jsoup.nodes.TextNode
 
 /**
  * Draws cleaned mail HTML with native Compose text. There is no WebView and no JavaScript.
- * Headings, lists, quotes, tables, bold, italics, underline, strike-through, code and links
- * are kept. Links are clickable only after a tap and go through [onOpenLink], which checks
- * the scheme again. The HTML must already have passed [HtmlSanitizer].
+ * Headings, lists, quotes, tables, bold, italics, underline, strike-through, code, small text
+ * and links are kept. Blocked images show a small placeholder until the user loads them; loaded
+ * images are drawn inline with [InlineTextContent]. Links are clickable only after a tap and go
+ * through [onOpenLink], which checks the scheme again. The HTML must already have passed
+ * [HtmlSanitizer].
  */
 @Composable
-fun MailHtmlView(html: String, onOpenLink: (String) -> Unit, modifier: Modifier = Modifier) {
+fun MailHtmlView(
+    html: String,
+    onOpenLink: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    images: Map<Int, ImageBitmap> = emptyMap(),
+    imageAlts: List<String> = emptyList(),
+) {
     val scheme = MaterialTheme.colorScheme
     val latestOnOpen = rememberUpdatedState(onOpenLink)
-    val annotated = remember(html, scheme.primary, scheme.onSurfaceVariant, scheme.surfaceContainerHighest) {
+    val placeholder = stringResource(R.string.remote_image_placeholder)
+    val density = LocalDensity.current
+    val annotated = remember(html, scheme.primary, scheme.onSurfaceVariant, scheme.surfaceContainerHighest, images, imageAlts, placeholder) {
         renderMailHtml(
             html = html,
             linkColor = scheme.primary,
             quoteColor = scheme.onSurfaceVariant,
             codeBackground = scheme.surfaceContainerHighest,
+            loadedImages = images.keys,
+            imageAlts = imageAlts,
+            placeholder = placeholder,
             onOpenLink = { url -> latestOnOpen.value(url) },
         )
     }
-    SelectionContainer {
-        Text(annotated, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface, modifier = modifier)
+    BoxWithConstraints(modifier) {
+        val widthLimit = maxWidth.value.takeIf { it.isFinite() }?.let { minOf(it, 320f) } ?: 320f
+        val inlineContent = images.mapValues { (index, bitmap) ->
+            val width = bitmap.width.coerceAtLeast(1).toFloat()
+            val height = bitmap.height.coerceAtLeast(1).toFloat()
+            var shownWidth = widthLimit
+            var shownHeight = shownWidth * height / width
+            if (shownHeight > 480f) {
+                shownHeight = 480f
+                shownWidth = shownHeight * width / height
+            }
+            InlineTextContent(
+                Placeholder(
+                    width = with(density) { shownWidth.dp.toSp() },
+                    height = with(density) { shownHeight.dp.toSp() },
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
+                ),
+            ) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = imageAlts.getOrNull(index).orEmpty().ifBlank { placeholder },
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit,
+                )
+            }
+        }.mapKeys { "kiri-img-${it.key}" }
+        SelectionContainer {
+            Text(
+                annotated,
+                style = MaterialTheme.typography.bodyLarge,
+                color = scheme.onSurface,
+                modifier = Modifier.fillMaxWidth(),
+                inlineContent = inlineContent,
+            )
+        }
     }
 }
 
@@ -60,12 +122,16 @@ private data class InlineStyle(
     val heading: Int = 0,
     val quote: Boolean = false,
     val pre: Boolean = false,
+    val small: Boolean = false,
 )
 
 private class RenderContext(
     val linkColor: Color,
     val quoteColor: Color,
     val codeBackground: Color,
+    val loadedImages: Set<Int>,
+    val imageAlts: List<String>,
+    val placeholder: String,
     val onOpenLink: (String) -> Unit,
 ) {
     var last: Char? = null
@@ -73,15 +139,18 @@ private class RenderContext(
     var trailingSpace: Boolean = false
 }
 
-private fun renderMailHtml(
+internal fun renderMailHtml(
     html: String,
     linkColor: Color,
     quoteColor: Color,
     codeBackground: Color,
+    loadedImages: Set<Int>,
+    imageAlts: List<String>,
+    placeholder: String,
     onOpenLink: (String) -> Unit,
 ): AnnotatedString {
     val document = Jsoup.parseBodyFragment(html).outputSettings(org.jsoup.nodes.Document.OutputSettings().prettyPrint(false).charset("UTF-8"))
-    val ctx = RenderContext(linkColor, quoteColor, codeBackground, onOpenLink)
+    val ctx = RenderContext(linkColor, quoteColor, codeBackground, loadedImages, imageAlts, placeholder, onOpenLink)
     return buildAnnotatedString {
         renderMailChildren(this, document.body(), InlineStyle(), ctx, listDepth = 0)
     }
@@ -161,6 +230,8 @@ private fun renderMailElement(
         "i", "em", "cite", "var" -> renderMailChildren(builder, element, style.copy(italic = true), ctx, listDepth)
         "u", "ins" -> renderMailChildren(builder, element, style.copy(underline = true), ctx, listDepth)
         "s", "strike", "del" -> renderMailChildren(builder, element, style.copy(strike = true), ctx, listDepth)
+        "small" -> renderMailChildren(builder, element, style.copy(small = true), ctx, listDepth)
+        "kiri-img", "img" -> appendMailImage(builder, element, ctx)
         "a" -> {
             val href = element.attr("href").trim()
             val next = if (HtmlSanitizer.isSafeLink(href)) style.copy(link = href) else style
@@ -240,6 +311,7 @@ private fun renderCellChildren(
         when {
             child is TextNode -> appendNodeText(builder, child.wholeText, style, ctx, preserve = false)
             child is Element && child.normalName().equals("br", ignoreCase = true) -> appendRaw(builder, " ", ctx)
+            child is Element && child.normalName().equals("kiri-img", ignoreCase = true) -> appendMailImage(builder, child, ctx)
             child is Element -> {
                 val tag = child.normalName().lowercase()
                 val next = when (tag) {
@@ -248,6 +320,7 @@ private fun renderCellChildren(
                     "u" -> style.copy(underline = true)
                     "s", "strike", "del" -> style.copy(strike = true)
                     "code" -> style.copy(code = true)
+                    "small" -> style.copy(small = true)
                     "a" -> child.attr("href").trim().takeIf { HtmlSanitizer.isSafeLink(it) }?.let { style.copy(link = it) } ?: style
                     else -> style
                 }
@@ -255,6 +328,27 @@ private fun renderCellChildren(
             }
             else -> Unit
         }
+    }
+}
+
+private fun appendMailImage(
+    builder: AnnotatedString.Builder,
+    element: Element,
+    ctx: RenderContext,
+) {
+    val index = element.attr("data-index").toIntOrNull() ?: return
+    if (index in ctx.loadedImages) {
+        val alt = ctx.imageAlts.getOrNull(index).orEmpty().ifBlank { ctx.placeholder }
+        builder.appendInlineContent(id = "kiri-img-$index", alternateText = alt)
+        ctx.last = ']'
+        ctx.trailingSpace = false
+        ctx.trailingNewlines = 0
+    } else {
+        val text = ctx.placeholder
+        builder.withStyle(SpanStyle(color = ctx.quoteColor, fontSize = 13.sp)) { append(text) }
+        ctx.last = text.lastOrNull()
+        ctx.trailingSpace = false
+        ctx.trailingNewlines = 0
     }
 }
 
@@ -334,6 +428,7 @@ private fun spanStyle(style: InlineStyle, ctx: RenderContext): SpanStyle {
     if (style.italic) span = span.copy(fontStyle = FontStyle.Italic)
     if (decorations.isNotEmpty()) span = span.copy(textDecoration = TextDecoration.combine(decorations))
     if (style.code) span = span.copy(fontFamily = FontFamily.Monospace, background = ctx.codeBackground)
+    if (style.small) span = span.copy(fontSize = 13.sp)
     if (style.heading > 0) {
         span = span.copy(
             fontWeight = FontWeight.Bold,

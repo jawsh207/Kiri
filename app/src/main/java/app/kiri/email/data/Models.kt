@@ -1,6 +1,7 @@
 package app.kiri.email.data
 
 import app.kiri.email.mail.MailAddress
+import app.kiri.email.mail.RemoteImage
 
 /** How a connection is protected. Kiri never uses an unencrypted connection. */
 enum class TlsMode(val label: String) {
@@ -71,6 +72,7 @@ data class FullMessage(
     val summary: MessageSummary,
     val bodyText: String,
     val bodyHtml: String,
+    val remoteImages: List<RemoteImage> = emptyList(),
 )
 
 /** What the compose screen starts with. */

@@ -31,6 +31,7 @@ data class ParsedContent(
     val remoteBlocked: Boolean,
     val unsupported: String?,
     val preview: String,
+    val images: List<RemoteImage> = emptyList(),
 )
 
 data class ParsedMessage(val headers: ParsedHeaders, val content: ParsedContent)
@@ -76,7 +77,7 @@ object MimeParser {
         if (text.isEmpty() && html.isNotEmpty()) text = collapse(HtmlSanitizer.toPlainText(html)).take(MAX_TEXT_CHARS)
         if (text.isEmpty() && html.isEmpty() && unsupported != null) text = unsupported
         val preview = collapse(text).take(MAX_PREVIEW_CHARS)
-        return ParsedMessage(headers, ParsedContent(text, html, acc.remoteBlocked, unsupported, preview))
+        return ParsedMessage(headers, ParsedContent(text, html, acc.remoteBlocked, unsupported, preview, acc.images))
     }
 
     /** Decodes RFC 2047 encoded words (`=?UTF-8?B?...?=`) in a header value. */
@@ -251,6 +252,7 @@ object MimeParser {
         var html: String = ""
         var remoteBlocked: Boolean = false
         var unsupported: String? = null
+        var images: List<RemoteImage> = emptyList()
         var parts: Int = 0
     }
 
@@ -330,6 +332,7 @@ object MimeParser {
                 if (rawHtml.isNotBlank()) {
                     val clean = HtmlSanitizer.sanitize(rawHtml)
                     if (clean.remoteBlocked) acc.remoteBlocked = true
+                    if (clean.images.isNotEmpty()) acc.images = clean.images
                     if (clean.html.isNotBlank()) acc.html = clean.html
                 }
             }

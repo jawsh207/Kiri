@@ -1,5 +1,9 @@
 package app.kiri.email.mail
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.sp
+import app.kiri.email.ui.components.renderMailHtml
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -52,7 +56,72 @@ class HtmlSanitizerTest {
     fun flagsRemoteOnlyWhenSomethingWasBlocked() {
         assertFalse(HtmlSanitizer.sanitize("<p>Plain <b>text</b></p>").remoteBlocked)
         assertTrue(HtmlSanitizer.sanitize("<p style=\"background:url(https://x.example/a.png)\">Hi</p>").remoteBlocked)
-        assertTrue(HtmlSanitizer.sanitize("<p>Hi</p><img src=\"cid:inline\">").remoteBlocked)
+        val cid = HtmlSanitizer.sanitize("<p>Hi</p><img src=\"cid:inline\">")
+        assertTrue(cid.remoteBlocked)
+        assertTrue(cid.images.isEmpty())
+    }
+
+    @Test
+    fun keepsHttpsImagesAsNumberedPlaceholdersAndBlocksOthers() {
+        val raw = """<p>Logo <img src="https://cdn.example/a.png" alt="Logo"> """ +
+            """<img src="http://plain.example/b.png"><img src="data:image/png;base64,AAAA">""" +
+            """<img src="https://user:pass@cdn.example/c.png"></p>"""
+        val clean = HtmlSanitizer.sanitize(raw)
+        assertTrue(clean.remoteBlocked)
+        assertEquals(listOf(RemoteImage("https://cdn.example/a.png", "Logo")), clean.images)
+        assertTrue(clean.html.contains("<kiri-img data-index=\"0\"></kiri-img>"))
+        assertFalse(clean.html.contains("cdn.example"))
+        assertFalse(clean.html.contains("plain.example"))
+        assertFalse(clean.html.contains("data:image"))
+        assertFalse(clean.html.contains("<img"))
+    }
+
+    @Test
+    fun capsRemoteImages() {
+        val raw = (1..20).joinToString("") { "<img src=\"https://cdn.example/$it.png\">" }
+        val clean = HtmlSanitizer.sanitize(raw)
+        assertEquals(HtmlSanitizer.MAX_IMAGES, clean.images.size)
+        assertEquals(HtmlSanitizer.MAX_IMAGES, Regex("<kiri-img").findAll(clean.html).count())
+    }
+
+    @Test
+    fun keepsSmallTextHintsAsSmallTags() {
+        val clean = HtmlSanitizer.sanitize(
+            """<p>Body</p><div style="font-size:11px">Foot <span style="font-size: 0.8em">note</span></div>""" +
+                """<font size="2">Old footer</font><small>Already small</small>""" +
+                """<p style="font-size:16px">Normal size</p>""",
+        )
+        val html = clean.html
+        assertTrue(html.contains("<div><small>Foot <span><small>note</small></span></small></div>"))
+        assertTrue(html.contains("<small>Old footer</small>"))
+        assertTrue(html.contains("<small>Already small</small>"))
+        assertTrue(html.contains("<p>Normal size</p>"))
+        assertFalse(html.contains("font-size"))
+        assertFalse(html.contains("<font"))
+    }
+
+    @Test
+    fun rendersSmallFooterSmallerThanBody() {
+        val clean = HtmlSanitizer.sanitize("<p>Body text</p><div style=\"font-size:11px\">Footer text</div>")
+        val annotated = renderMailHtml(clean.html, Color.Black, Color(0xFF666666), Color(0xFFEEEEEE), emptySet(), emptyList(), "[Image]") {}
+        val text = annotated.text
+        val bodyStart = text.indexOf("Body")
+        val footerStart = text.indexOf("Footer")
+        assertTrue(bodyStart >= 0 && footerStart > bodyStart)
+        assertTrue(annotated.spanStyles.any { it.start <= footerStart && it.end >= footerStart + 6 && it.item.fontSize == 13.sp })
+        assertTrue(annotated.spanStyles.none { it.start <= bodyStart && it.end > bodyStart && it.item.fontSize != TextUnit.Unspecified })
+    }
+
+    @Test
+    fun remoteImageCodecRoundTripsSafeHttpsOnly() {
+        val list = listOf(RemoteImage("https://cdn.example/a.png", "Logo\tone"), RemoteImage("https://cdn.example/b.png", ""))
+        val encoded = RemoteImages.encode(list)
+        assertEquals(listOf(list[0].copy(alt = "Logo one"), list[1]), RemoteImages.decode(encoded))
+        assertEquals(emptyList<RemoteImage>(), RemoteImages.decode("http://plain.example/a.png\tNo\nhttps://cdn.example/c.png"))
+        assertTrue(HtmlSanitizer.isSafeImageUrl("https://cdn.example/a.png"))
+        assertFalse(HtmlSanitizer.isSafeImageUrl("http://cdn.example/a.png"))
+        assertFalse(HtmlSanitizer.isSafeImageUrl("https://u:p@cdn.example/a.png"))
+        assertFalse(HtmlSanitizer.isSafeImageUrl("https://"))
     }
 
     @Test

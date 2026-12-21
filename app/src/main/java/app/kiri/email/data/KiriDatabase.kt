@@ -8,6 +8,7 @@ import net.zetetic.database.NoopTarget
 import net.zetetic.database.sqlcipher.SQLiteConnection
 import net.zetetic.database.sqlcipher.SQLiteDatabase
 import net.zetetic.database.sqlcipher.SQLiteDatabaseHook
+import app.kiri.email.mail.RemoteImages
 import java.util.UUID
 
 /** One inbox header ready to be saved. Existing body columns stay as they are on conflict. */
@@ -95,14 +96,15 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
                 refs TEXT NOT NULL,
                 size_bytes INTEGER NOT NULL,
                 body_text TEXT NOT NULL,
-                body_html TEXT NOT NULL
+                body_html TEXT NOT NULL,
+                remote_images TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent(),
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_list ON messages(account_id, folder, date_millis)")
         db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_uid ON messages(account_id, folder, uid) WHERE uid IS NOT NULL")
         db.execSQL("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
-        db.version = 1
+        db.version = 2
     }
 
     // ---- Accounts ------------------------------------------------------------------------
@@ -231,10 +233,10 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
     }
 
     @Synchronized
-    fun updateBody(id: String, preview: String, hasHtml: Boolean, remoteBlocked: Boolean, bodyText: String, bodyHtml: String) {
+    fun updateBody(id: String, preview: String, hasHtml: Boolean, remoteBlocked: Boolean, bodyText: String, bodyHtml: String, remoteImages: String) {
         db.execSQL(
-            "UPDATE messages SET body_text = ?, body_html = ?, has_body = 1, has_html = ?, remote_blocked = ?, preview = ? WHERE id = ?",
-            arrayOf<Any?>(bodyText, bodyHtml, if (hasHtml) 1 else 0, if (remoteBlocked) 1 else 0, preview, id),
+            "UPDATE messages SET body_text = ?, body_html = ?, remote_images = ?, has_body = 1, has_html = ?, remote_blocked = ?, preview = ? WHERE id = ?",
+            arrayOf<Any?>(bodyText, bodyHtml, remoteImages, if (hasHtml) 1 else 0, if (remoteBlocked) 1 else 0, preview, id),
         )
     }
 
@@ -281,6 +283,7 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
             put("size_bytes", sent.bodyText.toByteArray(Charsets.UTF_8).size.toLong())
             put("body_text", sent.bodyText)
             put("body_html", "")
+            put("remote_images", "")
         }
         db.insertOrThrow("messages", null, values)
         return id
@@ -322,13 +325,14 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
 
     @Synchronized
     fun fullMessage(id: String): FullMessage? {
-        db.rawQuery("SELECT $summaryColumns, body_text, body_html FROM messages WHERE id = ?", arrayOf(id)).use { cursor ->
+        db.rawQuery("SELECT $summaryColumns, body_text, body_html, remote_images FROM messages WHERE id = ?", arrayOf(id)).use { cursor ->
             if (!cursor.moveToFirst()) return null
             val summary = cursor.toSummary()
             return FullMessage(
                 summary = summary,
                 bodyText = cursor.getString(cursor.getColumnIndexOrThrow("body_text")),
                 bodyHtml = cursor.getString(cursor.getColumnIndexOrThrow("body_html")),
+                remoteImages = RemoteImages.decode(cursor.getString(cursor.getColumnIndexOrThrow("remote_images"))),
             )
         }
     }
@@ -419,6 +423,15 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
                 database.beginTransaction()
                 try {
                     wrapped.createSchema()
+                    database.setTransactionSuccessful()
+                } finally {
+                    database.endTransaction()
+                }
+            } else if (database.version < 2) {
+                database.beginTransaction()
+                try {
+                    database.execSQL("ALTER TABLE messages ADD COLUMN remote_images TEXT NOT NULL DEFAULT ''")
+                    database.version = 2
                     database.setTransactionSuccessful()
                 } finally {
                     database.endTransaction()
