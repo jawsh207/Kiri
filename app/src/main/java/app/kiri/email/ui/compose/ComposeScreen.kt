@@ -107,14 +107,9 @@ fun ComposeScreen(
                 leaving = true
                 scope.launch {
                     if (hasContent()) {
-                        if (!dirty) {
-                            leaving = false
-                            onBack()
-                        } else {
-                            viewModel.saveDraft(draftKey, seedForSave())
-                                .onSuccess { hasDraft = true; leaving = false; onBack() }
-                                .onFailure { leaving = false; error = context.getString(mailErrorRes(it)) }
-                        }
+                        viewModel.saveDraft(draftKey, seedForSave())
+                            .onSuccess { hasDraft = true; leaving = false; onBack() }
+                            .onFailure { leaving = false; error = context.getString(mailErrorRes(it)) }
                     } else {
                         if (hasDraft) viewModel.deleteDraft(draftKey)
                         hasDraft = false
