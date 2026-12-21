@@ -292,6 +292,7 @@ class ImapWireTest {
             "* LIST (\\HasNoChildren \\Trash) \"/\" \"Deleted Items\"",
             "* LIST (\\HasNoChildren) \"/\" \"Projects\"",
             "* LIST (\\HasNoChildren) \"/\" \"Team/Notes\"",
+            "* LIST (\\HasNoChildren) \"/\" \"Work/Archive\"",
         )
         val boxes = ImapWire.parseMailboxes(lines)
         val roles = ImapWire.specialFolders(boxes)
@@ -302,12 +303,22 @@ class ImapWireTest {
         assertEquals("Deleted Items", roles[app.kiri.email.data.Folder.Trash])
         val mapped = roles.values.toSet()
         val custom = boxes.map { it.name }.filter { it !in mapped && it != "INBOX" }
-        assertEquals(listOf("Projects", "Team/Notes"), custom)
+        assertEquals(listOf("Projects", "Team/Notes", "Work/Archive"), custom)
         val folder = app.kiri.email.data.Folder.custom("Team/Notes")
         assertTrue(folder.isCustom)
         assertTrue(folder.isOther)
         assertEquals(folder, app.kiri.email.data.Folder.fromKey("mailbox:Team/Notes"))
         assertEquals("Team/Notes", folder.title)
+        val onlyNested = ImapWire.parseMailboxes(
+            listOf(
+                "* LIST (\\HasNoChildren) \"/\" \"INBOX\"",
+                "* LIST (\\HasNoChildren) \"/\" \"Work/Archive\"",
+                "* LIST (\\HasNoChildren) \"/\" \"INBOX.Sent\"",
+            ),
+        )
+        val nestedRoles = ImapWire.specialFolders(onlyNested)
+        assertNull(nestedRoles[app.kiri.email.data.Folder.Archive])
+        assertEquals("INBOX.Sent", nestedRoles[app.kiri.email.data.Folder.Sent])
     }
 }
 

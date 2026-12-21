@@ -29,6 +29,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Everything the main screens show. Screens with local input keep it in their own state. */
@@ -61,6 +63,9 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     private var syncingNow = false
     private var activeSyncFolder: Folder? = null
     private var pendingSync: Pair<String, Folder>? = null
+    private var syncJob: Job? = null
+    private var syncGeneration = 0
+    private val draftMutex = Mutex()
 
     init {
         // Settings arrive as they change. WorkManager is updated when an account is present.
@@ -143,37 +148,47 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             if (activeSyncFolder != folder) pendingSync = accountId to folder
             return
         }
+        val generation = ++syncGeneration
         syncingNow = true
         activeSyncFolder = folder
         _ui.update { it.copy(syncing = true) }
-        viewModelScope.launch {
-            val result = try {
-                io { container.repository.syncFolder(accountId, folder) }
-                Result.success(Unit)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                Result.failure(error)
-            }
-            val stillCurrent = _ui.value.account?.id == accountId
-            if (stillCurrent) {
-                result.onSuccess { container.settings.setSyncResult(ok = true, error = null) }
-                    .onFailure { error ->
-                        container.settings.setSyncResult(ok = false, error = app.getString(mailErrorRes(error)))
+        syncJob = viewModelScope.launch {
+            try {
+                val result = try {
+                    io { container.repository.syncFolder(accountId, folder) }
+                    Result.success(Unit)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
+                if (_ui.value.account?.id == accountId) {
+                    result.onSuccess { container.settings.setSyncResult(ok = true, error = null) }
+                        .onFailure { error ->
+                            container.settings.setSyncResult(ok = false, error = app.getString(mailErrorRes(error)))
+                        }
+                    val folders = runCatching { io { container.repository.folders(accountId) } }.getOrNull()
+                    if (folders != null) _ui.update { it.copy(folders = folders) }
+                    loadMessages()
+                }
+            } finally {
+                if (generation == syncGeneration) {
+                    syncingNow = false
+                    activeSyncFolder = null
+                    syncJob = null
+                    val next = pendingSync
+                    pendingSync = null
+                    val state = _ui.value
+                    val stillWanted = next != null && state.account?.id == accountId && (
+                        if (state.showFolderList) next.second == Folder.Inbox else state.folder == next.second
+                    )
+                    if (stillWanted && next != null) {
+                        // Keep the sync indicator on while the queued folder syncs.
+                        requestSync(next.first, next.second)
+                    } else {
+                        _ui.update { it.copy(syncing = false) }
                     }
-                val folders = runCatching { io { container.repository.folders(accountId) } }.getOrNull()
-                if (folders != null) _ui.update { it.copy(folders = folders) }
-                loadMessages()
-            }
-            syncingNow = false
-            activeSyncFolder = null
-            val next = pendingSync
-            pendingSync = null
-            if (stillCurrent && next != null && next.first == accountId) {
-                // Keep the sync indicator on while the queued folder syncs.
-                requestSync(next.first, next.second)
-            } else {
-                _ui.update { it.copy(syncing = false) }
+                }
             }
         }
     }
@@ -263,6 +278,11 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     fun signOut() {
         val account = _ui.value.account ?: return
         searchJob?.cancel()
+        syncGeneration++
+        syncJob?.cancel()
+        syncJob = null
+        syncingNow = false
+        activeSyncFolder = null
         pendingSync = null
         SyncScheduler.cancel(app)
         _ui.update {
@@ -300,17 +320,19 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         return message
     }
 
-    /** Saves or updates a local draft and refreshes the list behind the compose screen. */
-    suspend fun saveDraft(draftId: String?, seed: ComposeSeed): Result<String> {
+    /** Saves or updates a local draft. Draft saves and deletes run one at a time. */
+    suspend fun saveDraft(draftId: String, seed: ComposeSeed): Result<String> {
         val account = _ui.value.account ?: return Result.failure(MailException(MailErrorKind.NotConfigured))
-        return try {
-            val id = io { container.repository.saveDraft(account.id, draftId, seed) }
-            loadMessages()
-            Result.success(id)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            Result.failure(error)
+        return draftMutex.withLock {
+            try {
+                val id = io { container.repository.saveDraft(account.id, draftId, seed) }
+                loadMessages()
+                Result.success(id)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
         }
     }
 
@@ -320,13 +342,15 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     /** Removes a local draft from the Drafts folder. */
     suspend fun deleteDraft(id: String) {
         val account = _ui.value.account ?: return
-        try {
-            io { container.repository.deleteDraft(account.id, id) }
-            loadMessages()
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            // A draft that is already gone needs no error.
+        draftMutex.withLock {
+            try {
+                io { container.repository.deleteDraft(account.id, id) }
+                loadMessages()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // A draft that is already gone needs no error.
+            }
         }
     }
 

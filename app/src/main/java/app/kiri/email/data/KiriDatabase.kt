@@ -273,7 +273,8 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
 
     @Synchronized
     fun clearFolder(accountId: String, folder: Folder) {
-        db.delete("messages", "account_id = ? AND folder = ?", arrayOf(accountId, folder.key))
+        // Local drafts have no UID. Keep them when server rows are cleared or reset.
+        db.delete("messages", "account_id = ? AND folder = ? AND uid IS NOT NULL", arrayOf(accountId, folder.key))
     }
 
     @Synchronized
@@ -308,15 +309,13 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
         return id
     }
 
-    /** Saves a local draft in the Drafts folder. Returns the row id for later updates. */
+    /**
+     * Saves a local draft in the Drafts folder under [draftId]. Repeated saves with the same
+     * id update one row, so a quick Back or Send cannot make a second copy.
+     */
     @Synchronized
-    fun saveDraft(accountId: String, draftId: String?, fromName: String, fromAddress: String, seed: ComposeSeed, dateMillis: Long): String {
+    fun saveDraft(accountId: String, draftId: String, fromName: String, fromAddress: String, seed: ComposeSeed, dateMillis: Long): String {
         val folderKey = Folder.Drafts.key
-        val existing = draftId != null && db.rawQuery(
-            "SELECT 1 FROM messages WHERE id = ? AND account_id = ? AND folder = ? AND uid IS NULL",
-            arrayOf(draftId, accountId, folderKey),
-        ).use { it.moveToFirst() }
-        val id = if (existing) draftId!! else UUID.randomUUID().toString()
         val subject = seed.subject.replace('\n', ' ').replace('\r', ' ').trim()
         val preview = seed.body.replace(Regex("\\s+"), " ").trim().take(160)
         val values = ContentValues().apply {
@@ -344,13 +343,17 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
             put("body_html", "")
             put("remote_images", "")
         }
-        if (existing) {
-            db.update("messages", values, "id = ?", arrayOf(id))
-        } else {
-            values.put("id", id)
+        val updated = db.update(
+            "messages",
+            values,
+            "id = ? AND account_id = ? AND folder = ? AND uid IS NULL",
+            arrayOf(draftId, accountId, folderKey),
+        )
+        if (updated == 0) {
+            values.put("id", draftId)
             db.insertOrThrow("messages", null, values)
         }
-        return id
+        return draftId
     }
 
     @Synchronized
@@ -374,8 +377,8 @@ class KiriDatabase private constructor(private val db: SQLiteDatabase) {
     }
 
     @Synchronized
-    fun deleteLocalDraft(id: String) {
-        db.delete("messages", "id = ? AND folder = ? AND uid IS NULL", arrayOf(id, Folder.Drafts.key))
+    fun deleteLocalDraft(accountId: String, id: String) {
+        db.delete("messages", "account_id = ? AND id = ? AND folder = ? AND uid IS NULL", arrayOf(accountId, id, Folder.Drafts.key))
     }
 
     // ---- Reading -------------------------------------------------------------------------

@@ -30,9 +30,6 @@ class MailRepository(
     private val db: KiriDatabase,
     private val secrets: SecureStore,
 ) {
-    /** Folders the account shows in the Folders tab plus their server mailbox paths. */
-    private data class FolderState(val folders: List<Folder>, val paths: Map<String, String>)
-
     suspend fun accounts(): List<Account> = withContext(Dispatchers.IO) { db.accounts() }
 
     /**
@@ -107,24 +104,24 @@ class MailRepository(
     private fun foldersMetaKey(accountId: String): String = "folders_$accountId"
 
     /**
-     * Saves the server's mailbox list and returns the folders to show. Standard folders need
-     * a server mailbox; Drafts is always shown because Kiri keeps its own drafts. Other
-     * user-made mailboxes are added as custom folders.
+     * Saves the server's mailbox list and the folder list for the Folders tab. Returns the
+     * server path of each folder. Standard folders need a server mailbox; Drafts is always
+     * listed because Kiri keeps its own drafts. Other mailboxes become custom folders.
      */
-    private fun storeFolderState(account: Account, boxes: List<MailboxInfo>): FolderState {
+    private fun storeFolderState(account: Account, boxes: List<MailboxInfo>): Map<String, String> {
         val usable = boxes.filter { box ->
             box.name.isNotBlank() &&
                 box.name.none { it.code < 0x20 } &&
                 box.flags.none { it.equals("\\NOSELECT", ignoreCase = true) || it.equals("\\NONEXISTENT", ignoreCase = true) }
         }
         val roles = ImapWire.specialFolders(usable)
-        for (folder in listOf(Folder.Sent) + Folder.standardServerFolders) {
+        roles[Folder.Sent]?.let { sent ->
+            if (account.sentFolder != sent) db.updateSentFolder(account.id, sent)
+        }
+        for (folder in Folder.standardServerFolders) {
             val key = folderMetaKey(account.id, folder)
             val path = roles[folder]
             if (!path.isNullOrBlank()) db.setMeta(key, path) else db.removeMeta(key)
-        }
-        roles[Folder.Sent]?.let { sent ->
-            if (account.sentFolder != sent) db.updateSentFolder(account.id, sent)
         }
         val systemNames = (listOf("inbox") + roles.values.map { it.lowercase(Locale.ROOT) }).toSet()
         val folders = mutableListOf<Folder>()
@@ -143,12 +140,19 @@ class MailRepository(
             Folder.Inbox.key to "INBOX",
             Folder.Outbox.key to "",
         )
-        roles[Folder.Sent]?.let { paths[Folder.Sent.key] = it }
         for (folder in Folder.standardServerFolders) roles[folder]?.let { paths[folder.key] = it }
         for (folder in folders) {
             if (folder.isCustom) paths[folder.key] = folder.title ?: ""
         }
-        return FolderState(folders, paths)
+        return paths
+    }
+
+    /** Server mailbox path for [folder] from the last discovery or folder key. */
+    private fun cachedPath(accountId: String, folder: Folder): String? = when {
+        folder == Folder.Inbox -> "INBOX"
+        folder == Folder.Outbox -> null
+        folder.isCustom -> folder.title
+        else -> db.meta(folderMetaKey(accountId, folder))
     }
 
     /** Folders shown in the Folders tab, from the last server LIST. */
@@ -193,18 +197,14 @@ class MailRepository(
         return networkCall {
             ImapClient(account, password).use { imap ->
                 imap.connect()
-                val state = storeFolderState(account, imap.listMailboxes())
-                val path = state.paths[folder.key]
+                val paths = storeFolderState(account, imap.listMailboxes())
+                val path = paths[folder.key]
                 if (path.isNullOrBlank()) {
+                    // Not in LIST: show the folder empty and do not report a sync error.
                     db.clearFolder(account.id, folder)
                     return@use SyncOutcome(0)
                 }
-                val info = imap.selectOrNull(path)
-                if (info == null) {
-                    // The server does not have this mailbox. Show it empty and do not error.
-                    db.clearFolder(account.id, folder)
-                    return@use SyncOutcome(0)
-                }
+                val info = imap.selectOrNull(path) ?: throw MailException(MailErrorKind.Protocol)
                 val validityKey = "uidvalidity_${account.id}_${folder.key}"
                 val baselineKey = "baseline_${account.id}"
                 val baselineDone = db.meta(baselineKey) == "1"
@@ -295,8 +295,7 @@ class MailRepository(
             networkCall {
                 ImapClient(account, password).use { imap ->
                     imap.connect()
-                    val state = storeFolderState(account, imap.listMailboxes())
-                    val path = state.paths[folder.key] ?: throw MailException(MailErrorKind.Protocol)
+                    val path = cachedPath(account.id, folder) ?: throw MailException(MailErrorKind.Protocol)
                     if (imap.selectOrNull(path) == null) throw MailException(MailErrorKind.Protocol)
                     val bodies = imap.fetchBodies(listOf(uid))
                     if (bodies.none { it.uid == uid }) throw MailException(MailErrorKind.Protocol)
@@ -318,11 +317,7 @@ class MailRepository(
         if (folder.isLocalOnly) return@withContext
         val account = db.account(accountId) ?: return@withContext
         val password = secrets.getPassword(accountId) ?: return@withContext
-        val path = when {
-            folder == Folder.Inbox -> "INBOX"
-            folder.isCustom -> folder.title
-            else -> db.meta(folderMetaKey(accountId, folder))
-        }
+        val path = cachedPath(accountId, folder)
         if (path.isNullOrBlank()) return@withContext
         try {
             networkCall {
@@ -363,13 +358,12 @@ class MailRepository(
         if (server.isEmpty()) return@withContext
         val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
         val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
+        val trashPath = cachedPath(accountId, Folder.Trash)
         networkCall {
             ImapClient(account, password).use { imap ->
                 imap.connect()
-                val state = storeFolderState(account, imap.listMailboxes())
-                val trashPath = state.paths[Folder.Trash.key]
                 for ((folder, rows) in server.groupBy { it.folder }) {
-                    val source = state.paths[folder.key] ?: continue
+                    val source = cachedPath(accountId, folder) ?: continue
                     if (imap.selectOrNull(source) == null) continue
                     val uids = rows.mapNotNull { it.uid }
                     if (folder == Folder.Trash || trashPath.isNullOrBlank()) {
@@ -390,14 +384,13 @@ class MailRepository(
         if (messages.isEmpty()) return
         val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
         val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
+        val destination = cachedPath(accountId, target)
+        if (destination.isNullOrBlank()) throw MailException(MailErrorKind.Protocol)
         networkCall {
             ImapClient(account, password).use { imap ->
                 imap.connect()
-                val state = storeFolderState(account, imap.listMailboxes())
-                val destination = state.paths[target.key]
-                if (destination.isNullOrBlank()) throw MailException(MailErrorKind.Protocol)
                 for ((source, rows) in messages.groupBy { it.folder }) {
-                    val sourcePath = state.paths[source.key] ?: continue
+                    val sourcePath = cachedPath(accountId, source) ?: continue
                     if (imap.selectOrNull(sourcePath) == null) continue
                     imap.move(rows.mapNotNull { it.uid }, destination)
                 }
@@ -449,8 +442,8 @@ class MailRepository(
         SentMessage(id)
     }
 
-    /** Saves or updates a draft on this phone. Returns the draft id. */
-    suspend fun saveDraft(accountId: String, draftId: String?, seed: ComposeSeed): String = withContext(Dispatchers.IO) {
+    /** Saves or updates a draft on this phone under [draftId]. */
+    suspend fun saveDraft(accountId: String, draftId: String, seed: ComposeSeed): String = withContext(Dispatchers.IO) {
         val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
         db.saveDraft(accountId, draftId, account.displayName, account.email, seed, System.currentTimeMillis())
     }
@@ -460,7 +453,7 @@ class MailRepository(
 
     /** Removes a local draft from the Drafts folder. */
     suspend fun deleteDraft(accountId: String, id: String) = withContext(Dispatchers.IO) {
-        if (db.summary(id)?.accountId == accountId) db.deleteLocalDraft(id)
+        db.deleteLocalDraft(accountId, id)
     }
 
     private fun storeBodies(accountId: String, folder: Folder, bodies: List<FetchedBody>) {

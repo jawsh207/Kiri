@@ -53,6 +53,7 @@ import app.kiri.email.ui.KiriViewModel
 import app.kiri.email.ui.components.BackTopBar
 import app.kiri.email.ui.components.ErrorBanner
 import kotlinx.coroutines.delay
+import java.util.UUID
 import kotlinx.coroutines.launch
 
 /**
@@ -80,7 +81,9 @@ fun ComposeScreen(
     var sending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var leaving by remember { mutableStateOf(false) }
-    var draftId by remember(seed) { mutableStateOf(seed.draftId) }
+    // One stable key for this draft, so autosave, Back and Send always update the same row.
+    val draftKey = remember(seed) { seed.draftId ?: UUID.randomUUID().toString() }
+    var hasDraft by remember(seed) { mutableStateOf(seed.draftId != null) }
 
     fun hasContent(): Boolean = to.isNotBlank() || cc.isNotBlank() || bcc.isNotBlank() || subject.isNotBlank() || body.isNotBlank()
     fun seedForSave(): ComposeSeed = ComposeSeed(
@@ -91,7 +94,7 @@ fun ComposeScreen(
         body = body,
         inReplyTo = seed.inReplyTo,
         references = seed.references,
-        draftId = draftId,
+        draftId = draftKey,
     )
 
     val dirty = to != seed.to || cc != seed.cc || bcc != seed.bcc || subject != seed.subject || body != seed.body
@@ -102,16 +105,12 @@ fun ComposeScreen(
             } else {
                 leaving = true
                 scope.launch {
-                    val currentId = draftId
                     if (hasContent()) {
-                        viewModel.saveDraft(currentId, seedForSave())
+                        viewModel.saveDraft(draftKey, seedForSave())
                             .onSuccess { leaving = false; onBack() }
                             .onFailure { leaving = false; error = context.getString(mailErrorRes(it)) }
                     } else {
-                        if (currentId != null) {
-                            viewModel.deleteDraft(currentId)
-                            draftId = null
-                        }
+                        if (hasDraft) viewModel.deleteDraft(draftKey)
                         leaving = false
                         onBack()
                     }
@@ -126,12 +125,11 @@ fun ComposeScreen(
     LaunchedEffect(to, cc, bcc, subject, body, sending, leaving) {
         if (sending || leaving || !dirty) return@LaunchedEffect
         delay(900)
-        val currentId = draftId
         if (hasContent()) {
-            viewModel.saveDraft(currentId, seedForSave()).onSuccess { draftId = it }
-        } else if (currentId != null) {
-            viewModel.deleteDraft(currentId)
-            draftId = null
+            viewModel.saveDraft(draftKey, seedForSave()).onSuccess { hasDraft = true }
+        } else if (hasDraft) {
+            viewModel.deleteDraft(draftKey)
+            hasDraft = false
         }
     }
 
@@ -160,13 +158,12 @@ fun ComposeScreen(
             references = seed.references.takeIf { it.isNotBlank() },
         )
         scope.launch {
-            val savedId = viewModel.saveDraft(draftId, seedForSave()).getOrNull()
-            if (savedId != null) draftId = savedId
+            // Keep a draft copy if sending fails. Sends and deletes use the same draft key.
+            viewModel.saveDraft(draftKey, seedForSave())
             val result = viewModel.send(draft)
             sending = false
             result.onSuccess {
-                val removeId = savedId ?: draftId
-                if (removeId != null) viewModel.deleteDraft(removeId)
+                viewModel.deleteDraft(draftKey)
                 onSent()
             }.onFailure { error = context.getString(mailErrorRes(it)) }
         }
@@ -175,7 +172,7 @@ fun ComposeScreen(
     Scaffold(
         topBar = {
             BackTopBar(
-                title = stringResource(if (draftId != null) R.string.draft_title else R.string.compose_title),
+                title = stringResource(if (hasDraft) R.string.draft_title else R.string.compose_title),
                 onBack = { requestBack() },
                 actions = {
                     if (sending || leaving) {

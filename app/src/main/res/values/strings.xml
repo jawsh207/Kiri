@@ -19,8 +19,6 @@
     <string name="move_to">Move to</string>
     <string name="selected_count">%1$d selected</string>
     <string name="clear_selection">Clear selection</string>
-    <string name="discard">Discard</string>
-    <string name="keep_editing">Keep editing</string>
 
     <!-- First run -->
     <string name="setup_title">Welcome to Kiri</string>
@@ -140,8 +138,6 @@
     <string name="error_recipients">Enter at least one valid email address in To, Cc or Bcc.</string>
     <string name="error_address">Check the email addresses. Separate them with commas.</string>
     <string name="error_send">Could not send this message. Check your connection and try again.</string>
-    <string name="discard_title">Discard this message?</string>
-    <string name="discard_body">Your message has not been sent.</string>
 
     <!-- Settings -->
     <string name="settings_title">Settings</string>
