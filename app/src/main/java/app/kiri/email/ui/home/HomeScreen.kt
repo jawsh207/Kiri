@@ -153,9 +153,16 @@ fun HomeScreen(
     LaunchedEffect(tabIndex) {
         if (pager.targetPage != tabIndex) pager.animateScrollToPage(tabIndex)
     }
-    LaunchedEffect(ui.folder, ui.showFolderList) {
-        selectedIds = emptySet()
-        showMoveDialog = false
+    // Clearing the selection is keyed to the list itself, so a rotation that recreates the
+    // screen keeps the selected rows and the disabled action buttons while an action runs.
+    val listKey = if (ui.showFolderList) "folders" else folder.key
+    var selectedIn by rememberSaveable { mutableStateOf(listKey) }
+    LaunchedEffect(listKey) {
+        if (selectedIn != listKey) {
+            selectedIn = listKey
+            selectedIds = emptySet()
+            showMoveDialog = false
+        }
         // The Folders tab holds two lists in one page: the folder list and one folder's messages.
         if (ui.showFolderList || folder.isOther) foldersList.scrollToItem(0)
     }
