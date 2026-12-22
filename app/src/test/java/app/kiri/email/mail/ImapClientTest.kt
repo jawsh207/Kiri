@@ -94,6 +94,20 @@ class ImapClientTest {
     }
 
     @Test
+    fun literalMailboxNameIsKept() {
+        FakeImapServer(TlsMode.Implicit).use { server ->
+            server.literalMailbox = "Sent \u2713"
+            val account = TestTls.account("localhost", server.port, TlsMode.Implicit)
+            ImapClient(account, password, TestTls.sockets()).use { imap ->
+                imap.connect()
+                val boxes = imap.listMailboxes()
+                assertTrue(boxes.any { it.name == "Sent \u2713" })
+            }
+            server.assertOk()
+        }
+    }
+
+    @Test
     fun startTlsIsNegotiatedBeforeLoginAndPassword() {
         FakeImapServer(TlsMode.StartTls).use { server ->
             server.addMessage(1, "From: a@example.com\r\nSubject: Hi\r\n\r\nBody\r\n")

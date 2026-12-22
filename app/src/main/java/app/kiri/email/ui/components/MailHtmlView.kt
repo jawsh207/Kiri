@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.util.Base64
 import android.view.View
-import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
@@ -126,9 +125,8 @@ private class MailWebView(context: Context) : WebView(context) {
             }
 
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                val dead = view ?: return true
-                (dead.parent as? ViewGroup)?.removeView(dead)
-                dead.destroy()
+                if (view == null) return true
+                // The key change removes this view, and onRelease destroys it once.
                 onRendererGone()
                 return true
             }

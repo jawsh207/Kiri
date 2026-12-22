@@ -42,7 +42,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,7 +64,6 @@ import app.kiri.email.ui.components.MailHtmlView
 import app.kiri.email.ui.components.MoveTargetDialog
 import app.kiri.email.ui.fullTime
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 
 private sealed interface LoadState {
     data object Loading : LoadState
@@ -88,13 +86,15 @@ fun MessageScreen(
     onOpenLink: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val ui by viewModel.ui.collectAsStateWithLifecycle()
+    val action = remember(messageId) { viewModel.messageActionState(messageId) }
+    val busy by action.busy
+    val actionDone by action.done
+    val actionError by action.error
     var state by remember(messageId) { mutableStateOf<LoadState>(LoadState.Loading) }
     var attempt by remember(messageId) { mutableIntStateOf(0) }
     var imagesRequested by remember(messageId) { mutableStateOf(false) }
-    var busy by remember(messageId) { mutableStateOf(false) }
     var showMoveDialog by remember(messageId) { mutableStateOf(false) }
     LaunchedEffect(messageId, attempt) {
         state = LoadState.Loading
@@ -109,16 +109,17 @@ fun MessageScreen(
     }
     val ready = state as? LoadState.Ready
 
-    fun runAction(action: suspend () -> Result<Unit>) {
-        if (busy) return
-        busy = true
-        scope.launch {
-            val result = action()
-            busy = false
-            result.onSuccess { onBack() }.onFailure { error ->
-                snackbar.showSnackbar(context.getString(mailErrorRes(error)))
-            }
+    // The action runs in the view model, so rotation keeps it going. Show its result here.
+    LaunchedEffect(actionDone) {
+        if (actionDone) {
+            viewModel.clearMessageAction(messageId)
+            onBack()
         }
+    }
+    LaunchedEffect(actionError) {
+        val message = actionError ?: return@LaunchedEffect
+        snackbar.showSnackbar(message)
+        action.error.value = null
     }
 
     Scaffold(
@@ -126,10 +127,13 @@ fun MessageScreen(
         topBar = {
             BackTopBar(
                 title = stringResource(R.string.message_title),
-                onBack = onBack,
+                onBack = { if (!busy) onBack() },
                 actions = {
                     if (ready != null) {
-                        IconButton(onClick = { onReply(viewModel.replySeed(ready.message, all = false)) }) {
+                        IconButton(
+                            onClick = { onReply(viewModel.replySeed(ready.message, all = false)) },
+                            enabled = !busy,
+                        ) {
                             Icon(Icons.AutoMirrored.Rounded.Reply, stringResource(R.string.reply))
                         }
                     }
@@ -172,8 +176,8 @@ fun MessageScreen(
                 imagesRequested = imagesRequested,
                 onShowImages = { imagesRequested = true },
                 busy = busy,
-                onArchive = { runAction { viewModel.archiveMessages(listOf(messageId)) } },
-                onDelete = { runAction { viewModel.deleteMessages(listOf(messageId)) } },
+                onArchive = { viewModel.archiveMessages(action, listOf(messageId)) },
+                onDelete = { viewModel.deleteMessages(action, listOf(messageId)) },
                 onMoveRequest = { showMoveDialog = true },
             )
         }
@@ -185,7 +189,7 @@ fun MessageScreen(
             folders = ui.folders,
             onDismiss = { showMoveDialog = false },
             onMove = { target ->
-                runAction { viewModel.moveMessages(listOf(messageId), target) }
+                viewModel.moveMessages(action, listOf(messageId), target)
             },
         )
     }

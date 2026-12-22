@@ -43,8 +43,8 @@ other push service.
   on the network type you choose. Notifications are optional, off by default, and never show
   the sender, subject or body.
 - **Settings.** Account details, sign out, background sync, unmetered networks only, new-mail
-  notifications, last sync time, app lock, a short security summary, and the license (tap the
-  About card).
+  notifications, last sync time, app lock, a **Security details** card that opens Encrypted
+  storage, Safe HTML view and Secure connections, and the license (tap the About card).
 - **App lock.** Off by default. Turn it on in Settings to ask for the phone's screen lock or
   fingerprint each time Kiri opens and unlocks saved mail. When Kiri locks, it closes the
   database and clears loaded mail from memory. Background sync pauses while Kiri is locked.
@@ -84,7 +84,7 @@ Secrets are never written to Compose saved state.
 
 ## Building
 
-You need JDK 21 and the Android SDK with platform 37 and build-tools 37. `compileSdk = 37`,
+You need JDK 21 and the Android SDK with platform 37 and build-tools 36 or newer. `compileSdk = 37`,
 `targetSdk = 36` (Android 16), `minSdk = 31` (Android 12), as in Notes and Contacts.
 
 ```sh
@@ -102,7 +102,8 @@ pushes and pull requests. A tag such as `v0.1.0` builds a signed release APK and
 a GitHub Release. Signing secrets follow Notes and Contacts: `DEV_KEYSTORE_BASE64`,
 `DEV_KEYSTORE_PASSWORD` (alias `letter-dev`), `RELEASE_KEYSTORE_BASE64` and
 `RELEASE_KEYSTORE_PASSWORD` (alias `letter`). Dev builds fall back to the debug key when the
-dev secret is missing. Release builds require the release key.
+dev secret is missing. Release builds in CI require the release key; local release builds fall
+back to the debug key when no release key is set.
 
 `zapstore.yaml` is ready for a repository at `https://github.com/jawsh207/Kiri`; change the
 URL if the repository has another name.

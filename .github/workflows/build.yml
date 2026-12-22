@@ -17,16 +17,28 @@ concurrency:
   group: build-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
-      contents: write
+      contents: read
     env:
       IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check release tag
+        if: env.IS_RELEASE == 'true'
+        run: |
+          VERSION=$(sed -n 2p version.txt | tr -d '[:space:]')
+          if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version.txt (v$VERSION)."
+            exit 1
+          fi
 
       - uses: actions/setup-java@v5
         with:
@@ -95,22 +107,41 @@ jobs:
           path: app/build/outputs/apk/${{ env.VARIANT }}/*.apk
           if-no-files-found: error
 
-      - name: Read version
-        if: env.IS_RELEASE == 'true'
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version and release notes
         run: |
           VERSION=$(sed -n 2p version.txt | tr -d '[:space:]')
-          echo "RELEASE_TAG=v$VERSION" >> "$GITHUB_ENV"
+          TAG="v$VERSION"
+          if [ "$GITHUB_REF_NAME" != "$TAG" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version.txt ($TAG)."
+            exit 1
+          fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
           awk -v h="## $VERSION" '$0==h{f=1;next} /^## /{f=0} f' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
           if [ ! -s "$RUNNER_TEMP/notes.md" ]; then
             echo "::error::CHANGELOG.md has no '## $VERSION' section for this release."
             exit 1
           fi
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: kiri-release-apk
+          path: apk
+
       - name: Publish GitHub Release
-        if: env.IS_RELEASE == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: Kiri ${{ env.RELEASE_TAG }}
-          files: app/build/outputs/apk/release/*.apk
+          files: apk/*.apk
           body_path: ${{ runner.temp }}/notes.md

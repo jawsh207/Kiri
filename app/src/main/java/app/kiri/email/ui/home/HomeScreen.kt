@@ -56,6 +56,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,7 +70,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kiri.email.R
 import app.kiri.email.data.Folder
 import app.kiri.email.data.MessageSummary
-import app.kiri.email.mail.mailErrorRes
 import app.kiri.email.ui.KiriUiState
 import app.kiri.email.ui.KiriViewModel
 import app.kiri.email.ui.components.BottomBar
@@ -109,13 +110,17 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
 ) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val folder = ui.folder
-    var selectedIds by remember { mutableStateOf(emptySet<String>()) }
+    val action = remember { viewModel.homeActionState() }
+    val busy by action.busy
+    val actionDone by action.done
+    val actionError by action.error
+    var selectedIds by rememberSaveable(
+        stateSaver = listSaver(save = { it.toList() }, restore = { it.toSet() }),
+    ) { mutableStateOf(emptySet<String>()) }
     var showMoveDialog by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
     val selectionMode = selectedIds.isNotEmpty()
     val tabIndex = when {
         !ui.showFolderList && folder == Folder.Inbox -> 0
@@ -185,19 +190,18 @@ fun HomeScreen(
     val canServerMove = selectedSummaries.isNotEmpty() && selectedSummaries.all { it.uid != null && !it.folder.isLocalOnly }
     val canArchive = canServerMove && folder != Folder.Archive && ui.folders.any { it == Folder.Archive }
 
-    fun runAction(action: suspend () -> Result<Unit>) {
-        if (busy) return
-        busy = true
-        scope.launch {
-            val result = action()
-            busy = false
-            result.onSuccess {
-                selectedIds = emptySet()
-                showMoveDialog = false
-            }.onFailure { error ->
-                snackbar.showSnackbar(context.getString(mailErrorRes(error)))
-            }
+    // The action runs in the view model, so rotation keeps it going. Show its result here.
+    LaunchedEffect(actionDone) {
+        if (actionDone) {
+            selectedIds = emptySet()
+            showMoveDialog = false
+            action.done.value = false
         }
+    }
+    LaunchedEffect(actionError) {
+        val message = actionError ?: return@LaunchedEffect
+        snackbar.showSnackbar(message)
+        action.error.value = null
     }
 
     Scaffold(
@@ -212,8 +216,8 @@ fun HomeScreen(
                         canMove = canServerMove,
                         busy = busy,
                         onClose = { selectedIds = emptySet() },
-                        onArchive = { runAction { viewModel.archiveMessages(selectedIds.toList()) } },
-                        onDelete = { runAction { viewModel.deleteMessages(selectedIds.toList()) } },
+                        onArchive = { viewModel.archiveMessages(action, selectedIds.toList()) },
+                        onDelete = { viewModel.deleteMessages(action, selectedIds.toList()) },
                         onMove = { showMoveDialog = true },
                     )
                     ui.searchActive -> SearchField(
@@ -366,7 +370,7 @@ fun HomeScreen(
             currentFolder = folder,
             folders = ui.folders,
             onDismiss = { showMoveDialog = false },
-            onMove = { target -> runAction { viewModel.moveMessages(selectedIds.toList(), target) } },
+            onMove = { target -> viewModel.moveMessages(action, selectedIds.toList(), target) },
         )
     }
 }

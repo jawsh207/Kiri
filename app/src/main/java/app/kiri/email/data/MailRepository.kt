@@ -101,11 +101,14 @@ class MailRepository(
 
     suspend fun removeAccount(accountId: String) = withContext(Dispatchers.IO) {
         folderMutex.withLock {
-            // Remove the password first: if the vault is locked this fails before mail is deleted.
-            secrets.removePassword(accountId)
-            db.deleteAccount(accountId)
-            val prefix = "$accountId:"
-            pendingSeen.filter { it.startsWith(prefix) }.forEach(pendingSeen::remove)
+            draftSyncMutex.withLock {
+                // Delete the rows before the password, so a failed delete never leaves an
+                // account that can no longer open its mail.
+                db.deleteAccount(accountId)
+                secrets.removePassword(accountId)
+                val prefix = "$accountId:"
+                pendingSeen.filter { it.startsWith(prefix) }.forEach(pendingSeen::remove)
+            }
         }
     }
 
@@ -411,12 +414,11 @@ class MailRepository(
                     imap.markSeen(uid)
                 }
             }
+            pendingSeen.remove(id)
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
-            // The next sync will show the server's flag again; nothing is lost.
-        } finally {
-            pendingSeen.remove(id)
+            // Keep the id pending, so the next sync still shows this mail as read.
         }
     }
 
@@ -504,44 +506,46 @@ class MailRepository(
      * best-effort copy is appended to the provider's Sent mailbox.
      */
     suspend fun send(accountId: String, draft: OutgoingDraft): SentMessage = withContext(Dispatchers.IO) {
-        val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
-        val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
-        val built = OutgoingMail.build(account, draft)
-        val recipients = Addresses.plainList(draft.to + draft.cc + draft.bcc)
-        networkCall {
-            SmtpClient(account, password).use { smtp ->
-                smtp.connect()
-                smtp.sendMessage(built.bytes, account.email, recipients)
-            }
-        }
-        try {
+        folderMutex.withLock {
+            val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
+            val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
+            val built = OutgoingMail.build(account, draft)
+            val recipients = Addresses.plainList(draft.to + draft.cc + draft.bcc)
             networkCall {
-                ImapClient(account, password).use { imap ->
-                    imap.connect()
-                    imap.append(account.sentFolder.ifBlank { "Sent" }, built.bytes)
+                SmtpClient(account, password).use { smtp ->
+                    smtp.connect()
+                    smtp.sendMessage(built.bytes, account.email, recipients)
                 }
             }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            // The message was sent; the local Sent copy below is what the app shows.
+            try {
+                networkCall {
+                    ImapClient(account, password).use { imap ->
+                        imap.connect()
+                        imap.append(account.sentFolder.ifBlank { "Sent" }, built.bytes)
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // The message was sent; the local Sent copy below is what the app shows.
+            }
+            val subject = MimeParser.cleanHeaderText(draft.subject).ifBlank { "(No subject)" }
+            val id = db.insertSent(
+                LocalSent(
+                    accountId = account.id,
+                    fromName = account.displayName,
+                    fromAddress = account.email,
+                    to = Addresses.formatList(draft.to),
+                    cc = Addresses.formatList(draft.cc),
+                    subject = subject,
+                    preview = MimeParser.collapse(draft.body).take(MimeParser.MAX_PREVIEW_CHARS),
+                    dateMillis = draft.dateMillis,
+                    messageId = built.messageId,
+                    bodyText = draft.body,
+                ),
+            )
+            SentMessage(id)
         }
-        val subject = MimeParser.cleanHeaderText(draft.subject).ifBlank { "(No subject)" }
-        val id = db.insertSent(
-            LocalSent(
-                accountId = account.id,
-                fromName = account.displayName,
-                fromAddress = account.email,
-                to = Addresses.formatList(draft.to),
-                cc = Addresses.formatList(draft.cc),
-                subject = subject,
-                preview = MimeParser.collapse(draft.body).take(MimeParser.MAX_PREVIEW_CHARS),
-                dateMillis = draft.dateMillis,
-                messageId = built.messageId,
-                bodyText = draft.body,
-            ),
-        )
-        SentMessage(id)
     }
 
     /** Saves or updates a draft on this phone under [draftId]. */

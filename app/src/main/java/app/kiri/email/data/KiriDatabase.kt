@@ -59,6 +59,17 @@ data class LocalDraftRecord(
 private const val DRAFT_COLUMNS =
     "id, to_addrs, cc_addrs, bcc_addrs, subject, body_text, in_reply_to, refs, message_id, date_millis, draft_uid, draft_dirty"
 
+/** Splits a search into up to eight folded words. */
+internal fun searchWords(query: String): List<String> =
+    query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }.take(8)
+
+/** True if every folded word is in at least one field, ignoring case for all scripts. */
+internal fun matchesSearchWords(words: List<String>, fields: List<String>): Boolean {
+    if (words.isEmpty()) return true
+    val folded = fields.map { it.lowercase() }
+    return words.all { word -> folded.any { it.contains(word) } }
+}
+
 /**
  * The encrypted local store. SQLCipher encrypts the whole file with a random key that is
  * wrapped by Android Keystore (see [SecureStore]). All statements use bound arguments.
@@ -527,22 +538,40 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
 
     /**
      * Lists messages newest first. [query] matches sender, recipients, subject or preview text,
-     * ignoring case, with every word required. Blank returns the newest [LIST_LIMIT] messages.
+     * ignoring case for any script, with every word required. Blank returns the newest
+     * [LIST_LIMIT] messages.
      */
     @Synchronized
     fun messages(accountId: String, folder: Folder, query: String): List<MessageSummary> {
-        val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }.take(8)
-        // A String array picks rawQuery(String, String[]). The Object... overload does not bind
-        // correctly on SQLCipher for Android (empty result or datatype mismatch on device).
-        val args = mutableListOf<String>(accountId, folder.key)
-        val filter = StringBuilder("account_id = ? AND folder = ?")
-        for (word in words) {
-            filter.append(" AND (instr(lower(subject), ?) > 0 OR instr(lower(from_name), ?) > 0 OR instr(lower(from_address), ?) > 0 OR instr(lower(to_addrs), ?) > 0 OR instr(lower(cc_addrs), ?) > 0 OR instr(lower(preview), ?) > 0)")
-            repeat(6) { args += word }
-        }
+        val words = searchWords(query)
         val out = mutableListOf<MessageSummary>()
-        db.rawQuery("SELECT $summaryColumns FROM messages WHERE $filter ORDER BY date_millis DESC, id DESC LIMIT $LIST_LIMIT", args.toTypedArray()).use { cursor ->
-            while (cursor.moveToNext()) out += cursor.toSummary()
+        // SQLite's lower() folds ASCII letters only, so the word match runs in Kotlin. A String
+        // array picks rawQuery(String, String[]); the Object... overload does not bind correctly
+        // on SQLCipher for Android.
+        db.rawQuery(
+            "SELECT $summaryColumns FROM messages WHERE account_id = ? AND folder = ? ORDER BY date_millis DESC, id DESC",
+            arrayOf(accountId, folder.key),
+        ).use { cursor ->
+            val subject = cursor.getColumnIndexOrThrow("subject")
+            val fromName = cursor.getColumnIndexOrThrow("from_name")
+            val fromAddress = cursor.getColumnIndexOrThrow("from_address")
+            val to = cursor.getColumnIndexOrThrow("to_addrs")
+            val cc = cursor.getColumnIndexOrThrow("cc_addrs")
+            val preview = cursor.getColumnIndexOrThrow("preview")
+            while (cursor.moveToNext() && out.size < LIST_LIMIT) {
+                if (words.isNotEmpty()) {
+                    val fields = listOf(
+                        cursor.getString(subject),
+                        cursor.getString(fromName),
+                        cursor.getString(fromAddress),
+                        cursor.getString(to),
+                        cursor.getString(cc),
+                        cursor.getString(preview),
+                    )
+                    if (!matchesSearchWords(words, fields)) continue
+                }
+                out += cursor.toSummary()
+            }
         }
         return out
     }

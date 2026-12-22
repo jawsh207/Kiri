@@ -96,7 +96,11 @@ internal fun authenticateWithDeviceLock(
             BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL,
         )
         .build()
-    prompt.authenticate(BiometricPrompt.CryptoObject(cipher), CancellationSignal(), executor, callback)
+    try {
+        prompt.authenticate(BiometricPrompt.CryptoObject(cipher), CancellationSignal(), executor, callback)
+    } catch (_: Exception) {
+        onResult(null)
+    }
 }
 
 /**

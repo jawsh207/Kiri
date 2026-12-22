@@ -52,9 +52,12 @@ class SmtpClient(
         }
     }
 
-    /** Sends [message] to [recipients]. The caller has already checked the addresses. */
+    /** Sends [message] to [recipients]. Refuses addresses that could inject an SMTP command. */
     fun sendMessage(message: ByteArray, fromAddress: String, recipients: List<String>) {
         if (recipients.isEmpty()) throw MailException(MailErrorKind.NotConfigured)
+        if (!Addresses.isValid(fromAddress) || recipients.any { !Addresses.isValid(it) }) {
+            throw MailException(MailErrorKind.NotConfigured)
+        }
         if (message.size > MAX_MESSAGE_BYTES) throw MailException(MailErrorKind.TooLarge)
         networkCall {
             try {
@@ -308,8 +311,8 @@ object OutgoingMail {
     }
 
     private fun cleanText(value: String): String =
-        value.filter { it == ' ' || it.code in 0x21..0x7e || it.code > 0x7f }
-            .replace(Regex("[\\r\\n\\t]+"), " ")
+        value.replace(Regex("[\\r\\n\\t]+"), " ")
+            .filter { it == ' ' || it.code in 0x21..0x7e || it.code >= 0xa0 }
             .trim()
             .take(900)
 

@@ -54,6 +54,7 @@ data class KiriUiState(
     val addingAccount: Boolean = false,
     val addAccountError: String? = null,
     val appLock: Boolean = false,
+    val signOutError: String? = null,
 )
 
 /**
@@ -70,8 +71,26 @@ class ComposeUiState(seed: ComposeSeed) {
     val sending = mutableStateOf(false)
     val error = mutableStateOf<String?>(null)
     val leaving = mutableStateOf(false)
+    val sent = mutableStateOf(false)
+    val closed = mutableStateOf(false)
     val hasDraft = mutableStateOf(seed.draftId != null)
     val draftKey: String = seed.draftId ?: java.util.UUID.randomUUID().toString()
+}
+
+/**
+ * State of one archive, delete or move action. It lives in the view model, so rotation keeps
+ * the action running and the screen can show its result after it is recreated.
+ */
+class MailActionState {
+    val busy = mutableStateOf(false)
+    val done = mutableStateOf(false)
+    val error = mutableStateOf<String?>(null)
+
+    internal fun reset() {
+        busy.value = false
+        done.value = false
+        error.value = null
+    }
 }
 
 /**
@@ -100,6 +119,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     val screens = mutableStateListOf<Screen>(Screen.Home)
     private var composeState: ComposeUiState? = null
     private var composeSeed: ComposeSeed? = null
+    private val homeAction = MailActionState()
+    private var messageAction: Pair<String, MailActionState>? = null
 
     fun composeUiState(seed: ComposeSeed): ComposeUiState {
         val current = composeState
@@ -113,6 +134,24 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     fun clearComposeUiState() {
         composeState = null
         composeSeed = null
+    }
+
+    fun homeActionState(): MailActionState = homeAction
+
+    fun messageActionState(messageId: String): MailActionState {
+        val current = messageAction
+        if (current != null && current.first == messageId) return current.second
+        return MailActionState().also { messageAction = messageId to it }
+    }
+
+    /** Drops the one-message action state after the message screen has handled its result. */
+    fun clearMessageAction(messageId: String) {
+        if (messageAction?.first == messageId) messageAction = null
+    }
+
+    private fun resetActionStates() {
+        homeAction.reset()
+        messageAction = null
     }
 
     override fun onCleared() {
@@ -164,6 +203,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         screens.clear()
         screens.add(Screen.Home)
         clearComposeUiState()
+        resetActionStates()
         _ui.value = KiriUiState(booting = true, appLock = true, settings = _ui.value.settings)
         try {
             io { container.closeDatabase() }
@@ -365,6 +405,10 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                         searchActive = false,
                     )
                 }
+                screens.clear()
+                screens.add(Screen.Home)
+                clearComposeUiState()
+                resetActionStates()
                 SyncScheduler.schedule(app, _ui.value.settings)
                 loadMessages()
                 refresh()
@@ -380,11 +424,16 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(addAccountError = null) }
     }
 
+    fun clearSignOutError() {
+        _ui.update { it.copy(signOutError = null) }
+    }
+
     /** Removes the account, its saved mail and its password. Mail on the server is untouched. */
     fun signOut() {
         val account = _ui.value.account ?: return
         if (signingOutAccountId == account.id) return
         signingOutAccountId = account.id
+        _ui.update { it.copy(signOutError = null) }
         searchJob?.cancel()
         syncGeneration++
         syncJob?.cancel()
@@ -403,11 +452,17 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             signingOutAccountId = null
             if (removed.isFailure) {
                 Log.e("Kiri", "Could not remove account", removed.exceptionOrNull())
-                _ui.update { it.copy(syncing = false) }
+                val reason = removed.exceptionOrNull()?.let { app.getString(mailErrorRes(it)) }
+                    ?: app.getString(R.string.error_generic)
+                _ui.update { it.copy(syncing = false, signOutError = reason) }
                 SyncScheduler.schedule(app, _ui.value.settings)
                 return@launch
             }
             attempt { container.settings.clearSyncResult() }
+            screens.clear()
+            screens.add(Screen.Home)
+            clearComposeUiState()
+            resetActionStates()
             _ui.update { state ->
                 if (state.account?.id != account.id) {
                     state
@@ -485,8 +540,62 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Loads a local draft for editing. */
-    suspend fun openDraft(id: String): ComposeSeed? = io { container.repository.draftSeed(id) }
+    /** Loads a local draft for editing. Returns null if the draft can no longer be read. */
+    suspend fun openDraft(id: String): ComposeSeed? = try {
+        io { container.repository.draftSeed(id) }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        Log.e("Kiri", "Could not open draft", error)
+        null
+    }
+
+    /** Sends from the retained view model scope, so rotation cannot stop a send or lose its state. */
+    fun sendCompose(compose: ComposeUiState, draft: OutgoingDraft, seedForSave: ComposeSeed) {
+        if (compose.sending.value || compose.sent.value) return
+        if (_ui.value.account == null) return
+        compose.sending.value = true
+        compose.error.value = null
+        dataScope.launch {
+            if (saveDraft(compose.draftKey, seedForSave).isSuccess) compose.hasDraft.value = true
+            val result = send(draft)
+            result.onSuccess {
+                // Keep sending on until the draft is gone, so a second tap cannot send again.
+                deleteDraft(compose.draftKey)
+                compose.hasDraft.value = false
+                compose.sending.value = false
+                compose.sent.value = true
+            }.onFailure { error ->
+                compose.sending.value = false
+                compose.error.value = app.getString(mailErrorRes(error))
+            }
+        }
+    }
+
+    /** Saves or removes the draft and closes the composer, without being stopped by rotation. */
+    fun leaveCompose(compose: ComposeUiState, seedForSave: ComposeSeed, hasContent: Boolean) {
+        if (compose.sending.value || compose.leaving.value || compose.sent.value || compose.closed.value) return
+        if (_ui.value.account == null) return
+        compose.leaving.value = true
+        dataScope.launch {
+            if (hasContent) {
+                val result = saveDraft(compose.draftKey, seedForSave)
+                result.onSuccess {
+                    compose.hasDraft.value = true
+                    compose.leaving.value = false
+                    compose.closed.value = true
+                }.onFailure { error ->
+                    compose.leaving.value = false
+                    compose.error.value = app.getString(mailErrorRes(error))
+                }
+            } else {
+                if (compose.hasDraft.value) deleteDraft(compose.draftKey)
+                compose.hasDraft.value = false
+                compose.leaving.value = false
+                compose.closed.value = true
+            }
+        }
+    }
 
     /** Removes a local draft from the Drafts folder. */
     suspend fun deleteDraft(id: String) {
@@ -502,32 +611,47 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Archives messages and removes them from the current list. */
-    suspend fun archiveMessages(ids: List<String>): Result<Unit> = applyAction { accountId ->
+    fun archiveMessages(state: MailActionState, ids: List<String>) = runAction(state) { accountId ->
         container.repository.archiveMessages(accountId, ids)
     }
 
     /** Deletes messages (server mail goes to Trash; mail in Trash is removed for good). */
-    suspend fun deleteMessages(ids: List<String>): Result<Unit> = applyAction { accountId ->
+    fun deleteMessages(state: MailActionState, ids: List<String>) = runAction(state) { accountId ->
         container.repository.deleteMessages(accountId, ids)
     }
 
     /** Moves messages to another server folder. */
-    suspend fun moveMessages(ids: List<String>, target: Folder): Result<Unit> = applyAction { accountId ->
+    fun moveMessages(state: MailActionState, ids: List<String>, target: Folder) = runAction(state) { accountId ->
         container.repository.moveMessages(accountId, ids, target)
     }
 
-    private suspend fun applyAction(block: suspend (String) -> Unit): Result<Unit> {
-        val account = _ui.value.account ?: return Result.failure(MailException(MailErrorKind.NotConfigured))
-        return try {
-            io { block(account.id) }
-            loadMessages()
-            Result.success(Unit)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            // A failed action can still have changed some local rows; show the real list.
-            loadMessages()
-            Result.failure(error)
+    /**
+     * Runs archive, delete or move in the retained scope, so rotation cannot stop it. The
+     * screen shows [MailActionState.done] or [MailActionState.error] when the action ends.
+     */
+    private fun runAction(state: MailActionState, block: suspend (String) -> Unit) {
+        if (state.busy.value || state.done.value) return
+        val account = _ui.value.account
+        if (account == null) {
+            state.error.value = app.getString(mailErrorRes(MailException(MailErrorKind.NotConfigured)))
+            return
+        }
+        state.busy.value = true
+        state.error.value = null
+        dataScope.launch {
+            try {
+                io { block(account.id) }
+                loadMessages()
+                state.busy.value = false
+                state.done.value = true
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                // A failed action can still have changed some local rows; show the real list.
+                loadMessages()
+                state.busy.value = false
+                state.error.value = app.getString(mailErrorRes(error))
+            }
         }
     }
 

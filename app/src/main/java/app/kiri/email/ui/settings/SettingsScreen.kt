@@ -8,39 +8,35 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
-import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -52,7 +48,6 @@ import app.kiri.email.ui.KiriViewModel
 import app.kiri.email.ui.authenticateWithDeviceLock
 import app.kiri.email.ui.components.BackTopBar
 import app.kiri.email.ui.components.ListRow
-import app.kiri.email.ui.components.ListRowContent
 import app.kiri.email.ui.components.SEGMENT_GAP
 import app.kiri.email.ui.components.SectionHeader
 import app.kiri.email.ui.components.segmentShape
@@ -63,11 +58,17 @@ import kotlinx.coroutines.launch
 
 /**
  * Settings in grouped cards, in the same style as Notes' Settings: the mailbox and sign out,
- * background sync choices (WorkManager), the last sync, a plain summary of the security design,
- * and the app version. Turning on notifications asks for Android's notification permission.
+ * background sync choices (WorkManager), the last sync, app lock, a row that opens the security
+ * details, and the app version. Turning on notifications asks for Android's notification
+ * permission.
  */
 @Composable
-fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit, onOpenLicense: () -> Unit) {
+fun SettingsScreen(
+    viewModel: KiriViewModel,
+    onBack: () -> Unit,
+    onOpenLicense: () -> Unit,
+    onOpenSecurity: () -> Unit,
+) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val account = ui.account ?: return
     val settings = ui.settings
@@ -84,7 +85,6 @@ fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit, onOpenLicense: 
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    LaunchedEffect(Unit) { notifyAllowed = notificationsAllowed() }
     LifecycleResumeEffect(Unit) {
         notifyAllowed = notificationsAllowed()
         if (notifyAllowed) notifyDenied = false
@@ -200,6 +200,18 @@ fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit, onOpenLicense: 
             text = { Text(stringResource(notice.second)) },
             confirmButton = {
                 TextButton(onClick = { lockNotice = null }) { Text(stringResource(R.string.ok)) }
+            },
+        )
+    }
+
+    val signOutError = ui.signOutError
+    if (signOutError != null) {
+        AlertDialog(
+            onDismissRequest = viewModel::clearSignOutError,
+            title = { Text(stringResource(R.string.sign_out_failed_title)) },
+            text = { Text(signOutError) },
+            confirmButton = {
+                TextButton(onClick = viewModel::clearSignOutError) { Text(stringResource(R.string.ok)) }
             },
         )
     }
@@ -342,31 +354,19 @@ fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit, onOpenLicense: 
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
-            // One card that explains the three protections built into Kiri.
+            // One card that opens the three protections built into Kiri.
             item {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceBright,
-                    modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth(),
-                ) {
-                    Column(Modifier.padding(vertical = 4.dp)) {
-                        SecurityPoint(
-                            icon = Icons.Outlined.Lock,
-                            title = stringResource(R.string.security_storage_title),
-                            summary = stringResource(R.string.security_storage_summary),
-                        )
-                        SecurityPoint(
-                            icon = Icons.Outlined.Code,
-                            title = stringResource(R.string.security_html_title),
-                            summary = stringResource(R.string.security_html_summary),
-                        )
-                        SecurityPoint(
-                            icon = Icons.Outlined.Lock,
-                            title = stringResource(R.string.security_tls_title),
-                            summary = stringResource(R.string.security_tls_summary),
-                        )
-                    }
-                }
+                ListRow(
+                    icon = Icons.Outlined.Security,
+                    title = stringResource(R.string.security_details_title),
+                    summary = stringResource(R.string.security_details_summary),
+                    shape = segmentShape(0, 1),
+                    onClick = onOpenSecurity,
+                    trailing = {
+                        Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
             }
 
             item { SectionHeader(stringResource(R.string.section_about)) }
@@ -384,8 +384,3 @@ fun SettingsScreen(viewModel: KiriViewModel, onBack: () -> Unit, onOpenLicense: 
     }
 }
 
-/** One protection inside the security card: icon, title and a short explanation. */
-@Composable
-private fun SecurityPoint(icon: ImageVector, title: String, summary: String) {
-    ListRowContent(icon, title, summary = summary)
-}

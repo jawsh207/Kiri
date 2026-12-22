@@ -32,7 +32,7 @@ object HtmlSanitizer {
     private val EVENT_ATTR = Regex("^on", RegexOption.IGNORE_CASE)
     private val UNSAFE_SCHEME = Regex("^\\s*(javascript|vbscript|data|file|content|blob|about|intent):", RegexOption.IGNORE_CASE)
     private val CSS_IMPORT = Regex("@import[^;]*(;|$)", RegexOption.IGNORE_CASE)
-    private val CSS_URL = Regex("url\\(\\s*(['\"]?)([^)'\"]*)\\1\\s*\\)", RegexOption.IGNORE_CASE)
+    private val CSS_URL = Regex("url\\(\\s*(?:\"([^\"]*)\"|'([^']*)'|([^)\\s'\"]*))\\s*\\)", RegexOption.IGNORE_CASE)
     private val CSS_DANGEROUS = Regex("expression\\s*\\(|javascript\\s*:|behavior\\s*:|-moz-binding", RegexOption.IGNORE_CASE)
     private val STYLE_DIM = Regex(
         "(?:^|;)\\s*(width|height)\\s*:\\s*([0-9]*\\.?[0-9]+)\\s*(px|em|rem|%|pt|vw|vh)?\\s*(?:!important\\s*)?(?:;|$)",
@@ -182,11 +182,12 @@ object HtmlSanitizer {
         val host = uri.host?.lowercase()?.trimEnd('.').orEmpty()
         if (host.isNotEmpty() && TRACKER_HOSTS.any { host == it || host.endsWith(".$it") }) return true
         val path = uri.path.orEmpty().lowercase()
-        if (host.endsWith("facebook.com") && path.startsWith("/tr")) return true
-        if (host.endsWith("sendgrid.net") && path.startsWith("/wf/open")) return true
-        if (host.endsWith("list-manage.com") && path.contains("/track")) return true
-        if (host.endsWith("mailgun.org") && path.startsWith("/o/")) return true
-        if (host.endsWith("mandrillapp.com") && path.contains("/track")) return true
+        fun domainIs(domain: String): Boolean = host == domain || host.endsWith(".$domain")
+        if (domainIs("facebook.com") && path.startsWith("/tr")) return true
+        if (domainIs("sendgrid.net") && path.startsWith("/wf/open")) return true
+        if (domainIs("list-manage.com") && path.contains("/track")) return true
+        if (domainIs("mailgun.org") && path.startsWith("/o/")) return true
+        if (domainIs("mandrillapp.com") && path.contains("/track")) return true
         if (path == "/pixel" || path.startsWith("/pixel/") || path.endsWith("/pixel.gif") ||
             path.endsWith("/open.gif") || path.endsWith("/track.gif") || path.endsWith("/1x1.gif")
         ) return true
@@ -208,7 +209,10 @@ object HtmlSanitizer {
         if (css.isBlank()) return ""
         var out = css.replace(CSS_IMPORT, " ")
         out = CSS_URL.replace(out) { match ->
-            val url = keepImage(images, match.groupValues[2], "")
+            val raw = match.groupValues[1].ifEmpty {
+                match.groupValues[2].ifEmpty { match.groupValues[3] }
+            }
+            val url = keepImage(images, raw, "")
             if (url != null) "url(\"$url\")" else "none"
         }
         return out.replace(CSS_DANGEROUS, "")

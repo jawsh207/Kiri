@@ -31,7 +31,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,12 +47,10 @@ import app.kiri.email.R
 import app.kiri.email.data.ComposeSeed
 import app.kiri.email.data.OutgoingDraft
 import app.kiri.email.mail.Addresses
-import app.kiri.email.mail.mailErrorRes
 import app.kiri.email.ui.KiriViewModel
 import app.kiri.email.ui.components.BackTopBar
 import app.kiri.email.ui.components.ErrorBanner
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
  * Writes and sends a new message, a reply, a reply all or an edited local draft. Changes are
@@ -69,7 +66,6 @@ fun ComposeScreen(
     onSent: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     // Mail content stays in plain memory in the view model, not in saveable state that
     // Android may write out, and a rotation keeps the message being written.
     val compose = viewModel.composeUiState(seed)
@@ -82,9 +78,14 @@ fun ComposeScreen(
     var sending by compose.sending
     var error by compose.error
     var leaving by compose.leaving
+    val sent by compose.sent
+    val closed by compose.closed
     // One stable key for this draft, so autosave, Back and Send always update the same row.
     val draftKey = compose.draftKey
     var hasDraft by compose.hasDraft
+
+    LaunchedEffect(sent) { if (sent) onSent() }
+    LaunchedEffect(closed) { if (closed) onBack() }
 
     fun hasContent(): Boolean = to.isNotBlank() || cc.isNotBlank() || bcc.isNotBlank() || subject.isNotBlank() || body.isNotBlank()
     fun seedForSave(): ComposeSeed = ComposeSeed(
@@ -100,28 +101,16 @@ fun ComposeScreen(
 
     val dirty = to != seed.to || cc != seed.cc || bcc != seed.bcc || subject != seed.subject || body != seed.body
     val requestBack: () -> Unit = {
-        if (!sending && !leaving) {
+        if (!sending && !leaving && !sent && !closed) {
             // A saved new draft cleared back to empty is not dirty, but must still be removed.
             if (!dirty && !(hasDraft && !hasContent())) {
                 onBack()
             } else {
-                leaving = true
-                scope.launch {
-                    if (hasContent()) {
-                        viewModel.saveDraft(draftKey, seedForSave())
-                            .onSuccess { hasDraft = true; leaving = false; onBack() }
-                            .onFailure { leaving = false; error = context.getString(mailErrorRes(it)) }
-                    } else {
-                        if (hasDraft) viewModel.deleteDraft(draftKey)
-                        hasDraft = false
-                        leaving = false
-                        onBack()
-                    }
-                }
+                viewModel.leaveCompose(compose, seedForSave(), hasContent())
             }
         }
     }
-    // While sending, keep the screen (and the send coroutine) alive even if Back is pressed.
+    // Back is handled here while the composer is open, including during a send or draft save.
     BackHandler(enabled = true) { requestBack() }
 
     // Save as the user types, after a short pause. Empty drafts are removed instead.
@@ -139,7 +128,7 @@ fun ComposeScreen(
     }
 
     fun submit() {
-        if (sending) return
+        if (sending || sent || leaving) return
         val toList = Addresses.parseUserList(to)
         val ccList = Addresses.parseUserList(cc)
         val bccList = Addresses.parseUserList(bcc)
@@ -152,7 +141,6 @@ fun ComposeScreen(
             return
         }
         error = null
-        sending = true
         val draft = OutgoingDraft(
             to = toList,
             cc = ccList,
@@ -162,21 +150,8 @@ fun ComposeScreen(
             inReplyTo = seed.inReplyTo.takeIf { it.isNotBlank() },
             references = seed.references.takeIf { it.isNotBlank() },
         )
-        scope.launch {
-            // Keep a draft copy if sending fails. Sends and deletes use the same draft key.
-            if (viewModel.saveDraft(draftKey, seedForSave()).isSuccess) hasDraft = true
-            val result = viewModel.send(draft)
-            result.onSuccess {
-                // Keep sending on until the draft is gone, so a second tap cannot send again.
-                viewModel.deleteDraft(draftKey)
-                hasDraft = false
-                sending = false
-                onSent()
-            }.onFailure {
-                sending = false
-                error = context.getString(mailErrorRes(it))
-            }
-        }
+        // Keep a draft copy if sending fails. Sends and deletes use the same draft key.
+        viewModel.sendCompose(compose, draft, seedForSave())
     }
 
     Scaffold(
@@ -259,9 +234,10 @@ fun ComposeScreen(
             Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceBright, modifier = Modifier.fillMaxWidth()) {
                 Box(Modifier.padding(16.dp)) {
                     val scheme = MaterialTheme.colorScheme
+                    val bodyLabel = stringResource(R.string.field_body)
                     if (body.isEmpty()) {
                         Text(
-                            stringResource(R.string.field_body),
+                            bodyLabel,
                             style = MaterialTheme.typography.bodyLarge,
                             color = scheme.onSurfaceVariant.copy(alpha = 0.6f),
                         )
@@ -273,7 +249,8 @@ fun ComposeScreen(
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
                         cursorBrush = SolidColor(scheme.primary),
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 220.dp),
+                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 220.dp)
+                            .semantics { contentDescription = bodyLabel },
                     )
                 }
             }

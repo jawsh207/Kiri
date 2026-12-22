@@ -201,6 +201,7 @@ class FakeImapServer(
     @Volatile var user: String = USER
     @Volatile var password: String = PASSWORD
     @Volatile var sentMailbox: String? = "Sent Items"
+    @Volatile var literalMailbox: String? = null
     @Volatile var moveCapable: Boolean = true
     @Volatile var uidPlus: Boolean = true
     @Volatile var uidValidity: Long = 42L
@@ -282,6 +283,12 @@ class FakeImapServer(
                     command == "LIST" -> {
                         wire.write("* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n")
                         if (sentMailbox != null) wire.write("* LIST (\\HasNoChildren \\Sent) \"/\" \"$sentMailbox\"\r\n")
+                        literalMailbox?.let { name ->
+                            val bytes = name.toByteArray(Charsets.UTF_8)
+                            wire.write("* LIST (\\HasNoChildren \\Archive) \"/\" {${bytes.size}}\r\n")
+                            wire.write(bytes)
+                            wire.write("\r\n")
+                        }
                         wire.write("* LIST (\\HasNoChildren \\Archive) \"/\" \"Archive\"\r\n")
                         wire.write("* LIST (\\HasNoChildren \\Drafts) \"/\" \"Drafts\"\r\n")
                         wire.write("* LIST (\\HasNoChildren \\Junk) \"/\" \"Spam\"\r\n")

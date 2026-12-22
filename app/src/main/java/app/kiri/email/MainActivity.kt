@@ -21,7 +21,9 @@ class MainActivity : ComponentActivity() {
         window.setHideOverlayWindows(true)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        if (intent?.action == ACTION_OPEN_INBOX) InboxRequest.trigger()
+        // Only a fresh launch from the notification opens the Inbox. A rotation must not
+        // replay the old intent and throw away the screen the user is on.
+        if (savedInstanceState == null && intent?.action == ACTION_OPEN_INBOX) InboxRequest.trigger()
         setContent {
             KiriTheme {
                 KiriApp()

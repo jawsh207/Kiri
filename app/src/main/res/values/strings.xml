@@ -144,6 +144,7 @@
     <string name="settings_sign_out_summary">Remove this account and all mail saved on this phone.</string>
     <string name="sign_out_title">Sign out?</string>
     <string name="sign_out_body">The account and all mail saved on this phone will be removed. Mail on the server stays.</string>
+    <string name="sign_out_failed_title">Could not sign out</string>
     <string name="section_sync">Background sync</string>
     <string name="settings_background_title">Sync in the background</string>
     <string name="settings_background_summary">WorkManager checks for new mail about every 15 minutes. No Google services are needed.</string>
@@ -175,6 +176,8 @@
     <string name="app_lock_off_title">Turn off app lock?</string>
     <string name="app_lock_off_body">Kiri will open without asking for your screen lock or fingerprint. Saved mail stays encrypted on this phone.</string>
     <string name="app_lock_turn_off">Turn off</string>
+    <string name="security_details_title">Security details</string>
+    <string name="security_details_summary">Encrypted storage, safe HTML view and secure connections.</string>
     <string name="security_storage_title">Encrypted storage</string>
     <string name="security_storage_summary">Mail, account details and the database are encrypted on this phone.</string>
     <string name="security_html_title">Safe HTML view</string>

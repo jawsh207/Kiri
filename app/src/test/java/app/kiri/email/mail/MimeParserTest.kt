@@ -176,6 +176,8 @@ class MimeParserTest {
         assertEquals(listOf("jane@example.com", "a@example.com", "b@example.com", "c@example.com"), addresses.map { it.address })
         assertNotNull(MimeParser.parseHeaderDate("Tue, 17 Jun 2025 10:30:00 +0000 (UTC)"))
         assertEquals(1_750_156_200_000L, MimeParser.parseInternalDate("17-Jun-2025 10:30:00 +0000"))
+        assertEquals(1_750_156_200_000L, MimeParser.parseInternalDate("17-JUN-2025 10:30:00 +0000"))
+        assertEquals("Hi there", MimeParser.cleanHeaderText("Hi\u007f\u0085 there"))
         assertEquals(null, MimeParser.parseHeaderDate("not a date"))
     }
 }

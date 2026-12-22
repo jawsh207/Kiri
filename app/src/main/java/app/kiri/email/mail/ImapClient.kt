@@ -7,6 +7,7 @@ import java.io.Closeable
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.Socket
+import java.util.Locale
 
 /** One message header from a UID FETCH. */
 data class FetchedHeader(
@@ -73,11 +74,11 @@ class ImapClient(
     /** All mailboxes from LIST, including folders made by the user. */
     fun listMailboxes(): List<MailboxInfo> {
         val lines = command("LIST \"\" \"*\"").untagged.map { line ->
-            // A mailbox name can come as a literal after "{n}". Put it back as a quoted name.
+            // A mailbox name can come as a literal. readLogicalLine removed the {n} marker, so
+            // put the name back as a quoted string for parseMailboxes.
             val literal = line.literals.firstOrNull()
-            if (literal != null && line.text.endsWith("}")) {
-                val open = line.text.lastIndexOf('{')
-                line.text.substring(0, open) + ImapWire.quote(String(literal, Charsets.UTF_8))
+            if (literal != null) {
+                line.text.trimEnd() + " " + ImapWire.quote(String(literal, Charsets.UTF_8))
             } else {
                 line.text
             }
@@ -276,7 +277,7 @@ class ImapClient(
         output = target.getOutputStream()
     }
 
-    private fun newTag(): String = "A%04d".format(nextTag++)
+    private fun newTag(): String = "A%04d".format(Locale.US, nextTag++)
 
     private fun write(text: String) {
         output.write(text.toByteArray(Charsets.UTF_8))

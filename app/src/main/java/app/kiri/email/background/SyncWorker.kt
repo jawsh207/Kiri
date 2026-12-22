@@ -79,8 +79,12 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
             // The account may have signed out while this sync was running: do not report or notify then.
             val stillPresent = withContext(Dispatchers.IO) { container.repository.accounts().any { it.id == account.id } }
             if (!stillPresent) return Result.success()
+            // Re-read the settings and lock state, since the user may have changed them mid-sync.
+            val latest = container.settings.settings.first()
+            if (!latest.backgroundSync) return Result.success()
+            if (container.secrets.isLockEnabled() && !container.secrets.isUnlocked()) return Result.success()
             container.settings.setSyncResult(ok = true, error = null)
-            if (outcome.newCount > 0 && settings.notifyNewMail) {
+            if (outcome.newCount > 0 && latest.notifyNewMail) {
                 MailNotifier.notifyNewMail(applicationContext, outcome.newCount)
             }
             Result.success()

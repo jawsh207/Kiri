@@ -51,6 +51,7 @@ import app.kiri.email.ui.compose.ComposeScreen
 import app.kiri.email.ui.home.HomeScreen
 import app.kiri.email.ui.message.MessageScreen
 import app.kiri.email.ui.settings.LicenseScreen
+import app.kiri.email.ui.settings.SecurityDetailsScreen
 import app.kiri.email.ui.settings.SettingsScreen
 import app.kiri.email.ui.setup.SetupScreen
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -64,6 +65,7 @@ sealed interface Screen {
     data object Home : Screen
     data object Settings : Screen
     data object License : Screen
+    data object SecurityDetails : Screen
     data class Message(val id: String) : Screen
     data class Compose(val seed: ComposeSeed) : Screen
 }
@@ -217,8 +219,14 @@ private fun SignedInApp(viewModel: KiriViewModel) {
                     onCompose = { stack.add(Screen.Compose(ComposeSeed())) },
                     onOpenSettings = { stack.add(Screen.Settings) },
                 )
-                Screen.Settings -> SettingsScreen(viewModel = viewModel, onBack = goBack, onOpenLicense = { stack.add(Screen.License) })
+                Screen.Settings -> SettingsScreen(
+                    viewModel = viewModel,
+                    onBack = goBack,
+                    onOpenLicense = { stack.add(Screen.License) },
+                    onOpenSecurity = { stack.add(Screen.SecurityDetails) },
+                )
                 Screen.License -> LicenseScreen(onBack = goBack)
+                Screen.SecurityDetails -> SecurityDetailsScreen(onBack = goBack)
                 is Screen.Message -> MessageScreen(
                     viewModel = viewModel,
                     messageId = screen.id,

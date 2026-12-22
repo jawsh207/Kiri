@@ -116,7 +116,7 @@ class SecureStore(context: Context) {
             saveLockedVault(updated, dek)
             sessionSecrets = updated
         } else {
-            prefs.edit().remove(key).commit()
+            if (!prefs.edit().remove(key).commit()) throw SecretException()
         }
     }
 

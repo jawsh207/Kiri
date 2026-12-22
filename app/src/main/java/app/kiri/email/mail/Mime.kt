@@ -8,6 +8,7 @@ import java.nio.charset.CodingErrorAction
 import java.time.Instant
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeFormatterBuilder
 import java.util.Base64
 import java.util.Locale
 
@@ -56,7 +57,10 @@ object MimeParser {
     private val SPACES = Regex("\\s+")
     private val COMMENT = Regex("\\([^()]*\\)")
     private val HEADER_DATE = DateTimeFormatter.RFC_1123_DATE_TIME
-    private val INTERNAL_DATE = DateTimeFormatter.ofPattern("d-MMM-yyyy HH:mm:ss Z", Locale.US)
+    private val INTERNAL_DATE = DateTimeFormatterBuilder()
+        .parseCaseInsensitive()
+        .appendPattern("d-MMM-yyyy HH:mm:ss Z")
+        .toFormatter(Locale.US)
 
     /** Parses just the header block. Used for the inbox list, where bodies are not fetched. */
     fun parseHeaders(headerBytes: ByteArray): ParsedHeaders {
@@ -119,7 +123,10 @@ object MimeParser {
 
     /** Decoded header text with control characters and line breaks flattened to spaces. */
     fun cleanHeaderText(value: String): String =
-        decodeWords(value).filter { it == '\t' || it.code >= 0x20 }.replace(SPACES, " ").trim()
+        decodeWords(value)
+            .filter { it == '\t' || (it.code >= 0x20 && it.code !in 0x7f..0x9f) }
+            .replace(SPACES, " ")
+            .trim()
 
     /** Parses an RFC 5322 Date header into epoch milliseconds, or null. */
     fun parseHeaderDate(value: String?): Long? {

@@ -90,6 +90,16 @@ class HtmlSanitizerTest {
         assertTrue(HtmlSanitizer.isTrackerUrl("https://www.google-analytics.com/collect"))
         assertTrue(HtmlSanitizer.isTrackerUrl("https://www.google-analytics.com./collect"))
         assertFalse(HtmlSanitizer.isTrackerUrl("https://cdn.example/a.png"))
+        assertFalse(HtmlSanitizer.isTrackerUrl("https://notfacebook.com/tr/x"))
+        assertFalse(HtmlSanitizer.isTrackerUrl("https://mysendgrid.net/wf/open"))
+    }
+
+    @Test
+    fun keepsQuotedCssImageUrlWithParenthesis() {
+        val raw = """<div style='background-image:url("https://cdn.example/a)b.png")'>Hi</div>"""
+        val clean = HtmlSanitizer.sanitize(raw)
+        assertEquals(listOf(RemoteImage("https://cdn.example/a)b.png", "")), clean.images)
+        assertTrue(clean.html.contains("a)b.png"))
     }
 
     @Test
@@ -186,7 +196,7 @@ class HtmlSanitizerTest {
         assertFalse(HtmlSanitizer.isSafeLink("file:///etc/passwd"))
         assertFalse(HtmlSanitizer.isSafeLink("content://provider/x"))
         assertFalse(HtmlSanitizer.isSafeLink("https://"))
-                assertFalse(HtmlSanitizer.isSafeLink(" https://exa mple.com"))
+        assertFalse(HtmlSanitizer.isSafeLink(" https://exa mple.com"))
         assertFalse(HtmlSanitizer.isSafeLink("https://example.com\\@evil.example"))
         assertFalse(HtmlSanitizer.isSafeLink("mailto:not-an-address"))
         assertFalse(HtmlSanitizer.isSafeLink(" //example.com"))
@@ -347,7 +357,7 @@ class OutgoingMailTest {
         assertTrue(headerPart.contains("From: =?UTF-8?B?"))
         assertTrue(headerPart.contains("<me@example.com>"))
         assertTrue(headerPart.contains("To: Alice <alice@example.com>"))
-        assertTrue(headerPart.contains("Cc: carol@example.com>") || headerPart.contains("Cc: carol@example.com"))
+        assertTrue(headerPart.contains("Cc: carol@example.com"))
         assertTrue(headerPart.contains("In-Reply-To: <orig@example.com>"))
         assertTrue(headerPart.contains("References: <first@example.com> <orig@example.com>"))
         assertTrue(headerPart.contains("Message-ID: <${built.messageId.removeSurrounding("<", ">")}>"))
