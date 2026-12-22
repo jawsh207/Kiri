@@ -1,5 +1,6 @@
 package app.kiri.email.ui.message
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,6 +63,7 @@ import app.kiri.email.ui.components.EmptyState
 import app.kiri.email.ui.components.InitialAvatar
 import app.kiri.email.ui.components.MailHtmlView
 import app.kiri.email.ui.components.MoveTargetDialog
+import app.kiri.email.ui.components.moveTargets
 import app.kiri.email.ui.fullTime
 import kotlinx.coroutines.CancellationException
 
@@ -121,6 +123,8 @@ fun MessageScreen(
         snackbar.showSnackbar(message)
         action.error.value = null
     }
+    // While an archive, delete or move runs, keep this screen open so it can show the result.
+    BackHandler(enabled = busy) { }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -189,6 +193,7 @@ fun MessageScreen(
             folders = ui.folders,
             onDismiss = { showMoveDialog = false },
             onMove = { target ->
+                showMoveDialog = false
                 viewModel.moveMessages(action, listOf(messageId), target)
             },
         )
@@ -317,6 +322,7 @@ private fun MessageContent(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = { onReply(viewModel.replySeed(message, all = false)) },
+                enabled = !busy,
                 modifier = Modifier.weight(1f),
             ) {
                 Icon(Icons.AutoMirrored.Rounded.Reply, null, Modifier.size(18.dp))
@@ -326,6 +332,7 @@ private fun MessageContent(
             if (showReplyAll) {
                 OutlinedButton(
                     onClick = { onReply(viewModel.replySeed(message, all = true)) },
+                    enabled = !busy,
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.ReplyAll, null, Modifier.size(18.dp))
@@ -335,6 +342,7 @@ private fun MessageContent(
             }
         }
         val canServerMove = summary.uid != null && !summary.folder.isLocalOnly
+        val canMove = canServerMove && moveTargets(summary.folder, folders).isNotEmpty()
         val canDelete = canServerMove || summary.folder == Folder.Sent || (summary.folder == Folder.Drafts && summary.uid == null)
         val canArchive = canServerMove && summary.folder != Folder.Archive && folders.any { it == Folder.Archive }
         if (canServerMove || canDelete) {
@@ -368,7 +376,7 @@ private fun MessageContent(
                         )
                     }
                 }
-                if (canServerMove) {
+                if (canMove) {
                     OutlinedButton(
                         onClick = onMoveRequest,
                         enabled = !busy,

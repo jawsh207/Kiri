@@ -114,8 +114,8 @@ fun ComposeScreen(
     BackHandler(enabled = true) { requestBack() }
 
     // Save as the user types, after a short pause. Empty drafts are removed instead.
-    LaunchedEffect(to, cc, bcc, subject, body, sending, leaving) {
-        if (sending || leaving) return@LaunchedEffect
+    LaunchedEffect(to, cc, bcc, subject, body, sending, leaving, sent, closed) {
+        if (sending || leaving || sent || closed) return@LaunchedEffect
         val needsDelete = !hasContent() && hasDraft
         if (!dirty && !needsDelete) return@LaunchedEffect
         delay(900)

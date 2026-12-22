@@ -149,6 +149,11 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         if (messageAction?.first == messageId) messageAction = null
     }
 
+    /** Drops any one-message action state when the message screen leaves the back stack. */
+    fun clearMessageAction() {
+        messageAction = null
+    }
+
     private fun resetActionStates() {
         homeAction.reset()
         messageAction = null

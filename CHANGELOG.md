@@ -16,7 +16,11 @@ First working version.
 - Write, reply and reply all over SMTP TLS, with a copy in Sent and a best-effort append to the
   server's Sent mailbox.
 - Search cached mail, pull to refresh, and sync in the background with WorkManager only
-  (no UnifiedPush, no FCM).
+  (no UnifiedPush, no FCM). Search ignores letter case for all letters, including letters
+  outside plain English.
+- Archive, delete and move keep running through rotation. On the Home screen the selection
+  and its disabled action buttons stay visible until the action ends. Move opens only when
+  there is a folder to move to, and it closes when a target is picked.
 - Optional app lock bound to the phone's screen lock or fingerprint; while locked, Kiri
   closes the database and clears loaded mail from memory, and background sync waits.
 - Optional private notifications that never show sender, subject or body.

@@ -134,7 +134,10 @@ messages, sets the `\Deleted` flag and expunges them. Delete moves mail to Trash
 in Trash is marked `\Deleted` and expunged. Local Sent copies are removed from the phone.
 After an action succeeds, the affected local rows are removed and the list reloads; the target
 folder loads its new rows on its next sync. Delete falls back to permanent removal when the
-server has no Trash mailbox. Archive and Move are hidden when the target folder is missing.
+server has no Trash mailbox. Archive and Move are hidden when the target folder is missing;
+Move is also hidden when there is no other folder to move to. Archive, delete and move keep
+running through rotation, and the Home selection and its disabled action buttons stay
+visible until the action ends.
 
 ## Sending mail
 
@@ -210,7 +213,8 @@ Kiri.
 
 Tests in `app/src/test` run on the computer. They cover MIME parsing, HTML cleaning and link
 checks, address parsing, IMAP wire helpers, message building and dot-stuffing, reply and
-mailto building, and provider presets. `ImapClientTest` and `SmtpClientTest` also run the real
+mailto building, provider presets, and search matching (letter case ignored, including
+non-ASCII letters). `ImapClientTest` and `SmtpClientTest` also run the real
 IMAP and SMTP clients against in-process TLS fake servers: implicit TLS and STARTTLS, AUTH
 PLAIN and LOGIN, wrong passwords, untrusted certificates, rejected recipients and chunked
 fetches. They run before every CI build.

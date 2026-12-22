@@ -22,8 +22,20 @@ import app.kiri.email.R
 import app.kiri.email.data.Folder
 
 /**
+ * Folders offered as move targets: Inbox and every server folder except the current one.
+ * Local-only folders and Drafts are not move targets.
+ */
+fun moveTargets(currentFolder: Folder?, folders: List<Folder>): List<Folder> = buildList {
+    add(Folder.Inbox)
+    for (folder in folders) {
+        if (folder == Folder.Inbox || folder == Folder.Outbox || folder == Folder.Drafts) continue
+        add(folder)
+    }
+}.filter { it != currentFolder }.distinctBy { it.key }
+
+/**
  * Lets the user move selected mail to Inbox or any server folder, including folders the user
- * made on the server. Local-only folders and Drafts are not move targets.
+ * made on the server.
  */
 @Composable
 fun MoveTargetDialog(
@@ -32,13 +44,7 @@ fun MoveTargetDialog(
     onDismiss: () -> Unit,
     onMove: (Folder) -> Unit,
 ) {
-    val targets = buildList {
-        add(Folder.Inbox)
-        for (folder in folders) {
-            if (folder == Folder.Inbox || folder == Folder.Outbox || folder == Folder.Drafts) continue
-            add(folder)
-        }
-    }.filter { it != currentFolder }.distinctBy { it.key }
+    val targets = moveTargets(currentFolder, folders)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.move_to)) },

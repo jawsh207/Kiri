@@ -152,7 +152,11 @@ private fun SignedInApp(viewModel: KiriViewModel) {
     val goBack: () -> Unit = {
         if (stack.size > 1) {
             val removed = stack.removeAt(stack.lastIndex)
-            if (removed is Screen.Compose) viewModel.clearComposeUiState()
+            when (removed) {
+                is Screen.Compose -> viewModel.clearComposeUiState()
+                is Screen.Message -> viewModel.clearMessageAction(removed.id)
+                else -> Unit
+            }
         }
     }
     BackHandler(enabled = stack.size > 1) { goBack() }
@@ -162,6 +166,7 @@ private fun SignedInApp(viewModel: KiriViewModel) {
             stack.clear()
             stack.add(Screen.Home)
             viewModel.clearComposeUiState()
+            viewModel.clearMessageAction()
             viewModel.showInbox()
             InboxRequest.consume()
         }
@@ -242,6 +247,7 @@ private fun SignedInApp(viewModel: KiriViewModel) {
                         stack.clear()
                         stack.add(Screen.Home)
                         viewModel.clearComposeUiState()
+                        viewModel.clearMessageAction()
                         scope.launch { snackbar.showSnackbar(context.getString(R.string.message_sent)) }
                     },
                 )

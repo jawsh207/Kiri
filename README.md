@@ -37,7 +37,9 @@ other push service.
   blocked until you tap **Show remote images** near the sender card; only allowed HTTPS
   images load. Links work only after a tap and only for `http`, `https` and `mailto`.
 - **Search.** Finds words in the sender, recipients, subject and preview of cached mail.
-  On the Folders tab, the same search bar filters the folder list by name.
+  Letter case is ignored for all letters, including letters outside plain English (for
+  example é and É, or Cyrillic). On the Folders tab, the same search bar filters the folder
+  list by name.
 - **Pull to refresh.** Refreshes the current folder when you pull down.
 - **Background sync.** WorkManager asks Android's JobScheduler to sync about every 15 minutes
   on the network type you choose. Notifications are optional, off by default, and never show
@@ -115,7 +117,8 @@ See [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) for a plain-language guide to e
 `app/src/test` checks the parts that are easy to get subtly wrong: MIME parsing (encoded words,
 base64, quoted-printable, multipart, attachments, encrypted parts), HTML cleaning and link
 checks, address parsing, IMAP wire helpers, message building (no Bcc leak, no header injection,
-dot-stuffing), reply and mailto building, and provider presets. `ImapClientTest` and `SmtpClientTest` run the real clients against in-process TLS fake IMAP and SMTP servers, so protocol problems show up before a device run.
+dot-stuffing), reply and mailto building, provider presets, and search matching (letter case
+ignored, including non-ASCII letters). `ImapClientTest` and `SmtpClientTest` run the real clients against in-process TLS fake IMAP and SMTP servers, so protocol problems show up before a device run.
 
 ## License
 

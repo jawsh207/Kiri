@@ -77,6 +77,7 @@ import app.kiri.email.ui.components.EmptyState
 import app.kiri.email.ui.components.ListRow
 import app.kiri.email.ui.components.MailRow
 import app.kiri.email.ui.components.MoveTargetDialog
+import app.kiri.email.ui.components.moveTargets
 import app.kiri.email.ui.components.SearchField
 import app.kiri.email.ui.components.SearchPill
 import app.kiri.email.ui.components.SectionHeader
@@ -184,8 +185,11 @@ fun HomeScreen(
         if (!ui.showFolderList && folder.isOther) viewModel.openFolderList() else viewModel.selectFolder(Folder.Inbox)
     }
     BackHandler(enabled = selectionMode) {
-        selectedIds = emptySet()
-        showMoveDialog = false
+        // While an action runs, keep the selection and the disabled buttons on screen.
+        if (!busy) {
+            selectedIds = emptySet()
+            showMoveDialog = false
+        }
     }
     val placeholder = when {
         ui.showFolderList -> stringResource(R.string.search_folders)
@@ -195,6 +199,7 @@ fun HomeScreen(
     }
     val selectedSummaries = ui.messages.filter { it.id in selectedIds }
     val canServerMove = selectedSummaries.isNotEmpty() && selectedSummaries.all { it.uid != null && !it.folder.isLocalOnly }
+    val canMove = canServerMove && moveTargets(folder, ui.folders).isNotEmpty()
     val canArchive = canServerMove && folder != Folder.Archive && ui.folders.any { it == Folder.Archive }
 
     // The action runs in the view model, so rotation keeps it going. Show its result here.
@@ -220,9 +225,9 @@ fun HomeScreen(
                         count = selectedIds.size,
                         folder = folder,
                         canArchive = canArchive,
-                        canMove = canServerMove,
+                        canMove = canMove,
                         busy = busy,
-                        onClose = { selectedIds = emptySet() },
+                        onClose = { if (!busy) selectedIds = emptySet() },
                         onArchive = { viewModel.archiveMessages(action, selectedIds.toList()) },
                         onDelete = { viewModel.deleteMessages(action, selectedIds.toList()) },
                         onMove = { showMoveDialog = true },
@@ -377,7 +382,10 @@ fun HomeScreen(
             currentFolder = folder,
             folders = ui.folders,
             onDismiss = { showMoveDialog = false },
-            onMove = { target -> viewModel.moveMessages(action, selectedIds.toList(), target) },
+            onMove = { target ->
+                showMoveDialog = false
+                viewModel.moveMessages(action, selectedIds.toList(), target)
+            },
         )
     }
 }
@@ -605,7 +613,7 @@ private fun SelectionTopBar(
             .height(64.dp).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onClose) {
+        IconButton(onClick = onClose, enabled = !busy) {
             Icon(Icons.Rounded.Close, stringResource(R.string.clear_selection))
         }
         Text(
