@@ -13,7 +13,7 @@ android {
 
     defaultConfig {
         applicationId = "app.kiri.email"
-        minSdk = 31 // Wallpaper colours, as in Notes and Contacts
+        minSdk = 36 // Android 16 and up
         targetSdk = 36 // Android 16
         versionCode = versionLines[0].toInt()
         versionName = versionLines[1]

@@ -17,7 +17,7 @@ import app.kiri.email.ui.theme.KiriTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        // Stop other apps from drawing a fake screen over Kiri (available on minSdk 31).
+        // Stop other apps from drawing a fake screen over Kiri.
         window.setHideOverlayWindows(true)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)

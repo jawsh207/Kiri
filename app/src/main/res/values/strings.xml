@@ -25,8 +25,6 @@
     <!-- First run -->
     <string name="setup_title">Welcome to Kiri</string>
     <string name="setup_body">Private email on your phone. Connect your existing mailbox in a minute.</string>
-    <string name="setup_point_services">No Google services</string>
-    <string name="setup_point_services_body">Works without Google Play services. No trackers, no Google sign-in and no push services.</string>
     <string name="setup_point_encrypted">Encrypted on your phone</string>
     <string name="setup_point_encrypted_body">Mail, account details and the database are encrypted on this device.</string>
     <string name="setup_point_control">Your mail, your provider</string>

@@ -36,7 +36,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.rounded.Add
@@ -166,7 +165,6 @@ private fun WelcomeScreen(onAdd: () -> Unit) {
             Appear(order = 3) {
                 Column(Modifier.widthIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(SEGMENT_GAP)) {
                     val points = listOf(
-                        Triple(Icons.Outlined.CloudOff, R.string.setup_point_services, R.string.setup_point_services_body),
                         Triple(Icons.Outlined.Lock, R.string.setup_point_encrypted, R.string.setup_point_encrypted_body),
                         Triple(Icons.Outlined.MailOutline, R.string.setup_point_control, R.string.setup_point_control_body),
                     )
