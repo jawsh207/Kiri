@@ -24,6 +24,7 @@ import app.kiri.email.R
 import app.kiri.email.data.AppSettings
 import app.kiri.email.data.KiriDatabase
 import app.kiri.email.data.MailRepository
+import app.kiri.email.data.PrefsSentJournal
 import app.kiri.email.data.SecureStore
 import app.kiri.email.data.SettingsStore
 import app.kiri.email.mail.mailErrorRes
@@ -43,7 +44,7 @@ class AppContainer(context: Context) {
     val secrets: SecureStore by lazy { SecureStore(appContext) }
     val settings: SettingsStore by lazy { SettingsStore(appContext) }
     val repository: MailRepository by lazy {
-        MailRepository(KiriDatabase.get(appContext, secrets), secrets)
+        MailRepository(KiriDatabase.get(appContext, secrets), secrets, PrefsSentJournal(appContext))
     }
 
     /** Closes the encrypted store so its pages and cached mail leave memory. */

@@ -84,7 +84,7 @@ object Addresses {
     }
 
     private fun cleanName(name: String): String =
-        name.replace(Regex("[\\p{Cc}\\p{Cf}]"), " ").replace(Regex("\\s+"), " ").trim().take(200)
+        name.replace(Regex("\\p{Cc}"), " ").filterNot(MimeParser::isHiddenFormat).replace(Regex("\\s+"), " ").trim().take(200)
 
     private fun stripComments(text: String): String {
         val out = StringBuilder()
@@ -115,11 +115,11 @@ object Addresses {
         while (i < text.length) {
             val ch = text[i]
             // Keep an RFC 2047 encoded word whole, so separators inside it do not split the list.
-            if (!quoted && paren == 0 && ch == '=' && i + 1 < text.length && text[i + 1] == '?') {
-                val end = text.indexOf("?=", i + 2)
-                if (end >= 0) {
-                    current.append(text, i, end + 2)
-                    i = end + 2
+            if (!quoted && paren == 0 && ch == '=') {
+                val end = MimeParser.encodedWordEnd(text, i)
+                if (end != null) {
+                    current.append(text, i, end)
+                    i = end
                     continue
                 }
             }

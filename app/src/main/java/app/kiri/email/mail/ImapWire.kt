@@ -25,6 +25,18 @@ object ImapWire {
     private val UIDVALIDITY = Regex("\\[UIDVALIDITY (\\d+)]", RegexOption.IGNORE_CASE)
     private val EXISTS = Regex("^\\* (\\d+) EXISTS", RegexOption.IGNORE_CASE)
 
+    /**
+     * Trash names on servers without special-use flags, in several languages. An unknown Trash
+     * matters more than other folders: without one, Delete removes mail for good.
+     */
+    private val TRASH_NAMES = listOf(
+        "Trash", "Bin", "Deleted", "Deleted Items", "Deleted Messages",
+        "Papierkorb", "Gelöscht", "Gelöschte Objekte", "Gelöschte Elemente",
+        "Corbeille", "Éléments supprimés", "Papelera", "Elementos eliminados",
+        "Cestino", "Posta eliminata", "Prullenbak", "Verwijderde items",
+        "Lixeira", "Itens excluídos", "Papperskorgen", "Papirkurv", "Roskakori", "Kosz",
+    )
+
     /** Quotes one IMAP string argument. Refuses control characters that could add a command. */
     fun quote(value: String): String {
         if (value.any { it == '\r' || it == '\n' || it == '\u0000' }) throw MailException(MailErrorKind.Protocol)
@@ -77,8 +89,9 @@ object ImapWire {
         fun hasRoleFlag(box: MailboxInfo): Boolean =
             box.flags.any { flag -> roleFlags.any { it.equals(flag, ignoreCase = true) } }
         fun matchesName(mailbox: String, name: String): Boolean {
-            if (mailbox.equals(name, ignoreCase = true)) return true
-            val lower = mailbox.lowercase()
+            val shown = decodeMailboxName(mailbox)
+            if (shown.equals(name, ignoreCase = true)) return true
+            val lower = shown.lowercase()
             val wanted = name.lowercase()
             return lower == "inbox.$wanted" || lower == "inbox/$wanted"
         }
@@ -93,8 +106,38 @@ object ImapWire {
         pick(listOf("Archive", "Archives", "All Mail"), "\\Archive", "\\All")?.let { out[Folder.Archive] = it }
         pick(listOf("Drafts"), "\\Drafts")?.let { out[Folder.Drafts] = it }
         pick(listOf("Spam", "Junk", "Junk Email", "Bulk Mail"), "\\Junk")?.let { out[Folder.Spam] = it }
-        pick(listOf("Trash", "Bin", "Deleted", "Deleted Items"), "\\Trash")?.let { out[Folder.Trash] = it }
+        pick(TRASH_NAMES, "\\Trash")?.let { out[Folder.Trash] = it }
         return out
+    }
+
+    /**
+     * The readable form of a mailbox name. IMAP writes names that are not plain ASCII in
+     * modified UTF-7, for example `Entw&APw-rfe` for Entwürfe. Commands still need the original
+     * name, so this is only for matching and display. A name that does not decode stays as is.
+     */
+    fun decodeMailboxName(name: String): String {
+        if ('&' !in name) return name
+        val out = StringBuilder()
+        var i = 0
+        while (i < name.length) {
+            if (name[i] != '&') {
+                out.append(name[i++])
+                continue
+            }
+            val end = name.indexOf('-', i + 1)
+            if (end < 0) return name
+            if (end == i + 1) {
+                out.append('&')
+            } else {
+                val bytes = MimeParser.decodeBase64(name.substring(i + 1, end).replace(',', '/')) ?: return name
+                if (bytes.size % 2 != 0) return name
+                val text = String(bytes, Charsets.UTF_16BE)
+                if (text.any { it.code < 0x20 || it == '\uFFFD' }) return name
+                out.append(text)
+            }
+            i = end + 1
+        }
+        return out.toString()
     }
 
     /** Reads the mailbox name from `"delimiter" "name"` or `NIL name`. */
@@ -113,7 +156,7 @@ object ImapWire {
         if (rest[at] == '"') {
             val end = endOfQuoted(rest, at) ?: return null
             val inner = rest.substring(at + 1, end - 1)
-            return inner.replace("\\\"", "\"").replace("\\\\", "\\")
+            return inner.replace(Regex("\\\\(.)"), "$1")
         }
         return rest.substring(at).trim().ifEmpty { null }
     }

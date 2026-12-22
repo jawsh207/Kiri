@@ -15,6 +15,8 @@ First working version.
   near the sender card, then load over HTTPS; links must use http, https or mailto.
 - Write, reply and reply all over SMTP TLS, with a copy in Sent and a best-effort append to the
   server's Sent mailbox.
+- Replies go to the Reply-To address when the sender set one.
+- Kiri asks before mail is removed from the server for good.
 - Search cached mail, pull to refresh, and sync in the background with WorkManager only
   (no UnifiedPush, no FCM). Search ignores letter case for all letters, including letters
   outside plain English.

@@ -215,7 +215,10 @@ object HtmlSanitizer {
             val url = keepImage(images, raw, "")
             if (url != null) "url(\"$url\")" else "none"
         }
-        return out.replace(CSS_DANGEROUS, "")
+        // A space, not nothing, so the text on both sides cannot join into something new. No
+        // "</" may be left either: in a <style> block it could end the block and turn the rest
+        // of the CSS into HTML that was never cleaned.
+        return out.replace(CSS_DANGEROUS, " ").replace("</", "<\\/")
     }
 
     /** Returns the canonical URL when safe, non-tracker and within the image cap. */

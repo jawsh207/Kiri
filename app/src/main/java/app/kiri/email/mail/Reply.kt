@@ -22,9 +22,14 @@ object Reply {
         val sentByMe = summary.folder == Folder.Sent
         val toList = Addresses.parseList(summary.to)
         val ccList = Addresses.parseList(summary.cc)
+        // The sender can ask for replies at another address, as contact forms, ticket systems
+        // and some lists do. An address of your own there is no use, so From is used instead.
+        val replyTo = Addresses.parseList(summary.replyTo).filter { it.address.lowercase(Locale.US) != me }
         // A reply to your own Sent copy goes to its recipients, not back to you.
         val sender = if (sentByMe) {
             toList.ifEmpty { ccList }
+        } else if (replyTo.isNotEmpty()) {
+            replyTo.distinctBy { it.address.lowercase(Locale.US) }
         } else {
             if (summary.fromAddress.isNotBlank()) listOf(MailAddress(summary.fromName, summary.fromAddress)) else emptyList()
         }

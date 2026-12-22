@@ -48,7 +48,7 @@ class ImapClientTest {
                 assertEquals(3, info.exists)
                 assertEquals(42L, info.uidValidity)
 
-                val uids = imap.searchAll()
+                val uids = imap.newestUids(10, 200)
                 assertEquals(listOf(5L, 9L, 12L), uids)
 
                 val headers = imap.fetchHeaders(uids)
@@ -75,7 +75,7 @@ class ImapClientTest {
 
                 // The client never sent STORE with \Seen before markSeen.
                 assertFalse(server.commands.any { it.contains("STORE") })
-                imap.markSeen(9L)
+                imap.markSeen(listOf(9L))
                 assertTrue(server.messages.first { it.uid == 9L }.flags.contains("\\Seen"))
                 assertTrue(server.messages.first { it.uid == 5L }.flags.contains("\\Seen"))
                 assertFalse(server.messages.first { it.uid == 12L }.flags.contains("\\Seen"))
@@ -114,7 +114,7 @@ class ImapClientTest {
             val account = TestTls.account("localhost", server.port, TlsMode.StartTls)
             ImapClient(account, password, TestTls.sockets()).use { imap ->
                 imap.connect()
-                assertEquals(listOf(1L), imap.searchAll())
+                assertEquals(listOf(1L), imap.newestUids(10, 200))
             }
             assertTrue("TLS must be active before LOGIN", server.loginOverTls == true)
             assertFalse("No plaintext LOGIN may be tried first", server.plaintextLoginRefused)
@@ -141,7 +141,7 @@ class ImapClientTest {
             val account = TestTls.account("localhost", server.port, TlsMode.Implicit)
             ImapClient(account, server.password, TestTls.sockets()).use { imap ->
                 imap.connect()
-                assertEquals(listOf(1L), imap.searchAll())
+                assertEquals(listOf(1L), imap.newestUids(10, 200))
             }
             assertEquals(listOf(server.password), server.loginPasswords.toList())
             server.assertOk()
@@ -198,7 +198,7 @@ class ImapClientTest {
                 val fetches = server.commands.filter { it.contains("UID FETCH") }
                 assertEquals(2, fetches.size)
                 assertTrue(fetches[0].contains("1,2,3,"))
-                assertTrue(fetches[1], fetches[1].trim().endsWith("UID FETCH 41,42,43,44,45 (UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES)])"))
+                assertTrue(fetches[1], fetches[1].trim().endsWith("UID FETCH 41,42,43,44,45 (UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES)])"))
             }
             server.assertOk()
         }
@@ -301,6 +301,60 @@ class ImapClientTest {
         } finally {
             runCatching { listener.close() }
             thread.join(1000)
+        }
+    }
+
+    @Test
+    fun largeMailboxesAreReadWithoutListingEveryUid() {
+        FakeImapServer(TlsMode.Implicit).use { server ->
+            val count = 20_000
+            for (i in 0 until count) server.addMessage(200_000L + i, "Subject: a\r\n\r\nb\r\n")
+            val account = TestTls.account("localhost", server.port, TlsMode.Implicit)
+            ImapClient(account, password, TestTls.sockets()).use { imap ->
+                imap.connect()
+                val info = imap.select("INBOX")
+                assertEquals(count, info.exists)
+                assertEquals((219_800L..219_999L).toList(), imap.newestUids(info.exists, 200))
+                assertEquals(setOf(200_000L, 200_005L), imap.existingUids(listOf(5L, 200_000L, 200_005L)))
+                assertEquals(emptyList<Long>(), imap.newestUids(0, 200))
+                // One SEARCH reply may be far longer than other lines.
+                assertEquals(count, imap.searchHeader("Subject", "a").size)
+            }
+            server.assertOk()
+        }
+    }
+
+    @Test
+    fun flagUpdateDuringFetchDoesNotReplaceHeaders() {
+        FakeImapServer(TlsMode.Implicit).use { server ->
+            server.addMessage(7, "From: a@example.com\r\nSubject: Kept\r\n\r\nBody\r\n")
+            server.flagUpdate = "* 1 FETCH (UID 7 FLAGS (\\Seen))"
+            val account = TestTls.account("localhost", server.port, TlsMode.Implicit)
+            ImapClient(account, password, TestTls.sockets()).use { imap ->
+                imap.connect()
+                imap.select("INBOX")
+                val headers = imap.fetchHeaders(listOf(7L))
+                assertEquals(1, headers.size)
+                assertEquals("Kept", MimeParser.parseHeaders(headers[0].headerBytes).subject)
+            }
+            server.assertOk()
+        }
+    }
+
+    @Test
+    fun asksForSpecialUseFlagsAndFallsBackToPlainList() {
+        for (refuse in listOf(false, true)) {
+            FakeImapServer(TlsMode.Implicit).use { server ->
+                server.extendedList = true
+                server.refuseExtendedList = refuse
+                val account = TestTls.account("localhost", server.port, TlsMode.Implicit)
+                ImapClient(account, password, TestTls.sockets()).use { imap ->
+                    imap.connect()
+                    assertTrue(imap.listMailboxes().any { it.name == "Trash" })
+                }
+                assertTrue(server.commands.any { it.contains("RETURN (SPECIAL-USE)") })
+                server.assertOk()
+            }
         }
     }
 }

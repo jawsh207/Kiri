@@ -205,6 +205,10 @@ class FakeImapServer(
     @Volatile var moveCapable: Boolean = true
     @Volatile var uidPlus: Boolean = true
     @Volatile var uidValidity: Long = 42L
+    @Volatile var extendedList: Boolean = false
+    @Volatile var refuseExtendedList: Boolean = false
+    /** Sent before every header FETCH, as a server does when another client changes a flag. */
+    @Volatile var flagUpdate: String? = null
     @Volatile var rejectLogin: Boolean = false
     @Volatile var loginOverTls: Boolean? = null
     @Volatile var plaintextLoginRefused: Boolean = false
@@ -256,6 +260,7 @@ class FakeImapServer(
                         val extras = buildList {
                             if (moveCapable) add("MOVE")
                             if (uidPlus) add("UIDPLUS")
+                            if (extendedList) add("SPECIAL-USE LIST-EXTENDED")
                         }.joinToString(" ")
                         val caps = if (tls == TlsMode.StartTls && !tlsActive) "IMAP4rev1 STARTTLS" else "IMAP4rev1 AUTH=PLAIN $extras"
                         wire.write("* CAPABILITY $caps\r\n$tag OK CAPABILITY completed\r\n")
@@ -280,6 +285,7 @@ class FakeImapServer(
                             wire.write("$tag OK [CAPABILITY IMAP4rev1] Logged in\r\n")
                         }
                     }
+                    command == "LIST" && line.contains("RETURN") && refuseExtendedList -> wire.write("$tag BAD Unknown option\r\n")
                     command == "LIST" -> {
                         wire.write("* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n")
                         if (sentMailbox != null) wire.write("* LIST (\\HasNoChildren \\Sent) \"/\" \"$sentMailbox\"\r\n")
@@ -301,11 +307,20 @@ class FakeImapServer(
                         wire.write("* FLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft)\r\n")
                         wire.write("$tag OK [READ-WRITE] SELECT completed\r\n")
                     }
+                    command == "FETCH" -> {
+                        val first = tokens.getOrNull(2).orEmpty().substringBefore(':').toIntOrNull() ?: 1
+                        val lines = StringBuilder()
+                        sortedMessages().forEachIndexed { index, message ->
+                            if (index + 1 >= first) lines.append("* ${index + 1} FETCH (UID ${message.uid})\r\n")
+                        }
+                        wire.write("$lines$tag OK FETCH completed\r\n")
+                    }
                     command == "UID" -> {
                         val sub = tokens.getOrNull(2)?.uppercase()
                         when (sub) {
                             "SEARCH" -> {
-                                val uids = sortedMessages().map { it.uid }.joinToString(" ")
+                                val asked = if (tokens.getOrNull(3).equals("UID", ignoreCase = true)) parseUidSet(tokens.getOrNull(4).orEmpty()).toSet() else null
+                                val uids = sortedMessages().map { it.uid }.filter { asked == null || it in asked }.joinToString(" ")
                                 wire.write("* SEARCH${if (uids.isEmpty()) "" else " $uids"}\r\n")
                                 wire.write("$tag OK SEARCH completed\r\n")
                             }
@@ -384,6 +399,7 @@ class FakeImapServer(
     private fun handleFetch(wire: Wire, tag: String, set: String, commandLine: String) {
         val wanted = set.split(',').mapNotNull { it.trim().toLongOrNull() }.toSet()
         val headersOnly = commandLine.contains("HEADER.FIELDS", ignoreCase = true)
+        if (headersOnly) flagUpdate?.let { wire.write("$it\r\n") }
         var seq = 0
         for (message in sortedMessages()) {
             seq++

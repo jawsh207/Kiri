@@ -31,7 +31,8 @@ Google service: no Google sign-in, no Firebase, no push service.
 
 Shared pieces are in `ui/components/`: grouped cards and shapes (`Lists.kt`, `TopBars.kt`),
 the search pill and search field (`SearchPill.kt`), message rows and avatars (`MailRow.kt`),
-folder labels and the move dialog (`FolderUi.kt`, `MoveDialog.kt`), and the locked HTML
+folder labels, the move dialog and the delete-forever dialog (`FolderUi.kt`, `MoveDialog.kt`,
+`DeleteDialog.kt`), and the locked HTML
 WebView (`MailHtmlView.kt`). Colours and Google Sans Flex are in
 `ui/theme/Theme.kt`, the same as Notes and Contacts.
 
@@ -43,6 +44,7 @@ WebView (`MailHtmlView.kt`). Colours and Google Sans Flex are in
 | Keystore wrapping for the database key and account passwords; app lock vault and device-bound lock key | `data/SecureStore.kt` |
 | Encrypted SQLCipher database and its queries | `data/KiriDatabase.kt` |
 | Sync, load, send, sign in and sign out | `data/MailRepository.kt` |
+| Note of accepted messages until they are in Sent | `data/SentJournal.kt` |
 | User settings and last sync result (DataStore) | `data/Settings.kt` |
 | IMAP connection and wire helpers | `mail/ImapClient.kt`, `mail/ImapWire.kt` |
 | SMTP connection and message building | `mail/SmtpClient.kt` |
@@ -83,8 +85,8 @@ rotation or a theme change does not lock the app.
 
 ## Sync and background work
 
-A sync opens a TLS connection, selects one folder and asks for all UIDs. It keeps the newest
-200. Headers, flags, size and server date are fetched in one request per 40 messages. Rows for
+A sync opens a TLS connection, selects one folder and asks for the newest 200 UIDs by position,
+so the size of the mailbox does not matter. Older saved rows are checked by UID. Headers, flags, size and server date are fetched in one request per 40 messages. Rows for
 messages that left the folder are removed. If the server says the mailbox's UIDVALIDITY value
 changed, the local folder copy is cleared first because old UIDs now mean different messages.
 Kiri reads every mailbox from IMAP LIST. Special-use flags, with common English names as a
@@ -102,18 +104,22 @@ Background sync is a single periodic WorkManager job named `kiri-inbox-sync`, ab
 15 minutes, with a network rule (any connection, or unmetered only). WorkManager uses Android's
 JobScheduler, so there is no push service, no always-on connection and no UnifiedPush. The
 first sync after adding an account only sets a baseline, so old mail does not cause a
-notification. Later syncs notify only when new mail arrived and you turned notifications on.
+notification. Later syncs notify only when unread mail arrived with a UID above the highest one
+seen before, and you turned notifications on.
 The notification never shows who wrote or what the subject is. Tapping it opens the Inbox.
 
 ## Reading mail safely
 
 A message body is parsed on a background thread. Kiri reads the MIME tree up to a limited
 depth and number of parts, skips attachments, and keeps the best plain-text and HTML parts.
-Encoded words, base64 and quoted-printable are decoded with size caps.
+Encoded words, base64 and quoted-printable are decoded with size caps, in any character set the
+phone knows. Invisible characters that can disguise text are dropped; the joiners that Persian,
+Indic scripts and emoji need are kept.
 
 HTML is cleaned to remove trackers. Scripts, frames, objects, forms, SVG, canvas, every event
 attribute, unsafe links, CSS `@import`, tracker hosts and tracking pixels (1x1 or hidden) are
-removed. Links keep only `http`, `https` and `mailto`, and relative or other links lose their
+removed. Cleaned CSS never contains `</`, so it cannot end its `<style>` block and add HTML that
+was not cleaned. Links keep only `http`, `https` and `mailto`, and relative or other links lose their
 link. Styles, tables, classes and safe HTTPS images are kept, so mail keeps its own layout.
 The app records the allowed HTTPS image URLs.
 
@@ -123,15 +129,21 @@ off. Every network request is blocked, except HTTPS images on the message's allo
 you tap **Show remote images** near the sender card; all other requests get a transparent
 pixel. Allowed image URLs are normalized, then fetched by the app itself: redirects must
 stay on the allowlist, the response must be an image, and each image is capped at 4 MB.
-Links open only after you tap them: web links go to your browser, and `mailto:` links
+Links open only after you tap them (a page that tries to navigate by itself is ignored): web
+links go to your browser, and `mailto:` links
 open the compose screen. The scheme is checked twice: while cleaning and again before opening.
 
 Opening a message marks it read in the database and tells the server in the background. If that
-server update fails, the next sync shows the server's flag again; no mail is lost.
+fails, the message stays read on the phone and the next sync of its folder tells the server again.
 
 Archive and Move use IMAP UID MOVE when the server offers it. Otherwise Kiri copies the
 messages, sets the `\Deleted` flag and expunges them. Delete moves mail to Trash; mail already
 in Trash is marked `\Deleted` and expunged. Local Sent copies are removed from the phone.
+Before mail is removed from the server for good, Kiri asks. Common Trash names in several
+languages are recognised when the server sends no special-use flags. If the server replaced a
+folder since the last sync (a new UIDVALIDITY), actions on it stop and ask for a refresh, because
+saved UIDs could belong to other messages.
+
 After an action succeeds, the affected local rows are removed and the list reloads; the target
 folder loads its new rows on its next sync. Delete falls back to permanent removal when the
 server has no Trash mailbox. Archive and Move are hidden when the target folder is missing;
@@ -141,8 +153,8 @@ visible until the action ends.
 
 ## Sending mail
 
-Compose checks the recipient fields and splits them into addresses. Reply fills the sender (or,
-for your own Sent copy, its recipients), a `Re:` subject, a plain-text quote and the reply
+Compose checks the recipient fields and splits them into addresses. Reply fills the Reply-To
+address or else the sender (or, for your own Sent copy, its recipients), a `Re:` subject, a plain-text quote and the reply
 headers. Reply all keeps the other recipients and drops your own address.
 
 `OutgoingMail` builds a plain-text UTF-8 message. Names and subjects that are not plain ASCII
@@ -164,13 +176,19 @@ marked in the local database and retry on a save or sync. Pending deletions run 
 Drafts sync reads headers, so deleted drafts do not come back as server drafts. Local drafts
 are kept when server mail syncs or resets, and their uploaded copies are hidden from the
 server list. A Drafts UIDVALIDITY change clears server links and uploads fresh copies because
-old UIDs now mean different messages. If the server has no Drafts folder, local drafts still
+old UIDs now mean different messages. If an uploaded draft without newer changes is gone from the
+server, it was sent or deleted on another device, so the local draft is removed too. Saving a
+draft never waits for the network. If the server has no Drafts folder, local drafts still
 work on the phone.
 
 Kiri sends through SMTP over TLS with AUTH PLAIN or AUTH LOGIN. It only sends credentials
-after TLS is active. On success the message is saved in the local Sent folder; Kiri then
-tries to append the same message to the server's Sent mailbox. If that append fails, the send
-still counts as done because the message already left.
+after TLS is active. The draft is saved first. When the server accepts the message, Kiri notes
+that in a small journal (`data/SentJournal.kt`), turns the draft into the local Sent copy in one
+database step, and tries to append the message to the server's Sent mailbox. If a later step
+fails, the send still counts as done because the message already left. If app lock closes the
+database in the middle, the journal lets the next unlock finish the move, so a sent message
+never stays behind as a draft. The journal is outside the encrypted database because it must be
+writable while Kiri is locked; it holds only random ids and a time.
 
 ## What is stored
 
@@ -180,8 +198,8 @@ The SQLCipher file `kiri.db` holds three tables:
 - `messages`: headers, flags, recipients (including Bcc for local drafts), preview, cleaned
   body text and cleaned HTML. Local Sent messages and local drafts have no server UID. Local
   drafts also store `draft_uid` (the uploaded server Drafts UID) and `draft_dirty` (needs
-  upload or link repair).
-- `meta`: the first-sync baseline flag, the last seen UIDVALIDITY for each folder, discovered
+  upload or link repair). `seen_pending` marks mail whose read flag has not reached the server.
+- `meta`: the first-sync baseline flag, the highest Inbox UID seen, the last seen UIDVALIDITY for each folder, discovered
   server folder paths, the folder list shown in the Folders tab, and queued server draft
   deletion Message-IDs when the server was unreachable.
 

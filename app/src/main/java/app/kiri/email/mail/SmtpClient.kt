@@ -227,20 +227,18 @@ object OutgoingMail {
         for (address in recipients + account.email) {
             if (!Addresses.isValid(address)) throw MailException(MailErrorKind.NotConfigured)
         }
-        val domain = account.email.substringAfterLast('@').lowercase(Locale.US)
-            .takeIf { Regex("^[a-z0-9.-]{1,200}$").matches(it) && !it.startsWith('.') && !it.endsWith('.') } ?: "kiri.local"
-        val messageId = "<${UUID.randomUUID()}@$domain>"
+        val messageId = messageId(account, UUID.randomUUID().toString())
         val headers = StringBuilder()
         headers.append("From: ").append(mailbox(cleanText(account.displayName.ifBlank { account.email.substringBefore('@') }), account.email)).append("\r\n")
-        if (draft.to.isNotEmpty()) headers.append("To: ").append(addressList(draft.to)).append("\r\n")
-        if (draft.cc.isNotEmpty()) headers.append("Cc: ").append(addressList(draft.cc)).append("\r\n")
+        if (draft.to.isNotEmpty()) headers.append(addressHeader("To", draft.to))
+        if (draft.cc.isNotEmpty()) headers.append(addressHeader("Cc", draft.cc))
         headers.append("Subject: ").append(encodeUnstructured(draft.subject.ifBlank { "(No subject)" })).append("\r\n")
         headers.append("Date: ").append(DATE.format(Instant.ofEpochMilli(draft.dateMillis).atZone(ZoneOffset.UTC))).append("\r\n")
         headers.append("Message-ID: ").append(messageId).append("\r\n")
         val inReplyTo = MimeParser.cleanMessageId(draft.inReplyTo.orEmpty())
         if (inReplyTo.isNotEmpty()) headers.append("In-Reply-To: ").append(inReplyTo).append("\r\n")
         val references = references(draft.references.orEmpty(), inReplyTo)
-        if (references.isNotEmpty()) headers.append("References: ").append(references).append("\r\n")
+        if (references.isNotEmpty()) headers.append(foldedHeader("References", references.split(' '), ""))
         headers.append("MIME-Version: 1.0\r\n")
         headers.append("Content-Type: text/plain; charset=UTF-8\r\n")
         headers.append("Content-Transfer-Encoding: base64\r\n")
@@ -251,6 +249,13 @@ object OutgoingMail {
         return BuiltMessage(text.toByteArray(Charsets.UTF_8), messageId)
     }
 
+    /** The Message-ID of a message from [account] whose random part is [token]. */
+    fun messageId(account: Account, token: String): String {
+        val domain = account.email.substringAfterLast('@').lowercase(Locale.US)
+            .takeIf { Regex("^[a-z0-9.-]{1,200}$").matches(it) && !it.startsWith('.') && !it.endsWith('.') } ?: "kiri.local"
+        return "<$token@$domain>"
+    }
+
     /**
      * Builds a plain-text draft for the server Drafts folder. Fields may be empty or not yet
      * valid addresses because the user is still writing. A stable [messageId] links the copy
@@ -259,16 +264,16 @@ object OutgoingMail {
     fun buildDraft(account: Account, seed: app.kiri.email.data.ComposeSeed, messageId: String, dateMillis: Long): BuiltMessage {
         val headers = StringBuilder()
         headers.append("From: ").append(mailbox(cleanText(account.displayName.ifBlank { account.email.substringBefore('@') }), account.email)).append("\r\n")
-        if (seed.to.isNotBlank()) headers.append("To: ").append(cleanText(seed.to)).append("\r\n")
-        if (seed.cc.isNotBlank()) headers.append("Cc: ").append(cleanText(seed.cc)).append("\r\n")
-        if (seed.bcc.isNotBlank()) headers.append("Bcc: ").append(cleanText(seed.bcc)).append("\r\n")
+        if (seed.to.isNotBlank()) headers.append(draftAddressHeader("To", seed.to))
+        if (seed.cc.isNotBlank()) headers.append(draftAddressHeader("Cc", seed.cc))
+        if (seed.bcc.isNotBlank()) headers.append(draftAddressHeader("Bcc", seed.bcc))
         headers.append("Subject: ").append(encodeUnstructured(seed.subject)).append("\r\n")
         headers.append("Date: ").append(DATE.format(Instant.ofEpochMilli(dateMillis).atZone(ZoneOffset.UTC))).append("\r\n")
         headers.append("Message-ID: ").append(MimeParser.cleanMessageId(messageId)).append("\r\n")
         val inReplyTo = MimeParser.cleanMessageId(seed.inReplyTo)
         if (inReplyTo.isNotEmpty()) headers.append("In-Reply-To: ").append(inReplyTo).append("\r\n")
         val refs = references(seed.references, inReplyTo)
-        if (refs.isNotEmpty()) headers.append("References: ").append(refs).append("\r\n")
+        if (refs.isNotEmpty()) headers.append(foldedHeader("References", refs.split(' '), ""))
         headers.append("MIME-Version: 1.0\r\n")
         headers.append("Content-Type: text/plain; charset=UTF-8\r\n")
         headers.append("Content-Transfer-Encoding: base64\r\n")
@@ -279,8 +284,38 @@ object OutgoingMail {
         return BuiltMessage(text.toByteArray(Charsets.UTF_8), messageId)
     }
 
-    private fun addressList(list: List<MailAddress>): String =
-        list.distinctBy { it.address.lowercase(Locale.US) }.joinToString(", ") { mailbox(cleanText(it.name), it.address) }
+    private fun addressHeader(name: String, list: List<MailAddress>): String =
+        foldedHeader(name, list.distinctBy { it.address.lowercase(Locale.US) }.map { mailbox(cleanText(it.name), it.address) }, ",")
+
+    /** A draft may hold a half-written address. It is then kept as typed. */
+    private fun draftAddressHeader(name: String, typed: String): String {
+        val list = Addresses.parseUserList(typed)
+        return if (list.isNullOrEmpty()) "$name: ${cleanText(typed)}\r\n" else addressHeader(name, list)
+    }
+
+    /**
+     * One header line, continued on new lines so that a long list stays readable and below the
+     * 998-character limit that mail servers enforce.
+     */
+    private fun foldedHeader(name: String, items: List<String>, separator: String): String {
+        val out = StringBuilder(name).append(": ")
+        var lineLength = out.length
+        items.forEachIndexed { index, item ->
+            val text = if (index < items.lastIndex) item + separator else item
+            if (index > 0) {
+                if (lineLength + 1 + text.substringBefore("\r\n").length > 76) {
+                    out.append("\r\n ")
+                    lineLength = 1
+                } else {
+                    out.append(' ')
+                    lineLength++
+                }
+            }
+            out.append(text)
+            lineLength = if (text.contains("\r\n")) text.substringAfterLast("\r\n").length else lineLength + text.length
+        }
+        return out.append("\r\n").toString()
+    }
 
     private fun mailbox(name: String, address: String): String {
         if (name.isBlank()) return address

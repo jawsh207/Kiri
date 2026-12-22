@@ -180,4 +180,42 @@ class MimeParserTest {
         assertEquals("Hi there", MimeParser.cleanHeaderText("Hi\u007f\u0085 there"))
         assertEquals(null, MimeParser.parseHeaderDate("not a date"))
     }
+
+    @Test
+    fun decodesEncodedWordsThatStartWithAnEncodedByte() {
+        assertEquals("Éric has replied", MimeParser.cleanHeaderText("=?UTF-8?Q?=C3=89ric_has_replied?="))
+        assertEquals("🎉 Sale now", MimeParser.cleanHeaderText("=?UTF-8?Q?=F0=9F=8E=89_Sale?= now"))
+        assertEquals("Éric", MimeParser.parseHeaders("From: =?UTF-8?Q?=C3=89ric?= <e@example.com>\r\n\r\n".toByteArray()).fromName)
+        // A character split between two words, words with a gap, and text that is not a word.
+        assertEquals("✓", MimeParser.cleanHeaderText("=?UTF-8?B?4pw=?= =?UTF-8?B?kw==?="))
+        assertEquals("a b c", MimeParser.cleanHeaderText("=?UTF-8?Q?a?= b =?UTF-8?Q?c?="))
+        assertEquals("=?broken and =?UTF-8?X?a?= x", MimeParser.cleanHeaderText("=?broken and =?UTF-8?X?a?= x"))
+        assertEquals("why=?", MimeParser.cleanHeaderText("why=?"))
+        assertEquals("", MimeParser.cleanHeaderText("=?UTF-8?Q??="))
+    }
+
+    @Test
+    fun readsLessCommonCharsets() {
+        assertEquals("日本語", MimeParser.cleanHeaderText("=?ISO-2022-JP?B?GyRCRnxLXDhsGyhC?="))
+        assertEquals("Příklad", MimeParser.cleanHeaderText("=?windows-1250?Q?P=F8=EDklad?="))
+        assertEquals("Türkçe ş", MimeParser.cleanHeaderText("=?iso-8859-9?Q?T=FCrk=E7e_=FE?="))
+        assertEquals("한국", MimeParser.cleanHeaderText("=?ks_c_5601-1987?B?x9GxuQ==?="))
+        assertEquals("ok", MimeParser.cleanHeaderText("=?no-such-charset?Q?ok?="))
+    }
+
+    @Test
+    fun readsPartsWithoutHeadersAndBase64WithAFooter() {
+        val bare = raw("Content-Type: multipart/mixed; boundary=b", "", "--b", "", "First paragraph.", "", "Second paragraph.", "--b--")
+        assertEquals("First paragraph.\n\nSecond paragraph.", MimeParser.parse(bare).content.text)
+        val footer = raw("Content-Type: text/plain", "Content-Transfer-Encoding: base64", "", "SGVsbG8gd29ybGQ=", "", "_____", "My list")
+        assertEquals("Hello world\n_____\nMy list", MimeParser.parse(footer).content.text)
+    }
+
+    @Test
+    fun keepsJoinersAndDropsHiddenCharacters() {
+        val text = "می\u200Cخواهم 👩\u200D💻 exam\u00ADple a\u202Eb"
+        val message = raw("Subject: a\u202Eb", "Content-Type: text/plain; charset=UTF-8", "", text)
+        assertEquals("می\u200Cخواهم 👩\u200D💻 example ab", MimeParser.parse(message).content.text)
+        assertEquals("ab", MimeParser.parse(message).headers.subject)
+    }
 }

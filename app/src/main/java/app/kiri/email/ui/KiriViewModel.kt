@@ -233,6 +233,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun boot() {
         try {
             val account = io { container.repository.accounts().firstOrNull() }
+            // A message accepted while Kiri was locking is still listed as a draft. Move it to Sent.
+            if (account != null) attempt { io { container.repository.completeSends(account.id) } }
             val folders = if (account != null) {
                 attempt { io { container.repository.folders(account.id) } }
                     .getOrDefault(listOf(Folder.Outbox, Folder.Drafts))
@@ -547,7 +549,10 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Loads a local draft for editing. Returns null if the draft can no longer be read. */
     suspend fun openDraft(id: String): ComposeSeed? = try {
-        io { container.repository.draftSeed(id) }
+        val seed = io { container.repository.draftSeed(id) }
+        // It was sent or deleted meanwhile, so the list on screen is out of date.
+        if (seed == null) loadMessages()
+        seed
     } catch (error: CancellationException) {
         throw error
     } catch (error: Exception) {
@@ -562,11 +567,9 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         compose.sending.value = true
         compose.error.value = null
         dataScope.launch {
-            if (saveDraft(compose.draftKey, seedForSave).isSuccess) compose.hasDraft.value = true
-            val result = send(draft)
+            // The message is sent from its saved draft, so it is never lost if sending stops midway.
+            val result = send(compose.draftKey, seedForSave, draft) { compose.hasDraft.value = true }
             result.onSuccess {
-                // Keep sending on until the draft is gone, so a second tap cannot send again.
-                deleteDraft(compose.draftKey)
                 compose.hasDraft.value = false
                 compose.sending.value = false
                 compose.sent.value = true
@@ -608,6 +611,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         try {
             io { container.repository.deleteDraft(account.id, id) }
             loadMessages()
+            flushDraftDeletes(account.id)
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -615,14 +619,22 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Removes server copies of sent or deleted drafts in the background. A sync retries it. */
+    private fun flushDraftDeletes(accountId: String) {
+        dataScope.launch { attempt { io { container.repository.flushDraftDeletes(accountId) } } }
+    }
+
     /** Archives messages and removes them from the current list. */
     fun archiveMessages(state: MailActionState, ids: List<String>) = runAction(state) { accountId ->
         container.repository.archiveMessages(accountId, ids)
     }
 
-    /** Deletes messages (server mail goes to Trash; mail in Trash is removed for good). */
-    fun deleteMessages(state: MailActionState, ids: List<String>) = runAction(state) { accountId ->
-        container.repository.deleteMessages(accountId, ids)
+    /**
+     * Deletes messages. Server mail goes to Trash. Mail in Trash, or on a server without a Trash
+     * folder, is removed for good, and only when the user confirmed that with [confirmedForever].
+     */
+    fun deleteMessages(state: MailActionState, ids: List<String>, confirmedForever: Boolean) = runAction(state) { accountId ->
+        container.repository.deleteMessages(accountId, ids, confirmedForever)
     }
 
     /** Moves messages to another server folder. */
@@ -666,17 +678,24 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         return Reply.seed(message, account, all)
     }
 
-    /** Sends the draft. On success the list switches to Sent so the saved copy is visible. */
-    suspend fun send(draft: OutgoingDraft): Result<Unit> {
+    /** Saves and sends the draft. On success the list switches to Sent so the saved copy is visible. */
+    private suspend fun send(draftId: String, seed: ComposeSeed, draft: OutgoingDraft, onSaved: () -> Unit): Result<Unit> {
         val account = _ui.value.account ?: return Result.failure(MailException(MailErrorKind.NotConfigured))
+        var saved = false
         return try {
-            io { container.repository.send(account.id, draft) }
+            io { container.repository.saveDraft(account.id, draftId, seed) }
+            saved = true
+            onSaved()
+            io { container.repository.send(account.id, draftId, draft) }
+            flushDraftDeletes(account.id)
             _ui.update { it.copy(folder = Folder.Sent, showFolderList = false, query = "", searchActive = false) }
             loadMessages()
             Result.success(Unit)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
+            loadMessages()
+            if (saved) scheduleDraftUpload(account.id, draftId)
             Result.failure(error)
         }
     }

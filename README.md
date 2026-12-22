@@ -19,18 +19,20 @@ other push service.
   server. The middle bottom tab opens Outbox, Drafts and every server folder, including
   Archive, Spam, Trash and folders you made on the server. A folder that does not exist on the
   server shows as empty, not as a sync error. Read and star flags follow the server. New
-  message, reply and reply all send over SMTP TLS; a copy goes to Sent and is appended to the
-  server's Sent mailbox when the provider allows it.
+  message, reply and reply all send over SMTP TLS, and replies follow Reply-To; a copy goes to
+  Sent and is appended to the server's Sent mailbox when the provider allows it.
 - **Archive, delete and move.** Long press a message or tap its sender image to select one or
   more messages, then archive, delete or move them. An open message has Archive, Delete and
   Move buttons next to Reply and Reply all. Move lists Inbox and every server folder, including
   user-made folders. Delete moves server mail to Trash; mail already in Trash is removed for
-  good. If the server has no Trash folder, Delete removes the mail for good.
+  good. If the server has no Trash folder, Delete removes the mail for good. Kiri asks first
+  whenever mail would be removed for good.
 - **Drafts.** Compose saves a local draft in the Drafts folder after a short pause and when
   you leave the screen. Kiri uploads it to the server Drafts folder and updates that copy when
   the draft changes. Tap a local draft to edit it again. Sending removes the local draft and
   its server copy and keeps the sent copy in Sent. Deleting a local draft also removes its
-  server copy. If the server is unreachable, the copy catches up on the next sync.
+  server copy. If the server is unreachable, the copy catches up on the next sync. A draft that
+  you send or delete on another device also goes away here, unless it has newer changes.
 - **Reading.** The newest small messages are cached for offline reading; older ones load on
   demand. HTML is cleaned to remove trackers, scripts, frames and forms, then drawn in a
   locked WebView with JavaScript off. Styles, tables and layout are kept. Remote images stay
@@ -72,7 +74,7 @@ other push service.
 | App lock | Off by default. When on, all secrets move to one vault encrypted with a random data key. That data key is wrapped by a second Keystore key that needs the phone's screen lock or a fingerprint for every use (auth-per-use). Kiri asks for it each time it opens and when it returns from the background. Leaving the screen closes the vault and clears the data key from memory. It also closes the encrypted database and clears loaded mail from memory. Background sync waits until Kiri is unlocked. Turning app lock off moves secrets back to the normal key. |
 | Backups | `allowBackup=false`, no cloud backup, no device transfer, no Android Auto Backup rules that include data. |
 | Connections | IMAP over implicit TLS or STARTTLS; SMTP over implicit TLS or STARTTLS. TLS 1.3/1.2 only. Hostname checked. Release builds trust system CAs only; dev builds also trust user-installed CAs so a local test server can be used. Credentials are sent only after TLS is active. |
-| HTML | Drawn in a locked WebView with JavaScript off, file access off, cookies off and no cache. Jsoup removes scripts, frames, objects, forms, event attributes, unsafe links, CSS imports, trackers and tracking pixels; safe styles, tables and layout stay. Every request is blocked except HTTPS images on the message's allowlist, and those load only after the user taps **Show remote images** near the sender card. The app fetches allowed images itself, rejects redirects to URLs not on the allowlist, requires an image content type, and caps each image at 4 MB. Links open only after a tap and only for `http`, `https` and `mailto`. |
+| HTML | Drawn in a locked WebView with JavaScript off, file access off, cookies off and no cache. Jsoup removes scripts, frames, objects, forms, event attributes, unsafe links, CSS imports, trackers and tracking pixels; safe styles, tables and layout stay. Every request is blocked except HTTPS images on the message's allowlist, and those load only after the user taps **Show remote images** near the sender card. The app fetches allowed images itself, rejects redirects to URLs not on the allowlist, requires an image content type, and caps each image at 4 MB. Links open only after a real tap, never by themselves, and only for `http`, `https` and `mailto`. |
 | Links | Only `http`, `https` and `mailto`. Others are stripped while cleaning and checked again before opening. |
 | Intents | Kiri's own manifest exports only `MainActivity` (the launcher). WorkManager adds `SystemJobService` (protected by `BIND_JOB_SERVICE`, system only) and `DiagnosticsReceiver` (protected by `DUMP`, system and shell only); its other services and receivers are not exported. The notification uses an explicit immutable PendingIntent. |
 | Screen privacy | `FLAG_SECURE` blocks screenshots and the recent-apps preview. On Android 12 and newer, other apps cannot draw overlays over Kiri. Notifications use `VISIBILITY_PRIVATE`. |
@@ -115,7 +117,7 @@ See [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) for a plain-language guide to e
 ## Tests
 
 `app/src/test` checks the parts that are easy to get subtly wrong: MIME parsing (encoded words,
-base64, quoted-printable, multipart, attachments, encrypted parts), HTML cleaning and link
+charsets, base64, quoted-printable, multipart, attachments, encrypted parts), HTML cleaning and link
 checks, address parsing, IMAP wire helpers, message building (no Bcc leak, no header injection,
 dot-stuffing), reply and mailto building, provider presets, and search matching (letter case
 ignored, including non-ASCII letters). `ImapClientTest` and `SmtpClientTest` run the real clients against in-process TLS fake IMAP and SMTP servers, so protocol problems show up before a device run.

@@ -5,7 +5,10 @@ import app.kiri.email.R
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.security.cert.CertPathValidatorException
+import java.security.cert.CertificateException
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLPeerUnverifiedException
 
 /** What went wrong, in terms the UI can explain without showing server text or secrets. */
 enum class MailErrorKind {
@@ -15,6 +18,9 @@ enum class MailErrorKind {
     Protocol,
     TooLarge,
     NotConfigured,
+
+    /** The server replaced the folder, so saved message numbers no longer fit. */
+    FolderChanged,
 }
 
 class MailException(val kind: MailErrorKind) : Exception(kind.name)
@@ -29,9 +35,19 @@ fun mailErrorRes(error: Throwable): Int = when (error) {
         MailErrorKind.Protocol -> R.string.error_protocol
         MailErrorKind.TooLarge -> R.string.message_too_large
         MailErrorKind.NotConfigured -> R.string.error_server
+        MailErrorKind.FolderChanged -> R.string.error_folder_changed
     }
     else -> R.string.error_generic
 }
+
+/**
+ * True when the server's certificate or name was refused. Android also reports a dropped
+ * connection as an [SSLException], and that is a network problem.
+ */
+fun isCertificateFailure(error: SSLException): Boolean =
+    generateSequence<Throwable>(error) { it.cause }.take(10).any {
+        it is CertificateException || it is CertPathValidatorException || it is SSLPeerUnverifiedException
+    }
 
 /** Runs a network step and turns low-level failures into [MailException]. */
 inline fun <T> networkCall(block: () -> T): T {
@@ -39,8 +55,8 @@ inline fun <T> networkCall(block: () -> T): T {
         return block()
     } catch (error: MailException) {
         throw error
-    } catch (_: SSLException) {
-        throw MailException(MailErrorKind.Certificate)
+    } catch (error: SSLException) {
+        throw MailException(if (isCertificateFailure(error)) MailErrorKind.Certificate else MailErrorKind.Network)
     } catch (_: SocketTimeoutException) {
         throw MailException(MailErrorKind.Network)
     } catch (_: UnknownHostException) {

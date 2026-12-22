@@ -1,5 +1,6 @@
 package app.kiri.email.data
 
+import app.kiri.email.mail.ImapWire
 import app.kiri.email.mail.MailAddress
 import app.kiri.email.mail.RemoteImage
 
@@ -47,6 +48,9 @@ data class Folder(val key: String, val title: String? = null) {
     val isOther: Boolean get() = this != Inbox && this != Sent
     val isCustom: Boolean get() = title != null
 
+    /** The server's own name for a folder made by the user. [title] is the readable form. */
+    val path: String get() = key.removePrefix(CUSTOM_PREFIX)
+
     companion object {
         val Inbox = Folder("Inbox")
         val Sent = Folder("Sent")
@@ -61,7 +65,7 @@ data class Folder(val key: String, val title: String? = null) {
         private val standard = listOf(Inbox, Sent, Outbox, Archive, Drafts, Spam, Trash)
         private const val CUSTOM_PREFIX = "mailbox:"
 
-        fun custom(path: String): Folder = Folder(CUSTOM_PREFIX + path, path)
+        fun custom(path: String): Folder = Folder(CUSTOM_PREFIX + path, ImapWire.decodeMailboxName(path))
 
         fun fromKey(key: String): Folder = when {
             key.startsWith(CUSTOM_PREFIX) -> custom(key.removePrefix(CUSTOM_PREFIX))
@@ -90,6 +94,7 @@ data class MessageSummary(
     val inReplyTo: String,
     val references: String,
     val sizeBytes: Long,
+    val replyTo: String = "",
 )
 
 /** A message with its text. HTML is already cleaned; raw HTML is never stored or shown. */
@@ -123,9 +128,6 @@ data class OutgoingDraft(
     val references: String? = null,
     val dateMillis: Long = System.currentTimeMillis(),
 )
-
-/** A sent message is now in the Sent folder. */
-data class SentMessage(val id: String)
 
 /** Result of one inbox sync. [newCount] leaves out the first sync, which only sets a baseline. */
 data class SyncOutcome(val newCount: Int)
