@@ -1,6 +1,6 @@
 # Kiri
 
-A secure email client for Android 12+ that works without Google services. Kiri connects
+A secure email client for Android 16+ that works without Google services. Kiri connects
 straight to your own mailbox over IMAP and SMTP, keeps mail encrypted on the phone, and draws
 HTML in a locked WebView so messages keep their own styles, tables and layout.
 
@@ -77,7 +77,7 @@ other push service.
 | HTML | Drawn in a locked WebView with JavaScript off, file access off, cookies off and no cache. Jsoup removes scripts, frames, objects, forms, event attributes, unsafe links, CSS imports, trackers and tracking pixels; safe styles, tables and layout stay. Every request is blocked except HTTPS images on the message's allowlist, and those load only after the user taps **Show remote images** near the sender card. The app fetches allowed images itself, rejects redirects to URLs not on the allowlist, requires an image content type, and caps each image at 4 MB. Links open only after a real tap, never by themselves, and only for `http`, `https` and `mailto`. |
 | Links | Only `http`, `https` and `mailto`. Others are stripped while cleaning and checked again before opening. |
 | Intents | Kiri's own manifest exports only `MainActivity` (the launcher). WorkManager adds `SystemJobService` (protected by `BIND_JOB_SERVICE`, system only) and `DiagnosticsReceiver` (protected by `DUMP`, system and shell only); its other services and receivers are not exported. The notification uses an explicit immutable PendingIntent. |
-| Screen privacy | `FLAG_SECURE` blocks screenshots and the recent-apps preview. On Android 12 and newer, other apps cannot draw overlays over Kiri. Notifications use `VISIBILITY_PRIVATE`. |
+| Screen privacy | `FLAG_SECURE` blocks screenshots and the recent-apps preview. Other apps cannot draw overlays over Kiri. Notifications use `VISIBILITY_PRIVATE`. |
 | Input | Header values are cleaned and encoded. Addresses are validated. SMTP RCPT uses envelope addresses, so Bcc never appears in headers. |
 | Limits | Every header, line, literal, part, MIME depth, body and database list has a size cap. |
 | Build | Release builds use R8 with resource shrinking. No Google Play services, Firebase, FCM, Play Integrity, Crashlytics or trackers. |
@@ -89,7 +89,7 @@ Secrets are never written to Compose saved state.
 ## Building
 
 You need JDK 21 and the Android SDK with platform 37 and build-tools 36 or newer. `compileSdk = 37`,
-`targetSdk = 36` (Android 16), `minSdk = 31` (Android 12), as in Notes and Contacts.
+`targetSdk = 36` and `minSdk = 36` (Android 16). Kiri does not install on older versions.
 
 ```sh
 ./gradlew :app:assembleDev        # "Kiri Dev" (app.kiri.email.dev)

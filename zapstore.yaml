@@ -7,7 +7,7 @@ match: '^kiri-release\.apk$'
 
 summary: Private email over IMAP and SMTP, encrypted on the phone, without Google services
 description: |
-  A secure email client for Android 12 and up. Kiri connects straight to your own IMAP and
+  A secure email client for Android 16 and up. Kiri connects straight to your own IMAP and
   SMTP servers over TLS, so it works on phones without Google Play services. Background sync
   uses WorkManager only; there is no UnifiedPush, no FCM and no push service.
 

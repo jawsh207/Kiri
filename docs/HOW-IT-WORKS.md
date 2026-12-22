@@ -18,7 +18,7 @@ Google service: no Google sign-in, no Firebase, no push service.
 
 | Screen | What it does | File |
 | --- | --- | --- |
-| Welcome | Explains the three main points and opens the account form | `ui/setup/SetupScreen.kt` |
+| Welcome | Explains the two main points and opens the account form | `ui/setup/SetupScreen.kt` |
 | Add account | Email, app password, display name, IMAP and SMTP servers; checks both sign-ins | `ui/setup/SetupScreen.kt` |
 | Inbox, Folders and Sent | Search pill (with settings) and search field, grouped message cards, pull to refresh, New message button, searchable folder list, multi-select actions | `ui/home/HomeScreen.kt` |
 | Message | Subject, sender, recipients, date, cleaned body, Reply, Reply all, Archive, Delete and Move | `ui/message/MessageScreen.kt` |
@@ -219,7 +219,7 @@ again.
 | Network state | WorkManager waits for the network type you choose |
 | Notifications | Optional; asked only when you turn on new-mail notifications |
 | Biometric | Install-time permission for the app lock screen lock/fingerprint prompt; gives no access to biometric data |
-| Hide overlay windows | Install-time permission on Android 12 and newer; hides other apps' overlay windows while Kiri is open |
+| Hide overlay windows | Install-time permission; hides other apps' overlay windows while Kiri is open |
 | Wake lock, receive boot completed, foreground service | Added by the WorkManager library, not by Kiri's own code, so a scheduled sync can run and be rescheduled after a reboot |
 | Dynamic receiver permission (signature level) | Added by AndroidX; only this app's signed copy can send it |
 

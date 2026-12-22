@@ -4,7 +4,7 @@ All notable changes to Kiri are listed here. Releases use the version from `vers
 
 ## 0.1.0
 
-First working version.
+First working version. Needs Android 16 or later.
 
 - Add one mail account with IMAP and SMTP over TLS (implicit TLS or STARTTLS), with server
   suggestions for common providers and a sign-in check before saving.
