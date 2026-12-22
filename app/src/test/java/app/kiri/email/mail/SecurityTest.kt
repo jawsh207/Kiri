@@ -206,6 +206,20 @@ class HtmlSanitizerTest {
     fun convertsCleanHtmlToPlainText() {
         assertEquals("Hello world Second line", HtmlSanitizer.toPlainText("<p>Hello <b>world</b></p><p>Second line</p>"))
     }
+
+    @Test
+    fun removedCssCannotRebuildAClosingStyleTag() {
+        for (gap in listOf("expression(", "javascript:", "@import x;", "behavior:", "")) {
+            val html = HtmlSanitizer.sanitize(
+                "<style>a{}</st${gap}yle><meta http-equiv=refresh content='0;url=https://evil.example/'><script>x</script></style><p>Hi</p>",
+            ).html
+            val again = org.jsoup.Jsoup.parse(html)
+            assertTrue(gap, again.select("script, meta[http-equiv], form").isEmpty())
+            assertEquals("Hi", again.body().text())
+        }
+        val nested = HtmlSanitizer.sanitize("<style><expression(/style><script>x</script></style>").html
+        assertTrue(org.jsoup.Jsoup.parse(nested).select("script").isEmpty())
+    }
 }
 
 class AddressesTest {
@@ -327,6 +341,20 @@ class ImapWireTest {
         assertNull(nestedRoles[app.kiri.email.data.Folder.Archive])
         assertEquals("INBOX.Sent", nestedRoles[app.kiri.email.data.Folder.Sent])
     }
+
+    @Test
+    fun readsMailboxNamesInOtherLanguages() {
+        assertEquals("Entwürfe", ImapWire.decodeMailboxName("Entw&APw-rfe"))
+        assertEquals("台北 & co", ImapWire.decodeMailboxName("&U,BTFw- &- co"))
+        assertEquals("R&D", ImapWire.decodeMailboxName("R&D"))
+        assertEquals("&b!d-", ImapWire.decodeMailboxName("&b!d-"))
+        val folder = app.kiri.email.data.Folder.custom("Entw&APw-rfe")
+        assertEquals("Entwürfe", folder.title)
+        assertEquals("Entw&APw-rfe", folder.path)
+        val boxes = ImapWire.parseMailboxes(listOf("INBOX", "Gesendet", "Gel&APY-scht").map { "* LIST () \"/\" \"$it\"" })
+        assertEquals("Gel&APY-scht", ImapWire.specialFolders(boxes)[app.kiri.email.data.Folder.Trash])
+        assertEquals("a\\\"b", ImapWire.parseMailboxes(listOf("* LIST () \"/\" \"a\\\\\\\"b\"")).single().name)
+    }
 }
 
 class OutgoingMailTest {
@@ -386,6 +414,32 @@ class OutgoingMailTest {
         val output = String(SmtpClient.stuffDots(input))
         assertEquals("a\r\n..b\r\n...c\r\n..end", output)
         assertEquals("..leading dot", String(SmtpClient.stuffDots(".leading dot".toByteArray())))
+    }
+
+    @Test
+    fun longHeadersAreFoldedAndKeepTheParentReference() {
+        val ids = (1..40).map { "<%064d@mail.example.com>".format(it) }
+        val people = (1..60).map { MailAddress(if (it % 7 == 0) "Jörg Müller $it" else "Person $it", "person$it@example.com") }
+        val draft = app.kiri.email.data.OutgoingDraft(
+            to = people, subject = "s", body = "b", inReplyTo = ids.last(), references = ids.joinToString(" "),
+        )
+        val bytes = OutgoingMail.build(account, draft).bytes
+        val lines = String(bytes).split("\r\n")
+        assertTrue(lines.all { it.length <= 998 })
+        val parsed = MimeParser.parseHeaders(bytes)
+        assertTrue(parsed.references.startsWith(ids.first()))
+        assertTrue(parsed.references.endsWith(ids.last()))
+        assertEquals(people, Addresses.parseList(parsed.to))
+    }
+
+    @Test
+    fun draftKeepsNamesAndHalfWrittenAddresses() {
+        fun to(typed: String) = MimeParser.parseHeaders(
+            OutgoingMail.buildDraft(account, app.kiri.email.data.ComposeSeed(to = typed), "<d@kiri.local>", 0L).bytes,
+        ).to
+        assertEquals("Jörg <j@example.com>", to("Jörg <j@example.com>"))
+        val half = String(OutgoingMail.buildDraft(account, app.kiri.email.data.ComposeSeed(to = "someone@"), "<d@kiri.local>", 0L).bytes)
+        assertTrue(half.contains("\r\nTo: someone@\r\n"))
     }
 }
 
@@ -458,5 +512,25 @@ class ReplyAndPresetsTest {
         assertEquals(PasswordHint.Gmail, gmail.hint)
         assertEquals(PasswordHint.Outlook, Presets.forEmail("a@outlook.com")?.hint)
         assertNull(Presets.forEmail("a@unknown.example"))
+    }
+
+    @Test
+    fun replyUsesReplyToWhenItIsNotMe() {
+        val base = message(app.kiri.email.data.Folder.Inbox, "Form", "noreply@example.com", "me@example.com, carol@example.com", "")
+        fun with(replyTo: String) = base.copy(summary = base.summary.copy(replyTo = replyTo))
+        assertEquals("Ann <ann@example.com>", Reply.seed(with("Ann <ann@example.com>"), account, all = false).to)
+        val all = Reply.seed(with("carol@example.com"), account, all = true)
+        assertEquals("carol@example.com", all.to)
+        assertEquals("", all.cc)
+        assertEquals("Form <noreply@example.com>", Reply.seed(with("ME@example.com"), account, all = false).to)
+        assertEquals("a@example.com", MimeParser.parseHeaders("Reply-To: a@example.com\r\n\r\n".toByteArray()).replyTo)
+    }
+
+    @Test
+    fun onlyCertificateProblemsAreReportedAsCertificateErrors() {
+        fun kind(error: Exception) = try { networkCall { throw error } } catch (e: MailException) { e.kind }
+        assertEquals(MailErrorKind.Network, kind(javax.net.ssl.SSLException("Connection reset")))
+        val refused = javax.net.ssl.SSLHandshakeException("refused").apply { initCause(java.security.cert.CertificateException()) }
+        assertEquals(MailErrorKind.Certificate, kind(refused))
     }
 }

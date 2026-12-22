@@ -30,6 +30,7 @@ data class IncomingHeader(
     val inReplyTo: String,
     val references: String,
     val sizeBytes: Long,
+    val replyTo: String = "",
 )
 
 /** A sent message kept only on this phone (also appended to the server's Sent folder). */
@@ -121,14 +122,16 @@ private fun createSchema(db: SQLiteDatabase) {
                 size_bytes INTEGER NOT NULL,
                 body_text TEXT NOT NULL,
                 body_html TEXT NOT NULL,
-                remote_images TEXT NOT NULL DEFAULT ''
+                remote_images TEXT NOT NULL DEFAULT '',
+                reply_to TEXT NOT NULL DEFAULT '',
+                seen_pending INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_list ON messages(account_id, folder, date_millis)")
         db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_uid ON messages(account_id, folder, uid) WHERE uid IS NOT NULL")
         db.execSQL("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
-        db.version = 6
+        db.version = 7
 }
 
 class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase) : Closeable {
@@ -197,8 +200,8 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             db.delete("accounts", "id = ?", arrayOf(accountId))
             db.delete(
                 "meta",
-                "key = ? OR key LIKE ? OR key LIKE ? OR key = ? OR key = ?",
-                arrayOf("baseline_$accountId", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId", "draft_deletes_$accountId"),
+                "key = ? OR key = ? OR key LIKE ? OR key LIKE ? OR key = ? OR key = ?",
+                arrayOf("baseline_$accountId", "highest_uid_$accountId", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId", "draft_deletes_$accountId"),
             )
             db.setTransactionSuccessful()
         } finally {
@@ -241,8 +244,8 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             INSERT INTO messages (
                 id, account_id, folder, uid, from_name, from_address, to_addrs, cc_addrs, subject, preview,
                 date_millis, read, starred, has_body, has_html, remote_blocked, message_id, in_reply_to, refs,
-                size_bytes, body_text, body_html
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, 0, 0, 0, ?, ?, ?, ?, '', '')
+                size_bytes, reply_to, body_text, body_html
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, 0, 0, 0, ?, ?, ?, ?, ?, '', '')
             ON CONFLICT(id) DO UPDATE SET
                 folder = excluded.folder,
                 uid = excluded.uid,
@@ -252,12 +255,13 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
                 cc_addrs = excluded.cc_addrs,
                 subject = excluded.subject,
                 date_millis = excluded.date_millis,
-                read = excluded.read,
+                read = max(excluded.read, messages.seen_pending),
                 starred = excluded.starred,
                 message_id = excluded.message_id,
                 in_reply_to = excluded.in_reply_to,
                 refs = excluded.refs,
-                size_bytes = excluded.size_bytes
+                size_bytes = excluded.size_bytes,
+                reply_to = excluded.reply_to
         """.trimIndent()
         db.beginTransaction()
         try {
@@ -267,7 +271,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
                     arrayOf<Any?>(
                         row.id, row.accountId, row.folder.key, row.uid, row.fromName, row.fromAddress, row.to, row.cc,
                         row.subject, row.dateMillis, if (row.read) 1 else 0, if (row.starred) 1 else 0,
-                        row.messageId, row.inReplyTo, row.references, row.sizeBytes,
+                        row.messageId, row.inReplyTo, row.references, row.sizeBytes, row.replyTo,
                     ),
                 )
             }
@@ -315,8 +319,28 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         db.delete("messages", "account_id = ? AND folder = ? AND uid IS NOT NULL", arrayOf(accountId, folder.key))
     }
 
+    /**
+     * Turns a sent draft into its Sent copy in one step. Does nothing when the draft is already
+     * gone, so finishing the same send twice cannot make a second copy.
+     */
     @Synchronized
-    fun insertSent(sent: LocalSent): String {
+    fun finishSend(sent: LocalSent, draftId: String): Boolean {
+        db.beginTransaction()
+        try {
+            val removed = db.delete(
+                "messages",
+                "account_id = ? AND id = ? AND folder = ? AND uid IS NULL",
+                arrayOf(sent.accountId, draftId, Folder.Drafts.key),
+            )
+            if (removed > 0) insertSent(sent)
+            db.setTransactionSuccessful()
+            return removed > 0
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun insertSent(sent: LocalSent) {
         val id = UUID.randomUUID().toString()
         val values = ContentValues().apply {
             put("id", id)
@@ -344,7 +368,6 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             put("remote_images", "")
         }
         db.insertOrThrow("messages", null, values)
-        return id
     }
 
     /**
@@ -384,6 +407,8 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         }
         db.beginTransaction()
         try {
+            // Signing out can finish first. Its mail must not come back.
+            checkNotNull(account(accountId)) { "Account removed" }
             val updated = db.update(
                 "messages",
                 values,
@@ -531,10 +556,20 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         db.delete("messages", "account_id = ? AND id = ? AND folder = ? AND uid IS NULL", arrayOf(accountId, id, Folder.Drafts.key))
     }
 
+    /** Removes a draft whose server copy is gone, unless it changed after the sync read it. */
+    @Synchronized
+    fun deleteUnchangedDraft(accountId: String, draft: LocalDraftRecord) {
+        db.execSQL(
+            "DELETE FROM messages WHERE account_id = ? AND id = ? AND folder = ? AND uid IS NULL " +
+                "AND date_millis = ? AND draft_dirty = 0 AND draft_uid IS ?",
+            arrayOf<Any?>(accountId, draft.id, Folder.Drafts.key, draft.dateMillis, draft.serverUid),
+        )
+    }
+
     // ---- Reading -------------------------------------------------------------------------
 
     private val summaryColumns =
-        "id, account_id, folder, uid, from_name, from_address, to_addrs, cc_addrs, subject, preview, date_millis, read, starred, has_body, message_id, in_reply_to, refs, size_bytes"
+        "id, account_id, folder, uid, from_name, from_address, to_addrs, cc_addrs, subject, preview, date_millis, read, starred, has_body, message_id, in_reply_to, refs, size_bytes, reply_to"
 
     /**
      * Lists messages newest first. [query] matches sender, recipients, subject or preview text,
@@ -597,9 +632,31 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         }
     }
 
+    /** Marks a message read. [tellServer] keeps a note until the server has its \Seen flag. */
     @Synchronized
-    fun markRead(id: String, read: Boolean) {
-        db.execSQL("UPDATE messages SET read = ? WHERE id = ?", arrayOf<Any?>(if (read) 1 else 0, id))
+    fun markRead(id: String, tellServer: Boolean) {
+        db.execSQL("UPDATE messages SET read = 1, seen_pending = ? WHERE id = ?", arrayOf<Any?>(if (tellServer) 1 else 0, id))
+    }
+
+    /** Messages read on this phone whose \Seen flag has not reached the server yet. */
+    @Synchronized
+    fun pendingSeenUids(accountId: String, folder: Folder): List<Long> {
+        val out = mutableListOf<Long>()
+        db.rawQuery(
+            "SELECT uid FROM messages WHERE account_id = ? AND folder = ? AND uid IS NOT NULL AND seen_pending = 1",
+            arrayOf(accountId, folder.key),
+        ).use { cursor -> while (cursor.moveToNext()) out += cursor.getLong(0) }
+        return out
+    }
+
+    @Synchronized
+    fun clearPendingSeen(accountId: String, folder: Folder, uids: List<Long>) {
+        for (chunk in uids.chunked(500)) {
+            db.execSQL(
+                "UPDATE messages SET seen_pending = 0 WHERE account_id = ? AND folder = ? AND uid IN (${chunk.joinToString(",")})",
+                arrayOf<Any?>(accountId, folder.key),
+            )
+        }
     }
 
     private fun Cursor.toSummary(): MessageSummary = MessageSummary(
@@ -621,6 +678,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         inReplyTo = getString(getColumnIndexOrThrow("in_reply_to")),
         references = getString(getColumnIndexOrThrow("refs")),
         sizeBytes = getLong(getColumnIndexOrThrow("size_bytes")),
+        replyTo = getString(getColumnIndexOrThrow("reply_to")),
     )
 
     // ---- Small key/value store -----------------------------------------------------------
@@ -719,6 +777,17 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
                                 arrayOf(Folder.Drafts.key),
                             )
                             database.version = 6
+                        }
+                        if (database.version < 7) {
+                            // Version 7 adds Reply-To and remembers read marks the server has not
+                            // got yet. It also drops server bodies saved by the older, less strict
+                            // HTML cleaner, so they are fetched and cleaned again.
+                            database.execSQL("ALTER TABLE messages ADD COLUMN reply_to TEXT NOT NULL DEFAULT ''")
+                            database.execSQL("ALTER TABLE messages ADD COLUMN seen_pending INTEGER NOT NULL DEFAULT 0")
+                            database.execSQL(
+                                "UPDATE messages SET has_body = 0, body_text = '', body_html = '', remote_images = '' WHERE uid IS NOT NULL",
+                            )
+                            database.version = 7
                         }
                         database.setTransactionSuccessful()
                     } finally {

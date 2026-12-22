@@ -23,6 +23,7 @@ data class ParsedHeaders(
     val inReplyTo: String,
     val references: String,
     val dateMillis: Long?,
+    val replyTo: String = "",
 )
 
 /** The cleaned content of a message. */
@@ -83,48 +84,80 @@ object MimeParser {
         return ParsedMessage(headers, ParsedContent(text, html, unsupported, preview, acc.images))
     }
 
-    /** Decodes RFC 2047 encoded words (`=?UTF-8?B?...?=`) in a header value. */
+    /** One encoded word: its charset, encoding letter, payload and the index just past it. */
+    private class EncodedWord(val charset: String, val encoding: Char, val payload: String, val end: Int)
+
+    /**
+     * Reads the encoded word (`=?charset?encoding?payload?=`) at [start], or null if it is not
+     * one. The two inner question marks are found first: a Q payload often starts with `=`, so
+     * the first `?=` in the text can be the start of the payload instead of the end of the word.
+     */
+    private fun encodedWordAt(value: String, start: Int): EncodedWord? {
+        if (!value.startsWith("=?", start)) return null
+        val charsetEnd = value.indexOf('?', start + 2)
+        if (charsetEnd <= start + 2 || charsetEnd - start > 80) return null
+        if (charsetEnd + 2 >= value.length || value[charsetEnd + 2] != '?') return null
+        val payloadStart = charsetEnd + 3
+        val payloadEnd = value.indexOf("?=", payloadStart)
+        if (payloadEnd < 0) return null
+        val charset = value.substring(start + 2, charsetEnd)
+        if (charset.any { it.isWhitespace() }) return null
+        return EncodedWord(charset, value[charsetEnd + 1], value.substring(payloadStart, payloadEnd), payloadEnd + 2)
+    }
+
+    /** The index just past the encoded word at [start], or null if there is none. */
+    fun encodedWordEnd(value: String, start: Int): Int? = encodedWordAt(value, start)?.end
+
+    /**
+     * Decodes RFC 2047 encoded words (`=?UTF-8?B?...?=`) in a header value. Neighbouring words
+     * with one charset are joined as bytes first, because some senders split a character
+     * between two words.
+     */
     fun decodeWords(value: String): String {
         if (!value.contains("=?")) return value
         val out = StringBuilder()
+        val pending = ByteArrayOutputStream()
+        var pendingCharset: Charset? = null
+        fun flush() {
+            pendingCharset?.let { out.append(String(pending.toByteArray(), it)) }
+            pending.reset()
+            pendingCharset = null
+        }
         var i = 0
-        var lastWasWord = false
         while (i < value.length) {
             val start = value.indexOf("=?", i)
-            if (start < 0) {
-                out.append(value, i, value.length)
-                break
+            if (start < 0) break
+            val word = encodedWordAt(value, start)
+            val bytes = word?.let { decodeWordPart(it.encoding, it.payload) }
+            if (word == null || bytes == null) {
+                // Not an encoded word: keep the text as it is.
+                flush()
+                val next = word?.end ?: (start + 2)
+                out.append(value, i, next)
+                i = next
+                continue
             }
             val gap = value.substring(i, start)
-            if (!(lastWasWord && gap.isBlank())) out.append(gap)
-            val end = value.indexOf("?=", start + 2)
-            if (end < 0) {
-                out.append(value, start, value.length)
-                break
+            // Space between two encoded words only separates them and is not shown.
+            if (pendingCharset == null || gap.isNotBlank()) {
+                flush()
+                out.append(gap)
             }
-            val token = value.substring(start, end + 2)
-            val parts = token.substring(2, token.length - 2).split('?')
-            val decoded = if (parts.size == 3 && parts[0].isNotEmpty() && parts[1].length == 1) {
-                decodeWordPart(parts[0], parts[1][0], parts[2])
-            } else {
-                null
-            }
-            if (decoded == null) {
-                out.append(token)
-                lastWasWord = false
-            } else {
-                out.append(decoded)
-                lastWasWord = true
-            }
-            i = end + 2
+            val charset = charsetFor(word.charset)
+            if (pendingCharset != charset) flush()
+            pendingCharset = charset
+            pending.write(bytes, 0, bytes.size)
+            i = word.end
         }
+        flush()
+        out.append(value, i, value.length)
         return out.toString()
     }
 
     /** Decoded header text with control characters and line breaks flattened to spaces. */
     fun cleanHeaderText(value: String): String =
         decodeWords(value)
-            .filter { it == '\t' || (it.code >= 0x20 && it.code !in 0x7f..0x9f) }
+            .filter { it == '\t' || (it.code >= 0x20 && it.code !in 0x7f..0x9f && !isHiddenFormat(it)) }
             .replace(SPACES, " ")
             .trim()
 
@@ -156,6 +189,11 @@ object MimeParser {
     private data class Split(val headerBytes: ByteArray, val bodyBytes: ByteArray)
 
     private fun splitHeaderBody(raw: ByteArray): Split {
+        // A part may have no headers at all: it then starts with the blank line itself.
+        if (raw.isNotEmpty() && raw[0] == 10.toByte()) return Split(ByteArray(0), raw.copyOfRange(1, raw.size))
+        if (raw.size >= 2 && raw[0] == 13.toByte() && raw[1] == 10.toByte()) {
+            return Split(ByteArray(0), raw.copyOfRange(2, raw.size))
+        }
         val limit = minOf(raw.size, MAX_HEADER_BYTES)
         var i = 0
         while (i < limit) {
@@ -232,6 +270,7 @@ object MimeParser {
             inReplyTo = cleanMessageId(first("in-reply-to")),
             references = cleanReferences(first("references")),
             dateMillis = date,
+            replyTo = Addresses.formatList(parseAddressHeader(first("reply-to"))),
         )
     }
 
@@ -253,19 +292,20 @@ object MimeParser {
         return if (ids.isNotEmpty()) joinIds(ids, MAX_ID_CHARS) else cleanMessageId(value)
     }
 
-    /** Joins whole message ids up to [limit] characters, so no id is cut in the middle. */
+    /**
+     * Joins whole message ids up to [limit] characters, so no id is cut in the middle. When they
+     * do not all fit, the first id (the start of the thread) and the newest ones are kept.
+     */
     fun joinIds(ids: List<String>, limit: Int): String {
-        val out = StringBuilder()
-        for (id in ids) {
-            if (out.isEmpty()) {
-                if (id.length <= limit) out.append(id)
-            } else if (out.length + 1 + id.length <= limit) {
-                out.append(' ').append(id)
-            } else {
-                break
-            }
+        val first = ids.firstOrNull()?.takeIf { it.length <= limit } ?: return ""
+        var length = first.length
+        val newest = ArrayDeque<String>()
+        for (id in ids.drop(1).asReversed()) {
+            if (length + 1 + id.length > limit) break
+            length += 1 + id.length
+            newest.addFirst(id)
         }
-        return out.toString()
+        return (listOf(first) + newest).joinToString(" ")
     }
 
     // ---- Bodies --------------------------------------------------------------------------
@@ -371,7 +411,7 @@ object MimeParser {
     private fun decodeBody(body: ByteArray, headers: Map<String, List<String>>, charset: Charset): String {
         val encoding = headers["content-transfer-encoding"]?.firstOrNull()?.trim()?.lowercase(Locale.US).orEmpty()
         val decoded: ByteArray = when (encoding) {
-            "base64" -> decodeBase64(String(body, Charsets.ISO_8859_1)) ?: return ""
+            "base64" -> decodeBase64Body(String(body, Charsets.ISO_8859_1))
             "quoted-printable" -> decodeQuotedPrintable(body)
             else -> body
         }
@@ -387,14 +427,21 @@ object MimeParser {
                 ch == '\r' -> { if (i + 1 < text.length && text[i + 1] == '\n') i++; append('\n') }
                 ch == '\n' || ch == '\t' -> append(ch)
                 ch.code < 0x20 || ch.code == 0x7f -> Unit
-                ch == '\uFFFD' -> append(ch)
-                Character.isSurrogate(ch) -> append(ch)
-                Character.getType(ch) == Character.CONTROL.toInt() || Character.getType(ch) == Character.FORMAT.toInt() -> append(' ')
+                isHiddenFormat(ch) -> Unit
+                Character.getType(ch) == Character.CONTROL.toInt() -> append(' ')
                 else -> append(ch)
             }
             i++
         }
     }
+
+    /**
+     * True for invisible characters that are dropped: soft hyphens, zero-width spaces and the
+     * direction overrides that can disguise a name or address. The joiners that Persian, Indic
+     * scripts and emoji need, and the plain left-to-right and right-to-left marks, are kept.
+     */
+    fun isHiddenFormat(ch: Char): Boolean =
+        Character.getType(ch) == Character.FORMAT.toInt() && ch !in '\u200C'..'\u200F'
 
     private fun charsetFor(name: String?): Charset {
         val key = name?.substringBefore('*')?.trim()?.lowercase(Locale.US).orEmpty()
@@ -411,7 +458,10 @@ object MimeParser {
             "euc-jp" -> charsetOrNull("EUC-JP")
             "gb2312", "gbk" -> charsetOrNull("GBK")
             "big5" -> charsetOrNull("Big5")
-            else -> null
+            "ks_c_5601-1987", "ks_c_5601", "euc-kr" -> charsetOrNull("windows-949") ?: charsetOrNull("EUC-KR")
+            "iso-8859-8-i", "iso-8859-8-e" -> charsetOrNull("ISO-8859-8")
+            // Every other charset the phone knows, such as ISO-2022-JP or windows-1250.
+            else -> charsetOrNull(key)
         }
         return known ?: Charsets.UTF_8
     }
@@ -422,13 +472,10 @@ object MimeParser {
         null
     }
 
-    private fun decodeWordPart(charsetName: String, encoding: Char, payload: String): String? {
-        val bytes: ByteArray = when (encoding) {
-            'B', 'b' -> decodeBase64(payload) ?: return null
-            'Q', 'q' -> decodeQWord(payload)
-            else -> return null
-        }
-        return String(bytes, charsetFor(charsetName))
+    private fun decodeWordPart(encoding: Char, payload: String): ByteArray? = when (encoding) {
+        'B', 'b' -> decodeBase64(payload)
+        'Q', 'q' -> decodeQWord(payload)
+        else -> null
     }
 
     private fun decodeQWord(text: String): ByteArray {
@@ -477,6 +524,32 @@ object MimeParser {
         } catch (_: IllegalArgumentException) {
             null
         }
+    }
+
+    /**
+     * Decodes a base64 body. Some mailing lists add a plain-text footer after the base64 text;
+     * decoding stops there and the footer is kept as it is. Returns nothing if the body does
+     * not start with base64.
+     */
+    private fun decodeBase64Body(text: String): ByteArray {
+        decodeBase64(text)?.let { return it }
+        val encoded = StringBuilder()
+        var at = 0
+        while (at < text.length) {
+            val lineEnd = text.indexOf('\n', at).let { if (it < 0) text.length else it }
+            val line = text.substring(at, lineEnd).trim()
+            val isBase64 = line.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '+' || it == '/' || it == '=' }
+            // Padding ends the data, so any text after it is not base64 either.
+            if (line.isNotEmpty() && (!isBase64 || encoded.endsWith("="))) break
+            encoded.append(line)
+            at = lineEnd + 1
+        }
+        val body = encoded.trimEnd('=')
+        // A cut-off last character carries no whole byte.
+        val decoded = decodeBase64(body.substring(0, body.length - if (body.length % 4 == 1) 1 else 0))
+        if (decoded == null || decoded.isEmpty()) return ByteArray(0)
+        if (at >= text.length) return decoded
+        return decoded + "\n".toByteArray() + text.substring(at).toByteArray(Charsets.ISO_8859_1)
     }
 
     private fun decodeQuotedPrintable(body: ByteArray): ByteArray {

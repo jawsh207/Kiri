@@ -14,6 +14,9 @@
     <string name="archive">Archive</string>
     <string name="delete">Delete</string>
     <string name="delete_forever">Delete forever</string>
+    <string name="delete_forever_title">Delete forever?</string>
+    <string name="delete_forever_body">This mail will be removed from the server and cannot be recovered.</string>
+    <string name="delete_forever_no_trash">Kiri found no Trash folder on your mail server. This mail will be removed from the server and cannot be recovered.</string>
     <string name="move">Move</string>
     <string name="move_to">Move to</string>
     <string name="selected_count">%1$d selected</string>
@@ -60,6 +63,7 @@
     <string name="error_network">Could not reach the mail server. Check your connection and server settings.</string>
     <string name="error_certificate">The server\'s security certificate could not be verified.</string>
     <string name="error_protocol">The mail server gave an unexpected answer.</string>
+    <string name="error_folder_changed">This folder changed on the server. Refresh it, then try again.</string>
     <string name="error_generic">Something went wrong. Try again.</string>
     <string name="adding_account">Checking servers…</string>
 

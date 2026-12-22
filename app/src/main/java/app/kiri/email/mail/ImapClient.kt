@@ -73,7 +73,7 @@ class ImapClient(
 
     /** All mailboxes from LIST, including folders made by the user. */
     fun listMailboxes(): List<MailboxInfo> {
-        val lines = command("LIST \"\" \"*\"").untagged.map { line ->
+        val lines = listResponse().untagged.map { line ->
             // A mailbox name can come as a literal. readLogicalLine removed the {n} marker, so
             // put the name back as a quoted string for parseMailboxes.
             val literal = line.literals.firstOrNull()
@@ -84,6 +84,22 @@ class ImapClient(
             }
         }
         return ImapWire.parseMailboxes(lines)
+    }
+
+    /**
+     * Asks for special-use flags by name when the server supports it, because such a server may
+     * leave them out of a plain LIST. Without them, Sent and Trash can go unrecognised.
+     */
+    private fun listResponse(): ImapResponse {
+        if ("SPECIAL-USE" in capabilities && "LIST-EXTENDED" in capabilities) {
+            try {
+                return command("LIST \"\" \"*\" RETURN (SPECIAL-USE)")
+            } catch (error: MailException) {
+                // Refused: fall back to a plain LIST. A broken connection is a real failure.
+                if (error.kind != MailErrorKind.Protocol) throw error
+            }
+        }
+        return command("LIST \"\" \"*\"")
     }
 
     fun select(folder: String): SelectInfo =
@@ -107,9 +123,30 @@ class ImapClient(
         }
     }
 
-    /** All UIDs in the selected mailbox, in ascending order. */
-    fun searchAll(): List<Long> =
-        ImapWire.parseSearch(command("UID SEARCH ALL").untagged.map { it.text })
+    /**
+     * The newest [count] UIDs in the selected mailbox, in ascending order. [exists] is the
+     * message count from SELECT. Asking by sequence number keeps the reply small, however many
+     * messages the mailbox holds.
+     */
+    fun newestUids(exists: Int, count: Int): List<Long> {
+        if (exists <= 0 || count <= 0) return emptyList()
+        val first = maxOf(1, exists - count + 1)
+        return command("FETCH $first:* (UID)").untagged
+            .filter { it.text.contains("FETCH", ignoreCase = true) }
+            .mapNotNull { ImapWire.parseFetchMeta(it.text)?.uid }
+            .distinct().sorted().takeLast(count)
+    }
+
+    /** Which of [uids] are still in the selected mailbox. */
+    fun existingUids(uids: Collection<Long>): Set<Long> {
+        val out = HashSet<Long>()
+        for (chunk in uids.chunked(500)) {
+            val response = command("UID SEARCH UID ${chunk.joinToString(",")}")
+            out += ImapWire.parseSearch(response.untagged.map { it.text })
+        }
+        out.retainAll(uids.toSet())
+        return out
+    }
 
     /** UIDs in the selected mailbox whose [field] header contains [value]. */
     fun searchHeader(field: String, value: String): List<Long> {
@@ -122,14 +159,16 @@ class ImapClient(
     /** Fetches selected headers, flags, size and server date for [uids]. Never marks as read. */
     fun fetchHeaders(uids: List<Long>): List<FetchedHeader> {
         if (uids.isEmpty()) return emptyList()
-        val fields = "FROM TO CC SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES"
+        val fields = "FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES"
         val out = mutableListOf<FetchedHeader>()
         for (chunk in uids.chunked(40)) {
             val response = command(
                 "UID FETCH ${chunk.joinToString(",")} (UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER.FIELDS ($fields)])",
             )
             for (line in response.untagged) {
-                if (!line.text.contains("FETCH", ignoreCase = true)) continue
+                // The server may also report a flag change here. That line has no headers, and
+                // saving it would blank the sender and subject.
+                if (!line.text.contains("BODY[HEADER", ignoreCase = true)) continue
                 val meta = ImapWire.parseFetchMeta(line.text) ?: continue
                 out += FetchedHeader(meta.uid, meta.flags, meta.sizeBytes, meta.internalDate, line.literals.firstOrNull() ?: ByteArray(0))
             }
@@ -153,9 +192,9 @@ class ImapClient(
         return out
     }
 
-    /** Sets the server's \Seen flag for one UID in the selected mailbox. */
-    fun markSeen(uid: Long) {
-        command("UID STORE $uid +FLAGS.SILENT (\\Seen)")
+    /** Sets the server's \Seen flag for [uids] in the selected mailbox. */
+    fun markSeen(uids: List<Long>) {
+        for (chunk in uids.chunked(500)) command("UID STORE ${chunk.joinToString(",")} +FLAGS.SILENT (\\Seen)")
     }
 
     /** Moves messages to [destination]. Uses UID MOVE when offered, else COPY + delete + expunge. */
@@ -336,6 +375,7 @@ class ImapClient(
     /** Reads one CRLF- or LF-ended line. The line end is not included in the result. */
     private fun readRawLine(): String {
         val bytes = java.io.ByteArrayOutputStream(128)
+        var limit = MAX_LINE_BYTES
         while (true) {
             val value = input.read()
             if (value < 0) {
@@ -344,12 +384,19 @@ class ImapClient(
             }
             if (value == '\n'.code) break
             if (value != '\r'.code) {
-                if (bytes.size() >= MAX_LINE_BYTES) throw MailException(MailErrorKind.Protocol)
+                if (bytes.size() >= limit) {
+                    // A SEARCH reply puts every UID on one line, so it alone may be longer.
+                    if (limit == MAX_SEARCH_LINE_BYTES || !isSearchLine(bytes)) throw MailException(MailErrorKind.Protocol)
+                    limit = MAX_SEARCH_LINE_BYTES
+                }
                 bytes.write(value)
             }
         }
         return String(bytes.toByteArray(), Charsets.ISO_8859_1)
     }
+
+    private fun isSearchLine(bytes: java.io.ByteArrayOutputStream): Boolean =
+        String(bytes.toByteArray(), 0, 9, Charsets.ISO_8859_1).equals("* SEARCH ", ignoreCase = true)
 
     private fun readExactly(count: Int): ByteArray {
         val bytes = ByteArray(count)
@@ -375,6 +422,7 @@ class ImapClient(
 
     private companion object {
         const val MAX_LINE_BYTES = 64 * 1024
+        const val MAX_SEARCH_LINE_BYTES = 4 * 1024 * 1024
         const val MAX_RESPONSE_LINES = 10_000
         const val MAX_LITERAL_BYTES = 10 * 1024 * 1024
         const val MAX_APPEND_BYTES = 5 * 1024 * 1024

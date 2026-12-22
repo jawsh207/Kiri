@@ -73,6 +73,7 @@ import app.kiri.email.data.MessageSummary
 import app.kiri.email.ui.KiriUiState
 import app.kiri.email.ui.KiriViewModel
 import app.kiri.email.ui.components.BottomBar
+import app.kiri.email.ui.components.DeleteForeverDialog
 import app.kiri.email.ui.components.EmptyState
 import app.kiri.email.ui.components.ListRow
 import app.kiri.email.ui.components.MailRow
@@ -82,6 +83,7 @@ import app.kiri.email.ui.components.SearchField
 import app.kiri.email.ui.components.SearchPill
 import app.kiri.email.ui.components.SectionHeader
 import app.kiri.email.ui.components.SEGMENT_GAP
+import app.kiri.email.ui.components.deletesForever
 import app.kiri.email.ui.components.emptyBody
 import app.kiri.email.ui.components.emptyTitle
 import app.kiri.email.ui.components.icon
@@ -122,6 +124,7 @@ fun HomeScreen(
         stateSaver = listSaver(save = { it.toList() }, restore = { it.toSet() }),
     ) { mutableStateOf(emptySet<String>()) }
     var showMoveDialog by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
     val selectionMode = selectedIds.isNotEmpty()
     val tabIndex = when {
         !ui.showFolderList && folder == Folder.Inbox -> 0
@@ -163,6 +166,7 @@ fun HomeScreen(
             selectedIn = listKey
             selectedIds = emptySet()
             showMoveDialog = false
+            confirmDelete = false
         }
         // The Folders tab holds two lists in one page: the folder list and one folder's messages.
         if (ui.showFolderList || folder.isOther) foldersList.scrollToItem(0)
@@ -179,6 +183,9 @@ fun HomeScreen(
         val existing = ui.messages.map { it.id }.toSet()
         if (selectedIds.any { it !in existing }) selectedIds = selectedIds.intersect(existing)
     }
+
+    // Without this, a dialog left open by a vanished selection would return with the next one.
+    LaunchedEffect(selectionMode) { if (!selectionMode) confirmDelete = false }
 
     BackHandler(enabled = ui.searchActive) { viewModel.setSearchActive(false) }
     BackHandler(enabled = !ui.searchActive && (ui.showFolderList || folder != Folder.Inbox)) {
@@ -200,6 +207,7 @@ fun HomeScreen(
     val selectedSummaries = ui.messages.filter { it.id in selectedIds }
     val canServerMove = selectedSummaries.isNotEmpty() && selectedSummaries.all { it.uid != null && !it.folder.isLocalOnly }
     val canMove = canServerMove && moveTargets(folder, ui.folders).isNotEmpty()
+    val deleteForever = selectedSummaries.any { deletesForever(it, ui.folders) }
     val canArchive = canServerMove && folder != Folder.Archive && ui.folders.any { it == Folder.Archive }
 
     // The action runs in the view model, so rotation keeps it going. Show its result here.
@@ -223,13 +231,16 @@ fun HomeScreen(
                 when {
                     selectionMode -> SelectionTopBar(
                         count = selectedIds.size,
-                        folder = folder,
+                        deleteForever = deleteForever,
                         canArchive = canArchive,
                         canMove = canMove,
                         busy = busy,
                         onClose = { if (!busy) selectedIds = emptySet() },
                         onArchive = { viewModel.archiveMessages(action, selectedIds.toList()) },
-                        onDelete = { viewModel.deleteMessages(action, selectedIds.toList()) },
+                        onDelete = {
+                            if (deleteForever) confirmDelete = true
+                            else viewModel.deleteMessages(action, selectedIds.toList(), confirmedForever = false)
+                        },
                         onMove = { showMoveDialog = true },
                     )
                     ui.searchActive -> SearchField(
@@ -375,6 +386,17 @@ fun HomeScreen(
                 )
             }
         }
+    }
+
+    if (confirmDelete && selectionMode) {
+        DeleteForeverDialog(
+            hasTrash = ui.folders.any { it == Folder.Trash },
+            onDismiss = { confirmDelete = false },
+            onConfirm = {
+                confirmDelete = false
+                viewModel.deleteMessages(action, selectedIds.toList(), confirmedForever = true)
+            },
+        )
     }
 
     if (showMoveDialog) {
@@ -599,7 +621,7 @@ private fun FolderPage(
 @Composable
 private fun SelectionTopBar(
     count: Int,
-    folder: Folder,
+    deleteForever: Boolean,
     canArchive: Boolean,
     canMove: Boolean,
     busy: Boolean,
@@ -630,7 +652,7 @@ private fun SelectionTopBar(
         IconButton(onClick = onDelete, enabled = !busy) {
             Icon(
                 Icons.Outlined.Delete,
-                stringResource(if (folder == Folder.Trash) R.string.delete_forever else R.string.delete),
+                stringResource(if (deleteForever) R.string.delete_forever else R.string.delete),
             )
         }
         if (canMove) {

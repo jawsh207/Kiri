@@ -114,8 +114,10 @@ private class MailWebView(context: Context) : WebView(context) {
             }
 
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                // Only a tap may open a link. A page can also navigate by itself, for example
+                // with a meta refresh, and that must never reach the browser.
                 val url = request?.url?.toString().orEmpty()
-                if (HtmlSanitizer.isSafeLink(url)) onLink(url)
+                if (request?.hasGesture() == true && HtmlSanitizer.isSafeLink(url)) onLink(url)
                 return true
             }
 

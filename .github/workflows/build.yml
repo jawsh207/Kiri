@@ -90,6 +90,8 @@ jobs:
           fi
 
       - name: Test and build APK
+        # bash is named here so GitHub turns on pipefail. Without it, tee hides a failed build.
+        shell: bash
         run: |
           TASK=":app:assemble${VARIANT^}"
           ./gradlew :app:testDebugUnitTest "$TASK" --console=plain 2>&1 | tee build.log

@@ -59,10 +59,12 @@ import app.kiri.email.mail.Addresses
 import app.kiri.email.mail.mailErrorRes
 import app.kiri.email.ui.KiriViewModel
 import app.kiri.email.ui.components.BackTopBar
+import app.kiri.email.ui.components.DeleteForeverDialog
 import app.kiri.email.ui.components.EmptyState
 import app.kiri.email.ui.components.InitialAvatar
 import app.kiri.email.ui.components.MailHtmlView
 import app.kiri.email.ui.components.MoveTargetDialog
+import app.kiri.email.ui.components.deletesForever
 import app.kiri.email.ui.components.moveTargets
 import app.kiri.email.ui.fullTime
 import kotlinx.coroutines.CancellationException
@@ -98,6 +100,7 @@ fun MessageScreen(
     var attempt by remember(messageId) { mutableIntStateOf(0) }
     var imagesRequested by remember(messageId) { mutableStateOf(false) }
     var showMoveDialog by remember(messageId) { mutableStateOf(false) }
+    var confirmDelete by remember(messageId) { mutableStateOf(false) }
     LaunchedEffect(messageId, attempt) {
         state = LoadState.Loading
         state = try {
@@ -181,10 +184,24 @@ fun MessageScreen(
                 onShowImages = { imagesRequested = true },
                 busy = busy,
                 onArchive = { viewModel.archiveMessages(action, listOf(messageId)) },
-                onDelete = { viewModel.deleteMessages(action, listOf(messageId)) },
+                onDelete = {
+                    if (deletesForever(current.message.summary, ui.folders)) confirmDelete = true
+                    else viewModel.deleteMessages(action, listOf(messageId), confirmedForever = false)
+                },
                 onMoveRequest = { showMoveDialog = true },
             )
         }
+    }
+
+    if (confirmDelete && ready != null) {
+        DeleteForeverDialog(
+            hasTrash = ui.folders.any { it == Folder.Trash },
+            onDismiss = { confirmDelete = false },
+            onConfirm = {
+                confirmDelete = false
+                viewModel.deleteMessages(action, listOf(messageId), confirmedForever = true)
+            },
+        )
     }
 
     if (showMoveDialog && ready != null) {
@@ -370,7 +387,7 @@ private fun MessageContent(
                         Icon(Icons.Outlined.Delete, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            stringResource(if (summary.folder == Folder.Trash) R.string.delete_forever else R.string.delete),
+                            stringResource(if (deletesForever(summary, folders)) R.string.delete_forever else R.string.delete),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
