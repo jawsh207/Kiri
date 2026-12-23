@@ -59,6 +59,8 @@ import androidx.compose.material3.ShortNavigationBarItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -543,10 +545,20 @@ private fun ListPage(
     modifier: Modifier = Modifier,
     content: LazyListScope.() -> Unit,
 ) {
+    val pull = rememberPullToRefreshState()
     PullToRefreshBox(
         isRefreshing = syncing,
         onRefresh = onRefresh,
         modifier = modifier.fillMaxSize(),
+        state = pull,
+        // The same moving shape as on an empty list, instead of the older round spinner.
+        indicator = {
+            PullToRefreshDefaults.LoadingIndicator(
+                state = pull,
+                isRefreshing = syncing,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+        },
     ) {
         LazyColumn(
             state = listState,
