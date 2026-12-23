@@ -1,0 +1,50 @@
+package app.kiri.email.data
+
+import app.kiri.email.mail.MailErrorKind
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Tests the Outbox rules: what waits, what needs the user, and how repeats are recognised. */
+class OutboxTest {
+    @Test
+    fun offlineMailWaitsForAsLongAsItTakes() {
+        assertTrue(OutboxRules.keepsWaiting(MailErrorKind.Network, 0L, OutboxRules.MAX_BUSY_MS * 10))
+    }
+
+    @Test
+    fun busyServerIsTriedForTwoDays() {
+        assertTrue(OutboxRules.keepsWaiting(MailErrorKind.TryLater, 1000L, 1000L + OutboxRules.MAX_BUSY_MS - 1))
+        assertFalse(OutboxRules.keepsWaiting(MailErrorKind.TryLater, 1000L, 1000L + OutboxRules.MAX_BUSY_MS))
+    }
+
+    @Test
+    fun refusalsNeedTheUser() {
+        for (kind in listOf(MailErrorKind.Auth, MailErrorKind.Certificate, MailErrorKind.Protocol, MailErrorKind.TooLarge)) {
+            assertFalse(kind.name, OutboxRules.keepsWaiting(kind, 0L, 0L))
+        }
+    }
+
+    @Test
+    fun retriesShareAMessageIdAndEditsGetANewOne() {
+        assertEquals(OutboxRules.messageToken("a", 1L), OutboxRules.messageToken("a", 1L))
+        assertNotEquals(OutboxRules.messageToken("a", 1L), OutboxRules.messageToken("a", 2L))
+        assertNotEquals(OutboxRules.messageToken("a", 1L), OutboxRules.messageToken("b", 1L))
+    }
+
+    @Test
+    fun failuresSurviveSavingAndBadLinesAreSkipped() {
+        val failed = mapOf("a" to MailErrorKind.Auth, "b" to MailErrorKind.Protocol)
+        assertEquals(failed, OutboxRules.decodeFailures(OutboxRules.encodeFailures(failed)))
+        assertEquals(emptyMap<String, MailErrorKind>(), OutboxRules.decodeFailures(""))
+        assertEquals(mapOf("a" to MailErrorKind.Auth), OutboxRules.decodeFailures("a|Auth\nb|Gone\n|Auth\nc"))
+    }
+
+    @Test
+    fun waitingLeavesOutFailedAndSending() {
+        val status = OutboxStatus(listOf("a", "b", "c"), sending = setOf("a"), failed = mapOf("b" to MailErrorKind.Auth))
+        assertEquals(1, status.waiting)
+    }
+}

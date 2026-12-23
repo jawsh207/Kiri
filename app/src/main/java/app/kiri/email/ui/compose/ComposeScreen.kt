@@ -45,7 +45,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.kiri.email.R
 import app.kiri.email.data.ComposeSeed
-import app.kiri.email.data.OutgoingDraft
 import app.kiri.email.mail.Addresses
 import app.kiri.email.ui.KiriViewModel
 import app.kiri.email.ui.components.BackTopBar
@@ -141,17 +140,7 @@ fun ComposeScreen(
             return
         }
         error = null
-        val draft = OutgoingDraft(
-            to = toList,
-            cc = ccList,
-            bcc = bccList,
-            subject = subject.replace('\n', ' ').trim(),
-            body = body,
-            inReplyTo = seed.inReplyTo.takeIf { it.isNotBlank() },
-            references = seed.references.takeIf { it.isNotBlank() },
-        )
-        // Keep a draft copy if sending fails. Sends and deletes use the same draft key.
-        viewModel.sendCompose(compose, draft, seedForSave())
+        viewModel.sendCompose(compose, seedForSave())
     }
 
     Scaffold(

@@ -484,6 +484,7 @@ class FakeSmtpServer(
     @Volatile var rejectAuth: Boolean = false
     @Volatile var plainNeedsChallenge: Boolean = false
     @Volatile var rejectedRecipients: Set<String> = emptySet()
+    @Volatile var busyRecipients: Set<String> = emptySet()
     @Volatile var tlsActive: Boolean = tls == TlsMode.Implicit
     @Volatile var authOverTls: Boolean? = null
     @Volatile var plaintextAuthRefused: Boolean = false
@@ -580,6 +581,8 @@ class FakeSmtpServer(
                         val address = extractAddress(line.substringAfter(":"))
                         if (address in rejectedRecipients) {
                             wire.write("550 5.1.1 Mailbox unavailable\r\n")
+                        } else if (address in busyRecipients) {
+                            wire.write("450 4.2.0 Try again later\r\n")
                         } else {
                             currentRecipients += address
                             wire.write("250 2.1.5 Recipient OK\r\n")

@@ -19,6 +19,12 @@ enum class MailErrorKind {
     TooLarge,
     NotConfigured,
 
+    /** The server refused for now and may accept later, for example when it is busy. */
+    TryLater,
+
+    /** The message is on its way to the server, so it can no longer be changed. */
+    Sending,
+
     /** The server replaced the folder, so saved message numbers no longer fit. */
     FolderChanged,
 }
@@ -35,6 +41,8 @@ fun mailErrorRes(error: Throwable): Int = when (error) {
         MailErrorKind.Protocol -> R.string.error_protocol
         MailErrorKind.TooLarge -> R.string.message_too_large
         MailErrorKind.NotConfigured -> R.string.error_server
+        MailErrorKind.TryLater -> R.string.error_try_later
+        MailErrorKind.Sending -> R.string.error_sending
         MailErrorKind.FolderChanged -> R.string.error_folder_changed
     }
     else -> R.string.error_generic

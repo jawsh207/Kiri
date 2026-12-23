@@ -201,7 +201,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             db.delete(
                 "meta",
                 "key = ? OR key = ? OR key LIKE ? OR key LIKE ? OR key = ? OR key = ? OR key = ?",
-                arrayOf("baseline_$accountId", "highest_uid_$accountId", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId", "draft_deletes_$accountId", "unsent_drafts_$accountId"),
+                arrayOf("baseline_$accountId", "highest_uid_$accountId", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId", "draft_deletes_$accountId", "outbox_failed_$accountId"),
             )
             db.setTransactionSuccessful()
         } finally {
@@ -320,7 +320,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
     }
 
     /**
-     * Turns a sent draft into its Sent copy in one step. Does nothing when the draft is already
+     * Turns a sent Outbox message into its Sent copy in one step. Does nothing when the message is already
      * gone, so finishing the same send twice cannot make a second copy.
      */
     @Synchronized
@@ -329,8 +329,9 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         try {
             val removed = db.delete(
                 "messages",
-                "account_id = ? AND id = ? AND folder = ? AND uid IS NULL",
-                arrayOf(sent.accountId, draftId, Folder.Drafts.key),
+                // Versions before the Outbox sent straight from Drafts.
+                "account_id = ? AND id = ? AND folder IN (?, ?) AND uid IS NULL",
+                arrayOf(sent.accountId, draftId, Folder.Outbox.key, Folder.Drafts.key),
             )
             if (removed > 0) insertSent(sent)
             db.setTransactionSuccessful()
@@ -434,11 +435,43 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         arrayOf(accountId, Folder.Drafts.key),
     )
 
+    /** One local draft, or with [folder] set to Outbox, one message waiting to be sent. */
     @Synchronized
-    fun localDraft(accountId: String, id: String): LocalDraftRecord? = readLocalDrafts(
+    fun localDraft(accountId: String, id: String, folder: Folder = Folder.Drafts): LocalDraftRecord? = readLocalDrafts(
         "SELECT $DRAFT_COLUMNS FROM messages WHERE account_id = ? AND id = ? AND folder = ? AND uid IS NULL LIMIT 1",
-        arrayOf(accountId, id, Folder.Drafts.key),
+        arrayOf(accountId, id, folder.key),
     ).firstOrNull()
+
+    /**
+     * Moves a local message between Drafts and Outbox. Its link to the server draft is dropped, as
+     * that copy is removed; back in Drafts it is marked for a fresh upload.
+     */
+    @Synchronized
+    fun moveLocalDraft(accountId: String, id: String, from: Folder, to: Folder, dateMillis: Long): Boolean {
+        val values = ContentValues().apply {
+            put("folder", to.key)
+            putNull("draft_uid")
+            put("draft_dirty", if (to == Folder.Drafts) 1 else 0)
+            put("date_millis", dateMillis)
+        }
+        return db.update(
+            "messages",
+            values,
+            "account_id = ? AND id = ? AND folder = ? AND uid IS NULL",
+            arrayOf(accountId, id, from.key),
+        ) > 0
+    }
+
+    /** Ids of the messages in the Outbox, oldest first. */
+    @Synchronized
+    fun outboxIds(accountId: String): List<String> {
+        val out = mutableListOf<String>()
+        db.rawQuery(
+            "SELECT id FROM messages WHERE account_id = ? AND folder = ? ORDER BY date_millis ASC, id ASC",
+            arrayOf(accountId, Folder.Outbox.key),
+        ).use { cursor -> while (cursor.moveToNext()) out += cursor.getString(0) }
+        return out
+    }
 
     private fun readLocalDrafts(sql: String, args: Array<String>): List<LocalDraftRecord> {
         val out = mutableListOf<LocalDraftRecord>()

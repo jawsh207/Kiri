@@ -4,6 +4,7 @@ import app.kiri.email.mail.Addresses
 import app.kiri.email.mail.FetchedBody
 import app.kiri.email.mail.ImapClient
 import app.kiri.email.mail.ImapWire
+import app.kiri.email.mail.MailAddress
 import app.kiri.email.mail.MailErrorKind
 import app.kiri.email.mail.MailException
 import app.kiri.email.mail.MailboxInfo
@@ -14,7 +15,12 @@ import app.kiri.email.mail.SmtpClient
 import app.kiri.email.mail.networkCall
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -38,8 +44,15 @@ class MailRepository(
     /** Serializes draft uploads and server draft deletions across sync and compose. */
     private val draftSyncMutex = Mutex()
     private val draftQueueLock = Any()
-    /** Drafts being sent right now. They can be neither opened nor sent a second time. */
+    private val outboxFailureLock = Any()
+    /** Outbox messages in use right now. They can be neither edited, deleted nor sent again. */
     private val sending: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    /** One pass over the Outbox at a time, so the app and the background job cannot send twice. */
+    private val outboxMutex = Mutex()
+    private val _outboxChanges = MutableStateFlow(0)
+
+    /** Goes up on every Outbox change, so the screens also follow sends made in the background. */
+    val outboxChanges: StateFlow<Int> = _outboxChanges.asStateFlow()
 
     suspend fun accounts(): List<Account> = withContext(Dispatchers.IO) { db.accounts() }
 
@@ -120,9 +133,12 @@ class MailRepository(
     suspend fun inboxUnread(accountId: String): Int =
         withContext(Dispatchers.IO) { db.unreadCount(accountId, Folder.Inbox) }
 
-    /** Ids of drafts the user tried to send that did not go out. Leaves out one being sent now. */
-    suspend fun unsentDrafts(accountId: String): Set<String> = withContext(Dispatchers.IO) {
-        readUnsentDrafts(accountId).filterTo(mutableSetOf()) { it !in sending }
+    /** The Outbox as the screens show it. */
+    suspend fun outboxStatus(accountId: String): OutboxStatus = withContext(Dispatchers.IO) { readOutbox(accountId) }
+
+    private fun readOutbox(accountId: String): OutboxStatus {
+        val ids = db.outboxIds(accountId)
+        return OutboxStatus(ids, sending = ids.filterTo(mutableSetOf()) { it in sending }, failed = readFailures(accountId, ids))
     }
 
     private fun folderMetaKey(accountId: String, folder: Folder): String = "folder_${accountId}_${folder.key}"
@@ -497,7 +513,16 @@ class MailRepository(
                 val draftKeys = localDraftRecords.map { it.messageId }.filter { it.isNotBlank() }.distinct()
                 if (draftKeys.isNotEmpty()) queueDraftDeletes(accountId, draftKeys)
                 val local = summaries.filter { it.uid == null }
-                if (local.isNotEmpty()) db.deleteMessages(accountId, local.map { it.id })
+                val queued = local.filter { it.folder == Folder.Outbox }.map { it.id }
+                val claimed = queued.filterTo(mutableSetOf()) { sending.add(it) }
+                try {
+                    // A message on its way cannot be called back, so it must not look deleted.
+                    if (claimed.size < queued.size) throw MailException(MailErrorKind.Sending)
+                    if (local.isNotEmpty()) db.deleteMessages(accountId, local.map { it.id })
+                } finally {
+                    sending.removeAll(claimed)
+                    if (queued.isNotEmpty()) outboxChanged()
+                }
                 if (draftKeys.isNotEmpty() && removeServerDrafts(accountId, draftKeys)) {
                     removePendingDraftDeletes(accountId, draftKeys)
                     db.deleteServerDraftCopies(accountId, draftKeys)
@@ -546,54 +571,144 @@ class MailRepository(
     }
 
     /**
-     * Sends the saved draft [draftId], whose checked fields are in [draft], through SMTP over TLS.
-     * Then the draft becomes the Sent copy, and a best-effort copy is appended to the provider's
-     * Sent mailbox.
-     *
-     * Once the server has accepted the message, nothing here may fail or be lost: an error or a
-     * leftover draft would invite the user to send it twice. App lock can close the database at
-     * any moment, so the result is noted in [journal] first and [finishSends] can complete it
-     * later. There is no suspension point after the send starts, so cancelling cannot split it.
+     * Saves the message and puts it in the Outbox, where [sendOutbox] picks it up. The server's
+     * draft copy is removed, so that another device does not offer a message already on its way.
      */
-    suspend fun send(accountId: String, draftId: String, draft: OutgoingDraft) = withContext(Dispatchers.IO) {
-        if (!sending.add(draftId)) throw MailException(MailErrorKind.Protocol)
+    suspend fun queueMessage(accountId: String, draftId: String, seed: ComposeSeed) = withContext(Dispatchers.IO) {
+        saveDraft(accountId, draftId, seed)
+        val messageId = db.localDraft(accountId, draftId)?.messageId
+        // The move comes first: a removed server copy would otherwise look like a deleted draft.
+        if (!db.moveLocalDraft(accountId, draftId, Folder.Drafts, Folder.Outbox, System.currentTimeMillis())) {
+            throw MailException(MailErrorKind.Protocol)
+        }
+        if (messageId != null) queueDraftDeletes(accountId, listOf(messageId))
+        outboxChanged()
+    }
+
+    /**
+     * Takes a message out of the Outbox and back to Drafts, so it can be edited without being
+     * sent meanwhile. Null when it is being sent right now or is already gone.
+     */
+    suspend fun editQueued(accountId: String, id: String): ComposeSeed? = withContext(Dispatchers.IO) {
+        if (!sending.add(id)) return@withContext null
         try {
-            val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
-            if (db.localDraft(accountId, draftId) == null) throw MailException(MailErrorKind.Protocol)
-            // Noted before the send, so it also holds if Android stops the app midway.
-            runCatching { markUnsent(accountId, draftId) }
-            val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
-            val built = OutgoingMail.build(account, draft)
-            val recipients = Addresses.plainList(draft.to + draft.cc + draft.bcc)
-            networkCall {
-                SmtpClient(account, password).use { smtp ->
-                    smtp.connect()
-                    smtp.sendMessage(built.bytes, account.email, recipients)
-                }
+            val message = db.localDraft(accountId, id, Folder.Outbox) ?: return@withContext null
+            val reason = readFailures(accountId)[id]
+            // The same Message-ID is about to be uploaded again and must not be deleted there.
+            removePendingDraftDeletes(accountId, listOf(message.messageId))
+            if (!db.moveLocalDraft(accountId, id, Folder.Outbox, Folder.Drafts, System.currentTimeMillis())) {
+                return@withContext null
             }
-            val token = built.messageId.removePrefix("<").substringBefore('@')
-            runCatching { journal.add(SentRecord(accountId, draftId, token, draft.dateMillis)) }
-            // Fails when Kiri has locked meanwhile. The next unlock finishes it.
-            runCatching { finishSends(accountId) }
-            runCatching {
-                ImapClient(account, password).use { imap ->
-                    imap.connect()
-                    imap.append(account.sentFolder.ifBlank { "Sent" }, built.bytes)
-                }
-            }
-            Unit
+            setFailure(accountId, id, null)
+            message.seed.copy(sendError = reason)
         } finally {
-            sending.remove(draftId)
+            sending.remove(id)
+            outboxChanged()
         }
     }
 
-    /** Moves drafts that the mail server has already accepted to Sent. Safe to run again. */
+    /** Lets [sendOutbox] try a message again after a failure that had stopped it. */
+    suspend fun retryQueued(accountId: String, id: String) = withContext(Dispatchers.IO) {
+        setFailure(accountId, id, null)
+        outboxChanged()
+    }
+
+    /**
+     * Sends every message in the Outbox that has not failed for good, one at a time. The app and
+     * [app.kiri.email.background.OutboxWorker] can both call this; the lock makes them take turns.
+     */
+    suspend fun sendOutbox(accountId: String): OutboxResult = withContext(Dispatchers.IO) {
+        outboxMutex.withLock {
+            // Messages the server already has must leave the Outbox first, or they would go twice.
+            finishSends(accountId)
+            var sent = 0
+            var failed: MailErrorKind? = null
+            for (id in db.outboxIds(accountId)) {
+                currentCoroutineContext().ensureActive()
+                if (id in readFailures(accountId) || !sending.add(id)) continue
+                outboxChanged()
+                try {
+                    if (sendQueued(accountId, id)) sent++
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    // Nothing is wrong with the message: Kiri has locked and cannot read its data.
+                    if (isLocked()) throw error
+                    val kind = (error as? MailException)?.kind ?: MailErrorKind.Protocol
+                    val queuedAt = db.localDraft(accountId, id, Folder.Outbox)?.dateMillis ?: 0L
+                    if (!OutboxRules.keepsWaiting(kind, queuedAt, System.currentTimeMillis())) {
+                        setFailure(accountId, id, kind)
+                        failed = kind
+                    }
+                } finally {
+                    sending.remove(id)
+                    outboxChanged()
+                }
+            }
+            OutboxResult(sent, failed, waiting = readOutbox(accountId).waiting > 0)
+        }
+    }
+
+    /**
+     * Sends one Outbox message through SMTP over TLS. Then it becomes the Sent copy, and a
+     * best-effort copy is appended to the provider's Sent mailbox. False if it is already gone.
+     *
+     * Once the server has accepted the message, nothing here may fail or be lost, because the
+     * Outbox would send it again. App lock can close the database at any moment, so the result is
+     * noted in [journal] first and [finishSends] can complete it later. This does not suspend, so
+     * cancelling cannot split it.
+     */
+    private fun sendQueued(accountId: String, id: String): Boolean {
+        val account = db.account(accountId) ?: return false
+        val message = db.localDraft(accountId, id, Folder.Outbox) ?: return false
+        val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
+        val seed = message.seed
+        val draft = OutgoingDraft(
+            to = recipients(seed.to),
+            cc = recipients(seed.cc),
+            bcc = recipients(seed.bcc),
+            subject = seed.subject,
+            body = seed.body,
+            inReplyTo = seed.inReplyTo.takeIf { it.isNotBlank() },
+            references = seed.references.takeIf { it.isNotBlank() },
+            dateMillis = message.dateMillis,
+        )
+        val token = OutboxRules.messageToken(id, message.dateMillis)
+        val built = OutgoingMail.build(account, draft, token)
+        networkCall {
+            SmtpClient(account, password).use { smtp ->
+                smtp.connect()
+                smtp.sendMessage(built.bytes, account.email, Addresses.plainList(draft.to + draft.cc + draft.bcc))
+            }
+        }
+        runCatching { journal.add(SentRecord(accountId, id, token, message.dateMillis)) }
+        // Fails when Kiri has locked meanwhile. The next unlock finishes it.
+        runCatching { finishSends(accountId) }
+        outboxChanged()
+        runCatching {
+            ImapClient(account, password).use { imap ->
+                imap.connect()
+                imap.append(account.sentFolder.ifBlank { "Sent" }, built.bytes)
+            }
+        }
+        return true
+    }
+
+    /** The compose screen checked these already, so a list that cannot be read is an error. */
+    private fun recipients(typed: String): List<MailAddress> =
+        Addresses.parseUserList(typed) ?: throw MailException(MailErrorKind.NotConfigured)
+
+    private fun isLocked(): Boolean = secrets.isLockEnabled() && !secrets.isUnlocked()
+
+    private fun outboxChanged() = _outboxChanges.update { it + 1 }
+
+    /** Moves messages that the mail server has already accepted to Sent. Safe to run again. */
     suspend fun completeSends(accountId: String) = withContext(Dispatchers.IO) { finishSends(accountId) }
 
     private fun finishSends(accountId: String) {
         for (record in journal.entries(accountId)) {
             val account = db.account(accountId) ?: return
-            val draft = db.localDraft(accountId, record.draftId)
+            val draft = db.localDraft(accountId, record.draftId, Folder.Outbox) ?: db.localDraft(accountId, record.draftId)
             if (draft != null) {
                 val to = Addresses.parseUserList(draft.seed.to).orEmpty()
                 val cc = Addresses.parseUserList(draft.seed.cc).orEmpty()
@@ -627,12 +742,8 @@ class MailRepository(
         db.saveDraft(accountId, draftId, account.displayName, account.email, seed, System.currentTimeMillis())
     }
 
-    /**
-     * Loads a local draft back into the compose screen. A draft that is still being sent is held
-     * back until that ends; the result is null if it was sent.
-     */
+    /** Loads a local draft back into the compose screen, or null if it is gone. */
     suspend fun draftSeed(id: String): ComposeSeed? = withContext(Dispatchers.IO) {
-        while (id in sending) delay(200)
         db.draftSeed(id)
     }
 
@@ -685,15 +796,17 @@ class MailRepository(
         db.setDraftUploaded(accountId, draftId, draft.dateMillis, newUid)
     }
 
-    private fun unsentDraftsKey(accountId: String): String = "unsent_drafts_$accountId"
+    private fun failuresKey(accountId: String): String = "outbox_failed_$accountId"
 
-    /** A sent or deleted draft has no row any more, so its note drops out here by itself. */
-    private fun readUnsentDrafts(accountId: String): List<String> =
-        db.meta(unsentDraftsKey(accountId)).orEmpty().split('\n')
-            .filter { it.isNotEmpty() && db.localDraft(accountId, it) != null }
+    /** Why messages in the Outbox failed. Notes for messages that have left it are ignored. */
+    private fun readFailures(accountId: String, ids: List<String> = db.outboxIds(accountId)): Map<String, MailErrorKind> =
+        OutboxRules.decodeFailures(db.meta(failuresKey(accountId)).orEmpty()).filterKeys { it in ids }
 
-    private fun markUnsent(accountId: String, draftId: String) = synchronized(draftQueueLock) {
-        db.setMeta(unsentDraftsKey(accountId), (readUnsentDrafts(accountId) + draftId).distinct().joinToString("\n"))
+    private fun setFailure(accountId: String, id: String, kind: MailErrorKind?) = synchronized(outboxFailureLock) {
+        val rest = readFailures(accountId) - id
+        val all = if (kind == null) rest else rest + (id to kind)
+        if (all.isEmpty()) db.removeMeta(failuresKey(accountId))
+        else db.setMeta(failuresKey(accountId), OutboxRules.encodeFailures(all))
     }
 
     private fun draftDeletesKey(accountId: String): String = "draft_deletes_$accountId"

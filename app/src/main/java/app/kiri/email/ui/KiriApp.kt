@@ -160,6 +160,13 @@ private fun SignedInApp(viewModel: KiriViewModel) {
         }
     }
     BackHandler(enabled = stack.size > 1) { goBack() }
+    // A new notice cancels the one on screen, so "Sending…" gives way to the result at once.
+    val notice by viewModel.notice.collectAsStateWithLifecycle()
+    LaunchedEffect(notice) {
+        val text = notice ?: return@LaunchedEffect
+        snackbar.showSnackbar(text)
+        viewModel.clearNotice(text)
+    }
     val inboxRequest by InboxRequest.count.collectAsStateWithLifecycle()
     LaunchedEffect(inboxRequest) {
         if (inboxRequest > 0) {
@@ -237,6 +244,14 @@ private fun SignedInApp(viewModel: KiriViewModel) {
                     messageId = screen.id,
                     onBack = goBack,
                     onReply = { seed -> stack.add(Screen.Compose(seed)) },
+                    onEditQueued = { id ->
+                        scope.launch {
+                            val seed = viewModel.editQueued(id) ?: return@launch
+                            // The message left the Outbox, so the compose screen takes this one's place.
+                            if ((stack.lastOrNull() as? Screen.Message)?.id == id) goBack()
+                            stack.add(Screen.Compose(seed))
+                        }
+                    },
                     onOpenLink = openLink,
                 )
                 is Screen.Compose -> ComposeScreen(
@@ -248,7 +263,6 @@ private fun SignedInApp(viewModel: KiriViewModel) {
                         stack.add(Screen.Home)
                         viewModel.clearComposeUiState()
                         viewModel.clearMessageAction()
-                        scope.launch { snackbar.showSnackbar(context.getString(R.string.message_sent)) }
                     },
                 )
             }

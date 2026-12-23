@@ -21,11 +21,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.ReplyAll
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,12 +57,15 @@ import app.kiri.email.R
 import app.kiri.email.data.ComposeSeed
 import app.kiri.email.data.Folder
 import app.kiri.email.data.FullMessage
+import app.kiri.email.data.OutboxStatus
 import app.kiri.email.mail.Addresses
+import app.kiri.email.mail.MailException
 import app.kiri.email.mail.mailErrorRes
 import app.kiri.email.ui.KiriViewModel
 import app.kiri.email.ui.components.BackTopBar
 import app.kiri.email.ui.components.DeleteForeverDialog
 import app.kiri.email.ui.components.EmptyState
+import app.kiri.email.ui.components.ErrorBanner
 import app.kiri.email.ui.components.InitialAvatar
 import app.kiri.email.ui.components.MailHtmlView
 import app.kiri.email.ui.components.MoveTargetDialog
@@ -79,7 +84,7 @@ private sealed interface LoadState {
  * One message. The body is fetched and cleaned on a background thread if it is not cached yet.
  * HTML is drawn in a locked WebView; remote images stay blocked until the user taps the button
  * near the sender card. Opening marks the message read locally and tells the server in the
- * background.
+ * background. A message in the Outbox has Edit and Send now in place of the reply buttons.
  */
 @Composable
 fun MessageScreen(
@@ -87,6 +92,7 @@ fun MessageScreen(
     messageId: String,
     onBack: () -> Unit,
     onReply: (ComposeSeed) -> Unit,
+    onEditQueued: (String) -> Unit,
     onOpenLink: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -136,7 +142,7 @@ fun MessageScreen(
                 title = stringResource(R.string.message_title),
                 onBack = { if (!busy) onBack() },
                 actions = {
-                    if (ready != null) {
+                    if (ready != null && ready.message.summary.folder != Folder.Outbox) {
                         IconButton(
                             onClick = { onReply(viewModel.replySeed(ready.message, all = false)) },
                             enabled = !busy,
@@ -177,6 +183,8 @@ fun MessageScreen(
                 viewModel = viewModel,
                 message = current.message,
                 folders = ui.folders,
+                outbox = ui.outbox,
+                onEditQueued = { onEditQueued(messageId) },
                 padding = padding,
                 onReply = onReply,
                 onOpenLink = onOpenLink,
@@ -222,6 +230,8 @@ private fun MessageContent(
     viewModel: KiriViewModel,
     message: FullMessage,
     folders: List<Folder>,
+    outbox: OutboxStatus,
+    onEditQueued: () -> Unit,
     padding: PaddingValues,
     onReply: (ComposeSeed) -> Unit,
     onOpenLink: (String) -> Unit,
@@ -336,7 +346,53 @@ private fun MessageContent(
             }
         }
         Spacer(Modifier.height(16.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val queued = summary.folder == Folder.Outbox
+        // It can be sent while it is open here. Then nothing is left to edit, send or delete.
+        val inOutbox = summary.id in outbox.ids
+        val sendingNow = summary.id in outbox.sending
+        if (queued) {
+            val failure = outbox.failed[summary.id]
+            if (inOutbox && failure != null) {
+                ErrorBanner(stringResource(mailErrorRes(MailException(failure))))
+            } else {
+                Text(
+                    stringResource(
+                        when {
+                            !inOutbox -> R.string.outbox_gone
+                            sendingNow -> R.string.sending
+                            else -> R.string.outbox_waiting_note
+                        },
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+        if (queued && inOutbox) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { viewModel.retryQueued(summary.id) },
+                    enabled = !busy && !sendingNow,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Send, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.send_now))
+                }
+                OutlinedButton(
+                    onClick = onEditQueued,
+                    enabled = !busy && !sendingNow,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.Edit, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.edit))
+                }
+            }
+        }
+        if (!queued) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = { onReply(viewModel.replySeed(message, all = false)) },
                 enabled = !busy,
@@ -360,7 +416,7 @@ private fun MessageContent(
         }
         val canServerMove = summary.uid != null && !summary.folder.isLocalOnly
         val canMove = canServerMove && moveTargets(summary.folder, folders).isNotEmpty()
-        val canDelete = canServerMove || summary.folder == Folder.Sent || (summary.folder == Folder.Drafts && summary.uid == null)
+        val canDelete = canServerMove || summary.folder == Folder.Sent || (inOutbox && !sendingNow) || (summary.folder == Folder.Drafts && summary.uid == null)
         val canArchive = canServerMove && summary.folder != Folder.Archive && folders.any { it == Folder.Archive }
         if (canServerMove || canDelete) {
             Spacer(Modifier.height(8.dp))
