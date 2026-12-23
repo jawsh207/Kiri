@@ -25,7 +25,12 @@ data class Account(
     val smtpTls: TlsMode,
     val sentFolder: String,
     val createdAt: Long,
-)
+    /** The user's own name for this account, such as Work. Empty until they choose one. */
+    val label: String = "",
+) {
+    /** What the screens call this account. */
+    val title: String get() = label.ifBlank { displayName }
+}
 
 /** What the add-account form sends. Password is used once, then encrypted and stored. */
 data class AccountForm(

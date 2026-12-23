@@ -6,8 +6,10 @@ All notable changes to Kiri are listed here. Releases use the version from `vers
 
 First working version. Needs Android 16 or later.
 
-- Add one mail account with IMAP and SMTP over TLS (implicit TLS or STARTTLS), with server
+- Add mail accounts with IMAP and SMTP over TLS (implicit TLS or STARTTLS), with server
   suggestions for common providers and a sign-in check before saving.
+- Several accounts, kept apart: switch with the picture in the search bar, choose the sender in
+  Compose, and set a name and notifications for each account.
 - Inbox sync with the newest 200 headers, flags, offline bodies for recent small mail, and
   on-demand loading for older mail.
 - Read messages in a locked WebView with HTML styles kept. Trackers, scripts, frames and

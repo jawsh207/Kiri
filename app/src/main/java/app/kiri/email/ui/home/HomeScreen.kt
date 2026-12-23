@@ -139,6 +139,7 @@ fun HomeScreen(
     onOpenDraft: (String) -> Unit,
     onCompose: () -> Unit,
     onOpenSettings: () -> Unit,
+    onAddAccount: () -> Unit,
 ) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -146,6 +147,7 @@ fun HomeScreen(
     var selectedIds by rememberSaveable(
         stateSaver = listSaver(save = { it.toList() }, restore = { it.toSet() }),
     ) { mutableStateOf(emptySet<String>()) }
+    var showAccounts by rememberSaveable { mutableStateOf(false) }
     var showMoveDialog by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val selectionMode = selectedIds.isNotEmpty()
@@ -243,6 +245,24 @@ fun HomeScreen(
         confirmDelete = false
     }
 
+    val account = ui.account
+    if (showAccounts && account != null) {
+        AccountSheet(
+            accounts = ui.accounts,
+            current = account,
+            news = ui.news,
+            onSelect = {
+                showAccounts = false
+                viewModel.switchAccount(it.id)
+            },
+            onAdd = {
+                showAccounts = false
+                onAddAccount()
+            },
+            onDismiss = { showAccounts = false },
+        )
+    }
+
     Scaffold(
         // With the tabs hidden in search, the list itself has to stay clear of the keyboard.
         contentWindowInsets = ScaffoldDefaults.contentWindowInsets.union(WindowInsets.ime),
@@ -280,6 +300,7 @@ fun HomeScreen(
                             IconButton(onClick = onOpenSettings) {
                                 Icon(Icons.Rounded.Settings, stringResource(R.string.settings))
                             }
+                            ui.account?.let { AccountButton(it, ui.newsElsewhere) { showAccounts = true } }
                         },
                     )
                 }
@@ -460,7 +481,7 @@ fun HomeScreen(
                         query = ui.query,
                         listState = foldersList,
                         syncing = ui.syncing,
-                        error = ui.settings.lastSyncError,
+                        error = ui.accountSettings.lastSyncError,
                         showError = !ui.searchActive,
                         onRefresh = viewModel::refresh,
                         onSelectFolder = viewModel::selectFolder,
@@ -532,7 +553,7 @@ private fun MessageTab(
         syncing = ui.syncing,
         query = ui.query,
         outbox = ui.outbox,
-        error = ui.settings.lastSyncError,
+        error = ui.accountSettings.lastSyncError,
         showError = !ui.searchActive,
         selectedIds = selectedIds,
         onSelectedIdsChange = onSelectedIdsChange,

@@ -29,6 +29,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The one place that combines the network, the encrypted database and the Keystore secrets.
@@ -42,21 +43,31 @@ class MailRepository(
     private val secrets: SecureStore,
     private val journal: SentJournal,
 ) {
-    /** Serializes server folder changes across sync, delete and move, so a sync cannot bring a deleted row back. */
-    private val folderMutex = Mutex()
-    /** Serializes draft uploads and server draft deletions across sync and compose. */
-    private val draftSyncMutex = Mutex()
+    /** The locks of one account, so a slow mail server holds up only its own account. */
+    private class AccountLocks {
+        /** Serializes server folder changes across sync, delete and move, so a sync cannot bring a deleted row back. */
+        val folders = Mutex()
+
+        /** Serializes draft uploads and server draft deletions across sync and compose. */
+        val drafts = Mutex()
+
+        /** One pass over the Outbox at a time, so the app and the background job cannot send twice. */
+        val outbox = Mutex()
+    }
+
+    private val accountLocks = ConcurrentHashMap<String, AccountLocks>()
     private val draftQueueLock = Any()
     private val outboxFailureLock = Any()
     /** Outbox messages in use right now. They can be neither edited, deleted nor sent again. */
-    private val sending: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
-    /** One pass over the Outbox at a time, so the app and the background job cannot send twice. */
-    private val outboxMutex = Mutex()
+    private val sending: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val _changes = MutableStateFlow(0)
 
     /** Goes up when the Outbox changes or the background job syncs, so open screens can follow. */
     val changes: StateFlow<Int> = _changes.asStateFlow()
 
+    private fun locks(accountId: String): AccountLocks = accountLocks.computeIfAbsent(accountId) { AccountLocks() }
+
+    /** Every account, in the order they were added. */
     suspend fun accounts(): List<Account> = withContext(Dispatchers.IO) { db.accounts() }
 
     /**
@@ -70,6 +81,8 @@ class MailRepository(
         val imapHost = checkHost(form.imapHost)
         val smtpHost = checkHost(form.smtpHost)
         if (form.imapPort !in 1..65535 || form.smtpPort !in 1..65535) throw MailException(MailErrorKind.NotConfigured)
+        // The same mailbox twice would show every message and notification twice.
+        if (db.accounts().any { it.email == email }) throw MailException(MailErrorKind.AlreadyAdded)
         val displayName = form.displayName.filter { it == ' ' || it.code >= 0x20 }.replace(Regex("\\s+"), " ").trim().take(80)
             .ifEmpty { email.substringBefore('@') }
         val now = System.currentTimeMillis()
@@ -117,9 +130,17 @@ class MailRepository(
         return host
     }
 
+    /** Saves the user's own name for an account, such as Work, and returns it as it was saved. */
+    suspend fun setLabel(accountId: String, label: String): String = withContext(Dispatchers.IO) {
+        val clean = label.filter { it == ' ' || it.code >= 0x20 }.replace(Regex("\\s+"), " ").trim().take(MAX_LABEL)
+        db.setLabel(accountId, clean)
+        clean
+    }
+
+    /** Removes one account with its saved mail and password. The other accounts are not touched. */
     suspend fun removeAccount(accountId: String) = withContext(Dispatchers.IO) {
-        folderMutex.withLock {
-            draftSyncMutex.withLock {
+        locks(accountId).folders.withLock {
+            locks(accountId).drafts.withLock {
                 // Delete the rows before the password, so a failed delete never leaves an
                 // account that can no longer open its mail.
                 db.deleteAccount(accountId)
@@ -258,7 +279,7 @@ class MailRepository(
 
     /** The background sync of the Inbox. Counts new mail for notifications. */
     suspend fun syncInbox(accountId: String): SyncOutcome = withContext(Dispatchers.IO) {
-        folderMutex.withLock {
+        locks(accountId).folders.withLock {
             val outcome = syncFolderInternal(accountId, Folder.Inbox, notify = true)
             _changes.update { it + 1 }
             syncDraftCopies(accountId)
@@ -269,12 +290,12 @@ class MailRepository(
     /** Syncs one folder with the server. A missing server folder is empty, not an error. */
     suspend fun syncFolder(accountId: String, folder: Folder): SyncOutcome = withContext(Dispatchers.IO) {
         if (folder == Folder.Outbox) return@withContext SyncOutcome(0)
-        folderMutex.withLock {
+        locks(accountId).folders.withLock {
             if (folder == Folder.Starred) {
                 syncStarred(accountId)
                 return@withLock SyncOutcome(0)
             }
-            if (folder == Folder.Drafts) draftSyncMutex.withLock { processPendingDraftDeletesLocked(accountId) }
+            if (folder == Folder.Drafts) locks(accountId).drafts.withLock { processPendingDraftDeletesLocked(accountId) }
             val outcome = syncFolderInternal(accountId, folder, notify = folder == Folder.Inbox)
             syncDraftCopies(accountId)
             outcome
@@ -539,7 +560,7 @@ class MailRepository(
 
     /** Best-effort: tells the server about flag changes. What fails is sent by the next sync. */
     suspend fun pushFlags(accountId: String) = withContext(Dispatchers.IO) {
-        folderMutex.withLock {
+        locks(accountId).folders.withLock {
             try {
                 val folders = db.foldersWithPendingFlags(accountId).filter { !cachedPath(accountId, it).isNullOrBlank() }
                 if (folders.isEmpty()) return@withLock
@@ -579,13 +600,13 @@ class MailRepository(
 
     /** Moves messages to Archive. Returns what [undoMoves] needs. */
     suspend fun archiveMessages(accountId: String, ids: List<String>) = withContext(Dispatchers.IO) {
-        folderMutex.withLock { moveServerMessages(accountId, ids, Folder.Archive) }
+        locks(accountId).folders.withLock { moveServerMessages(accountId, ids, Folder.Archive) }
     }
 
     /** Moves messages to another server folder. Returns what [undoMoves] needs. */
     suspend fun moveMessages(accountId: String, ids: List<String>, target: Folder) = withContext(Dispatchers.IO) {
         if (target.isLocalOnly) throw MailException(MailErrorKind.Protocol)
-        folderMutex.withLock { moveServerMessages(accountId, ids, target) }
+        locks(accountId).folders.withLock { moveServerMessages(accountId, ids, target) }
     }
 
     /**
@@ -597,8 +618,8 @@ class MailRepository(
      * what [undoMoves] needs.
      */
     suspend fun deleteMessages(accountId: String, ids: List<String>, allowPermanent: Boolean): List<MovedMail> = withContext(Dispatchers.IO) {
-        folderMutex.withLock {
-            draftSyncMutex.withLock {
+        locks(accountId).folders.withLock {
+            locks(accountId).drafts.withLock {
                 val summaries = savedMail(accountId, ids)
                 val trashPath = cachedPath(accountId, Folder.Trash)
                 val server = summaries.filter { it.uid != null && !it.folder.isLocalOnly }
@@ -716,7 +737,7 @@ class MailRepository(
      * new number. If the server refuses, the rows are removed again.
      */
     suspend fun undoMoves(accountId: String, moves: List<MovedMail>) = withContext(Dispatchers.IO) {
-        folderMutex.withLock {
+        locks(accountId).folders.withLock {
             try {
                 val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
                 val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
@@ -809,7 +830,7 @@ class MailRepository(
      * [onSent] runs as soon as the server has a message, before the copy for its Sent folder.
      */
     suspend fun sendOutbox(accountId: String, onSent: () -> Unit = {}): OutboxResult = withContext(Dispatchers.IO) {
-        outboxMutex.withLock {
+        locks(accountId).outbox.withLock {
             // Messages the server already has must leave the Outbox first, or they would go twice.
             finishSends(accountId)
             var sent = 0
@@ -959,7 +980,7 @@ class MailRepository(
 
     /** Removes the server copies of drafts that were sent or deleted on this phone. */
     suspend fun flushDraftDeletes(accountId: String) = withContext(Dispatchers.IO) {
-        folderMutex.withLock { draftSyncMutex.withLock { processPendingDraftDeletesLocked(accountId) } }
+        locks(accountId).folders.withLock { locks(accountId).drafts.withLock { processPendingDraftDeletesLocked(accountId) } }
     }
 
     /**
@@ -968,7 +989,7 @@ class MailRepository(
      * A missing Drafts folder or a network error leaves the draft dirty for a later retry.
      */
     suspend fun uploadDraft(accountId: String, draftId: String) = withContext(Dispatchers.IO) {
-        folderMutex.withLock { draftSyncMutex.withLock { uploadDraftLocked(accountId, draftId) } }
+        locks(accountId).folders.withLock { locks(accountId).drafts.withLock { uploadDraftLocked(accountId, draftId) } }
     }
 
     private fun uploadDraftLocked(accountId: String, draftId: String) {
@@ -1074,7 +1095,7 @@ class MailRepository(
 
     /** Retries queued draft deletions, then uploads dirty local drafts. */
     private suspend fun syncDraftCopies(accountId: String) {
-        draftSyncMutex.withLock {
+        locks(accountId).drafts.withLock {
             processPendingDraftDeletesLocked(accountId)
             for (draft in db.localDrafts(accountId).filter { it.dirty }) {
                 try {
@@ -1108,6 +1129,7 @@ class MailRepository(
     companion object {
         const val TRACKED_MESSAGES = 200
         const val MAX_COUNTED_FOLDERS = 60
+        const val MAX_LABEL = 30
         const val PREFETCH_MAX_MESSAGES = 25
         const val PREFETCH_MAX_BYTES = 1_500_000L
         const val PREFETCH_TOTAL_BYTES = 8_000_000L

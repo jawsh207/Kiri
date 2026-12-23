@@ -11,9 +11,11 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.kiri.email.KiriApplication
+import app.kiri.email.data.Account
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import java.util.concurrent.TimeUnit
 
 /**
@@ -26,16 +28,26 @@ class OutboxWorker(appContext: Context, params: WorkerParameters) : CoroutineWor
         // With app lock on, the mail and password cannot be read. Unlocking Kiri sends the Outbox.
         if (container.secrets.isLockEnabled() && !container.secrets.isUnlocked()) return Result.success()
         return try {
-            val account = withContext(Dispatchers.IO) { container.repository.accounts().firstOrNull() }
-                ?: return Result.success()
-            val result = container.repository.sendOutbox(account.id)
-            if (result.failed != null) MailNotifier.notifyNotSent(applicationContext)
-            if (result.waiting) Result.retry() else Result.success()
+            val accounts = container.repository.accounts()
+            // Side by side, so an account with a slow server does not hold up the others.
+            val waiting = coroutineScope { accounts.map { async { send(container, it, accounts.size > 1) } }.awaitAll() }
+            if (waiting.any { it }) Result.retry() else Result.success()
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
             Result.retry()
         }
+    }
+
+    /** Sends the Outbox of one account. True when something is still waiting there. */
+    private suspend fun send(container: AppContainer, account: Account, several: Boolean): Boolean = try {
+        val result = container.repository.sendOutbox(account.id)
+        if (result.failed != null) MailNotifier.notifyNotSent(applicationContext, account, several)
+        result.waiting
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        true
     }
 }
 
@@ -63,7 +75,7 @@ object OutboxScheduler {
             .enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.REPLACE, request)
     }
 
-    /** Drops the job when nothing is waiting or the account is gone. */
+    /** Drops the job when no account has anything waiting. */
     fun cancel(context: Context) {
         WorkManager.getInstance(context.applicationContext).cancelUniqueWork(WORK_NAME)
     }

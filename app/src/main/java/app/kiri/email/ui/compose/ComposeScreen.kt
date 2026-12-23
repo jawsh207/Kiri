@@ -1,6 +1,7 @@
 package app.kiri.email.ui.compose
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +21,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -31,19 +35,24 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kiri.email.R
+import app.kiri.email.data.Account
 import app.kiri.email.data.ComposeSeed
 import app.kiri.email.mail.Addresses
 import app.kiri.email.ui.KiriViewModel
@@ -68,6 +77,8 @@ fun ComposeScreen(
     // Mail content stays in plain memory in the view model, not in saveable state that
     // Android may write out, and a rotation keeps the message being written.
     val compose = viewModel.composeUiState(seed)
+    val ui by viewModel.ui.collectAsStateWithLifecycle()
+    val from by compose.accountId
     var to by compose.to
     var cc by compose.cc
     var bcc by compose.bcc
@@ -100,7 +111,7 @@ fun ComposeScreen(
     BackHandler(enabled = true) { requestBack() }
 
     // Save as the user types, after a short pause. Empty drafts are removed instead.
-    LaunchedEffect(to, cc, bcc, subject, body, sending, leaving, sent, closed) {
+    LaunchedEffect(from, to, cc, bcc, subject, body, sending, leaving, sent, closed) {
         if (sending || leaving || sent || closed) return@LaunchedEffect
         val needsDelete = !compose.hasContent() && hasDraft
         if (!dirty && !needsDelete) return@LaunchedEffect
@@ -108,7 +119,7 @@ fun ComposeScreen(
         if (compose.hasContent()) {
             if (dirty) viewModel.saveDraft(compose)
         } else if (hasDraft) {
-            viewModel.deleteDraft(compose.draftKey)
+            viewModel.deleteDraft(compose.accountId.value, compose.draftKey)
             hasDraft = false
             compose.saved.value = compose.current()
         }
@@ -165,6 +176,16 @@ fun ComposeScreen(
             Spacer(Modifier.height(8.dp))
             Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceBright, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    // With one account there is nothing to tell apart.
+                    if (ui.accounts.size > 1) {
+                        FromField(
+                            accounts = ui.accounts,
+                            selectedId = from,
+                            enabled = compose.canChangeFrom && !sending && !leaving,
+                            onSelect = { viewModel.changeFrom(compose, it.id) },
+                        )
+                        ComposeDivider()
+                    }
                     ComposeField(
                         label = stringResource(R.string.field_to),
                         value = to,
@@ -240,6 +261,42 @@ fun ComposeScreen(
 @Composable
 private fun ComposeDivider() {
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+}
+
+/** The account the message is sent from. A tap opens the list, unless this answers a message. */
+@Composable
+private fun FromField(accounts: List<Account>, selectedId: String, enabled: Boolean, onSelect: (Account) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val selected = accounts.firstOrNull { it.id == selectedId } ?: return
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.DropdownList) { open = true }.padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.field_from), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+                Text(selected.email, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 3.dp))
+            }
+            if (enabled) Icon(Icons.Rounded.ArrowDropDown, null, tint = scheme.onSurfaceVariant)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            for (account in accounts) {
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(account.title, style = MaterialTheme.typography.bodyLarge)
+                            Text(account.email, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                        }
+                    },
+                    onClick = {
+                        open = false
+                        onSelect(account)
+                    },
+                )
+            }
+        }
+    }
 }
 
 @Composable

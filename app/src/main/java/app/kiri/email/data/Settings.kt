@@ -14,14 +14,25 @@ import java.io.IOException
 
 private val Context.settingsDataStore by preferencesDataStore(name = "settings")
 
-/** User choices and the last sync result. It holds no mail and no secrets. */
-data class AppSettings(
-    val backgroundSync: Boolean = true,
-    val wifiOnly: Boolean = false,
+/** The choices and the last sync result of one account. */
+data class AccountSettings(
     val notifyNewMail: Boolean = false,
     val lastSuccessAt: Long = 0L,
     val lastSyncError: String? = null,
 )
+
+/** User choices and the last sync results. It holds no mail, no addresses and no secrets. */
+data class AppSettings(
+    val backgroundSync: Boolean = true,
+    val wifiOnly: Boolean = false,
+    /** The account that was open last, so Kiri opens there again. */
+    val currentAccount: String? = null,
+    /** By account id. An account without any choice or sync yet is not in here. */
+    val accounts: Map<String, AccountSettings> = emptyMap(),
+) {
+    /** The settings of one account, or the defaults. */
+    fun of(accountId: String?): AccountSettings = accounts[accountId] ?: AccountSettings()
+}
 
 class SettingsStore(context: Context) {
     private val context = context.applicationContext
@@ -32,9 +43,14 @@ class SettingsStore(context: Context) {
             AppSettings(
                 backgroundSync = values[BACKGROUND] ?: true,
                 wifiOnly = values[WIFI_ONLY] ?: false,
-                notifyNewMail = values[NOTIFY] ?: false,
-                lastSuccessAt = values[LAST_SUCCESS_AT] ?: 0L,
-                lastSyncError = values[LAST_ERROR],
+                currentAccount = values[CURRENT],
+                accounts = values.asMap().keys.mapNotNull { accountOf(it.name) }.distinct().associateWith { id ->
+                    AccountSettings(
+                        notifyNewMail = values[notifyKey(id)] ?: false,
+                        lastSuccessAt = values[successKey(id)] ?: 0L,
+                        lastSyncError = values[errorKey(id)],
+                    )
+                },
             )
         }
 
@@ -46,38 +62,51 @@ class SettingsStore(context: Context) {
         context.settingsDataStore.edit { it[WIFI_ONLY] = enabled }
     }
 
-    suspend fun setNotifyNewMail(enabled: Boolean) {
-        context.settingsDataStore.edit { it[NOTIFY] = enabled }
+    suspend fun setCurrentAccount(accountId: String) {
+        context.settingsDataStore.edit { it[CURRENT] = accountId }
     }
 
-    /** Records a sync result. [error] is a short, plain message with no mail content. */
-    suspend fun setSyncResult(ok: Boolean, error: String?) {
+    suspend fun setNotifyNewMail(accountId: String, enabled: Boolean) {
+        context.settingsDataStore.edit { it[notifyKey(accountId)] = enabled }
+    }
+
+    /** Records how a sync of one account went. [error] is a short, plain message with no mail content, or null. */
+    suspend fun setSyncResult(accountId: String, error: String?) {
         val now = System.currentTimeMillis()
         context.settingsDataStore.edit { values ->
-            if (ok) {
-                values[LAST_SUCCESS_AT] = now
-                values.remove(LAST_ERROR)
-            } else if (error == null) {
-                values.remove(LAST_ERROR)
+            if (error == null) {
+                values[successKey(accountId)] = now
+                values.remove(errorKey(accountId))
             } else {
-                values[LAST_ERROR] = error
+                values[errorKey(accountId)] = error
             }
         }
     }
 
-    /** Removes the last sync result, for example when the account signs out. */
-    suspend fun clearSyncResult() {
+    /** Forgets everything about an account that was removed. */
+    suspend fun clearAccount(accountId: String) {
         context.settingsDataStore.edit { values ->
-            values.remove(LAST_SUCCESS_AT)
-            values.remove(LAST_ERROR)
+            values.remove(notifyKey(accountId))
+            values.remove(successKey(accountId))
+            values.remove(errorKey(accountId))
+            if (values[CURRENT] == accountId) values.remove(CURRENT)
         }
     }
 
     private companion object {
         val BACKGROUND = booleanPreferencesKey("background_sync")
         val WIFI_ONLY = booleanPreferencesKey("wifi_only")
-        val NOTIFY = booleanPreferencesKey("notify_new_mail")
-        val LAST_SUCCESS_AT = longPreferencesKey("last_success_at")
-        val LAST_ERROR = stringPreferencesKey("last_sync_error")
+        val CURRENT = stringPreferencesKey("current_account")
+        const val NOTIFY = "notify:"
+        const val LAST_SUCCESS_AT = "last_success_at:"
+        const val LAST_ERROR = "last_sync_error:"
+
+        fun notifyKey(accountId: String) = booleanPreferencesKey(NOTIFY + accountId)
+        fun successKey(accountId: String) = longPreferencesKey(LAST_SUCCESS_AT + accountId)
+        fun errorKey(accountId: String) = stringPreferencesKey(LAST_ERROR + accountId)
+
+        /** The account a key belongs to, or null for a setting that all accounts share. */
+        fun accountOf(key: String): String? =
+            listOf(NOTIFY, LAST_SUCCESS_AT, LAST_ERROR).firstOrNull { key.startsWith(it) }?.let { key.removePrefix(it) }
     }
 }
