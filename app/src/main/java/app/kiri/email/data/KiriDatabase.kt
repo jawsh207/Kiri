@@ -77,71 +77,74 @@ internal fun matchesSearchWords(words: List<String>, fields: List<String>): Bool
     return words.all { word -> folded.any { it.contains(word) } }
 }
 
+/** Goes up when the tables change. A change also has to say what happens to a file of the version before. */
+private const val SCHEMA_VERSION = 8
+
+private fun createSchema(db: SQLiteDatabase) {
+    db.execSQL(
+        """
+        CREATE TABLE IF NOT EXISTS accounts (
+            id TEXT PRIMARY KEY NOT NULL,
+            email TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            imap_host TEXT NOT NULL,
+            imap_port INTEGER NOT NULL,
+            imap_tls TEXT NOT NULL,
+            smtp_host TEXT NOT NULL,
+            smtp_port INTEGER NOT NULL,
+            smtp_tls TEXT NOT NULL,
+            sent_folder TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        )
+        """.trimIndent(),
+    )
+    db.execSQL(
+        """
+        CREATE TABLE IF NOT EXISTS messages (
+            id TEXT PRIMARY KEY NOT NULL,
+            account_id TEXT NOT NULL,
+            folder TEXT NOT NULL,
+            uid INTEGER,
+            draft_uid INTEGER,
+            draft_dirty INTEGER NOT NULL DEFAULT 0,
+            from_name TEXT NOT NULL,
+            from_address TEXT NOT NULL,
+            to_addrs TEXT NOT NULL,
+            cc_addrs TEXT NOT NULL,
+            bcc_addrs TEXT NOT NULL DEFAULT '',
+            subject TEXT NOT NULL,
+            preview TEXT NOT NULL,
+            date_millis INTEGER NOT NULL,
+            read INTEGER NOT NULL,
+            starred INTEGER NOT NULL,
+            has_body INTEGER NOT NULL,
+            has_html INTEGER NOT NULL,
+            remote_blocked INTEGER NOT NULL,
+            message_id TEXT NOT NULL,
+            in_reply_to TEXT NOT NULL,
+            refs TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            body_text TEXT NOT NULL,
+            body_html TEXT NOT NULL,
+            remote_images TEXT NOT NULL DEFAULT '',
+            reply_to TEXT NOT NULL DEFAULT '',
+            seen_pending INTEGER NOT NULL DEFAULT 0,
+            star_pending INTEGER NOT NULL DEFAULT 0,
+            attachments TEXT NOT NULL DEFAULT ''
+        )
+        """.trimIndent(),
+    )
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_list ON messages(account_id, folder, date_millis)")
+    db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_uid ON messages(account_id, folder, uid) WHERE uid IS NOT NULL")
+    db.execSQL("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
+    db.version = SCHEMA_VERSION
+}
+
 /**
  * The encrypted local store. SQLCipher encrypts the whole file with a random key that is
  * wrapped by Android Keystore (see [SecureStore]). All statements use bound arguments.
  * Data is read with small plain queries; the largest listing is capped at [LIST_LIMIT].
  */
-private fun createSchema(db: SQLiteDatabase) {
-        db.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS accounts (
-                id TEXT PRIMARY KEY NOT NULL,
-                email TEXT NOT NULL,
-                display_name TEXT NOT NULL,
-                imap_host TEXT NOT NULL,
-                imap_port INTEGER NOT NULL,
-                imap_tls TEXT NOT NULL,
-                smtp_host TEXT NOT NULL,
-                smtp_port INTEGER NOT NULL,
-                smtp_tls TEXT NOT NULL,
-                sent_folder TEXT NOT NULL,
-                created_at INTEGER NOT NULL
-            )
-            """.trimIndent(),
-        )
-        db.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS messages (
-                id TEXT PRIMARY KEY NOT NULL,
-                account_id TEXT NOT NULL,
-                folder TEXT NOT NULL,
-                uid INTEGER,
-                draft_uid INTEGER,
-                draft_dirty INTEGER NOT NULL DEFAULT 0,
-                from_name TEXT NOT NULL,
-                from_address TEXT NOT NULL,
-                to_addrs TEXT NOT NULL,
-                cc_addrs TEXT NOT NULL,
-                bcc_addrs TEXT NOT NULL DEFAULT '',
-                subject TEXT NOT NULL,
-                preview TEXT NOT NULL,
-                date_millis INTEGER NOT NULL,
-                read INTEGER NOT NULL,
-                starred INTEGER NOT NULL,
-                has_body INTEGER NOT NULL,
-                has_html INTEGER NOT NULL,
-                remote_blocked INTEGER NOT NULL,
-                message_id TEXT NOT NULL,
-                in_reply_to TEXT NOT NULL,
-                refs TEXT NOT NULL,
-                size_bytes INTEGER NOT NULL,
-                body_text TEXT NOT NULL,
-                body_html TEXT NOT NULL,
-                remote_images TEXT NOT NULL DEFAULT '',
-                reply_to TEXT NOT NULL DEFAULT '',
-                seen_pending INTEGER NOT NULL DEFAULT 0,
-                star_pending INTEGER NOT NULL DEFAULT 0,
-                attachments TEXT NOT NULL DEFAULT ''
-            )
-            """.trimIndent(),
-        )
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_list ON messages(account_id, folder, date_millis)")
-        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_uid ON messages(account_id, folder, uid) WHERE uid IS NOT NULL")
-        db.execSQL("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
-        db.version = 8
-}
-
 class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase) : Closeable {
     private var connection: SQLiteDatabase? = null
 
@@ -364,9 +367,8 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         try {
             val removed = db.delete(
                 "messages",
-                // Versions before the Outbox sent straight from Drafts.
-                "account_id = ? AND id = ? AND folder IN (?, ?) AND uid IS NULL",
-                arrayOf(sent.accountId, draftId, Folder.Outbox.key, Folder.Drafts.key),
+                "account_id = ? AND id = ? AND folder = ? AND uid IS NULL",
+                arrayOf(sent.accountId, draftId, Folder.Outbox.key),
             )
             if (removed > 0) insertSent(sent)
             db.setTransactionSuccessful()
@@ -914,63 +916,8 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
                         database.endTransaction()
                     }
                 } else {
-                    database.beginTransaction()
-                    try {
-                        if (database.version < 4) {
-                            if (database.version < 2) {
-                                database.execSQL("ALTER TABLE messages ADD COLUMN remote_images TEXT NOT NULL DEFAULT ''")
-                            }
-                            // Version 4 keeps the original HTML styles for the WebView. Drop bodies
-                            // cleaned by older versions so they load again on demand.
-                            database.execSQL(
-                                "UPDATE messages SET has_body = 0, has_html = 0, remote_blocked = 0, body_text = '', body_html = '', remote_images = '' WHERE folder = ?",
-                                arrayOf(Folder.Inbox.key),
-                            )
-                            database.version = 4
-                        }
-                        if (database.version < 5) {
-                            // Version 5 stores Bcc for local drafts so editing keeps every recipient.
-                            database.execSQL("ALTER TABLE messages ADD COLUMN bcc_addrs TEXT NOT NULL DEFAULT ''")
-                            database.version = 5
-                        }
-                        if (database.version < 6) {
-                            // Version 6 links local drafts to their uploaded server Drafts copy.
-                            database.execSQL("ALTER TABLE messages ADD COLUMN draft_uid INTEGER")
-                            database.execSQL("ALTER TABLE messages ADD COLUMN draft_dirty INTEGER NOT NULL DEFAULT 0")
-                            database.execSQL(
-                                "UPDATE messages SET draft_dirty = 1 WHERE folder = ? AND uid IS NULL",
-                                arrayOf(Folder.Drafts.key),
-                            )
-                            database.execSQL(
-                                "UPDATE messages SET message_id = '<' || id || '@kiri.local>' " +
-                                    "WHERE folder = ? AND uid IS NULL AND (message_id IS NULL OR message_id = '')",
-                                arrayOf(Folder.Drafts.key),
-                            )
-                            database.version = 6
-                        }
-                        if (database.version < 7) {
-                            // Version 7 adds Reply-To and remembers read marks the server has not
-                            // got yet. It also drops server bodies saved by the older, less strict
-                            // HTML cleaner, so they are fetched and cleaned again.
-                            database.execSQL("ALTER TABLE messages ADD COLUMN reply_to TEXT NOT NULL DEFAULT ''")
-                            database.execSQL("ALTER TABLE messages ADD COLUMN seen_pending INTEGER NOT NULL DEFAULT 0")
-                            database.execSQL(
-                                "UPDATE messages SET has_body = 0, body_text = '', body_html = '', remote_images = '' WHERE uid IS NOT NULL",
-                            )
-                            database.version = 7
-                        }
-                        if (database.version < 8) {
-                            // Version 8 remembers star changes and lists attachments. Saved server
-                            // mail is fetched again, because its attachments were left out before.
-                            database.execSQL("ALTER TABLE messages ADD COLUMN star_pending INTEGER NOT NULL DEFAULT 0")
-                            database.execSQL("ALTER TABLE messages ADD COLUMN attachments TEXT NOT NULL DEFAULT ''")
-                            database.execSQL("UPDATE messages SET has_body = 0, body_text = '', body_html = '', remote_images = '' WHERE uid IS NOT NULL")
-                            database.version = 8
-                        }
-                        database.setTransactionSuccessful()
-                    } finally {
-                        database.endTransaction()
-                    }
+                    // Stops with the storage error screen instead of failing later in odd ways.
+                    check(database.version == SCHEMA_VERSION) { "Unknown database version" }
                 }
             } catch (error: Throwable) {
                 runCatching { database.close() }
