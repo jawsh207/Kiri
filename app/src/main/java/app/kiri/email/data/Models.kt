@@ -2,6 +2,7 @@ package app.kiri.email.data
 
 import app.kiri.email.mail.ImapWire
 import app.kiri.email.mail.MailAddress
+import app.kiri.email.mail.MailErrorKind
 import app.kiri.email.mail.RemoteImage
 
 /** How a connection is protected. Kiri never uses an unencrypted connection. */
@@ -40,7 +41,7 @@ data class AccountForm(
 
 /**
  * Message folders. Inbox, Archive, Drafts, Spam and Trash sync with the server. Sent keeps
- * local copies of what was sent, and Outbox is local (Kiri sends mail right away). Server
+ * local copies of what was sent, and Outbox holds mail on this phone until it is sent. Server
  * folders made by the user use [custom] keys, so they sync and list like other folders.
  */
 data class Folder(val key: String, val title: String? = null) {
@@ -115,6 +116,8 @@ data class ComposeSeed(
     val inReplyTo: String = "",
     val references: String = "",
     val draftId: String? = null,
+    /** Why the last try to send this message failed, shown when it is opened for editing. */
+    val sendError: MailErrorKind? = null,
 )
 
 /** A message the user has asked to send. */

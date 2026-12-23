@@ -80,6 +80,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kiri.email.R
 import app.kiri.email.data.Folder
 import app.kiri.email.data.MessageSummary
+import app.kiri.email.data.OutboxStatus
 import app.kiri.email.ui.KiriUiState
 import app.kiri.email.ui.KiriViewModel
 import app.kiri.email.ui.components.ActionBar
@@ -114,7 +115,7 @@ import java.time.ZoneId
  * or a tap on a sender image starts multi-select, which puts Archive, Move and Delete where the
  * tabs are and stops swiping, so a stray touch cannot drop the selection. The tabs are hidden
  * during search to leave room for results. Inbox carries its unread count, and Folders a dot
- * when a message could not be sent.
+ * when a message in the Outbox could not be sent.
  *
  * The three tabs sit side by side as pages, as the pads do in Calculator: the content slides
  * with the finger, the bottom bar follows it, the ends stop rather than wrap round, and a tap
@@ -362,14 +363,14 @@ fun HomeScreen(
                             }
                         },
                         icon = {
-                            BadgedBox(badge = { if (ui.unsentDrafts.isNotEmpty()) Badge() }) {
+                            BadgedBox(badge = { if (ui.outbox.failed.isNotEmpty()) Badge() }) {
                                 Icon(if (foldersSelected) Icons.Filled.Folder else Icons.Outlined.Folder, contentDescription = null)
                             }
                         },
                         label = {
                             TabLabel(
                                 stringResource(R.string.tab_folders),
-                                if (ui.unsentDrafts.isNotEmpty()) stringResource(R.string.tab_folders_unsent) else null,
+                                if (ui.outbox.failed.isNotEmpty()) stringResource(R.string.tab_folders_unsent) else null,
                             )
                         },
                     )
@@ -434,7 +435,7 @@ fun HomeScreen(
                 } else {
                     FolderPage(
                         folders = ui.folders,
-                        unsentCount = ui.unsentDrafts.size,
+                        outbox = ui.outbox,
                         query = ui.query,
                         listState = foldersList,
                         syncing = ui.syncing,
@@ -507,7 +508,7 @@ private fun MessageTab(
         loading = if (active) ui.syncing else cached == null || ui.syncing,
         syncing = ui.syncing,
         query = ui.query,
-        unsentDrafts = ui.unsentDrafts,
+        outbox = ui.outbox,
         error = ui.settings.lastSyncError,
         showError = !ui.searchActive,
         selectedIds = selectedIds,
@@ -560,7 +561,7 @@ private fun MessagePage(
     loading: Boolean,
     syncing: Boolean,
     query: String,
-    unsentDrafts: Set<String>,
+    outbox: OutboxStatus,
     error: String?,
     showError: Boolean,
     selectedIds: Set<String>,
@@ -618,7 +619,18 @@ private fun MessagePage(
                         folder = folder,
                         shape = segmentShape(index, section.messages.size),
                         selected = selected,
-                        unsent = message.id in unsentDrafts,
+                        status = if (folder == Folder.Outbox) {
+                            stringResource(
+                                when (message.id) {
+                                    in outbox.failed -> R.string.not_sent
+                                    in outbox.sending -> R.string.sending
+                                    else -> R.string.waiting
+                                },
+                            )
+                        } else {
+                            null
+                        },
+                        failed = message.id in outbox.failed,
                         onLongClick = { onSelectedIdsChange(selectedIds + message.id) },
                         onAvatarClick = {
                             onSelectedIdsChange(if (selected) selectedIds - message.id else selectedIds + message.id)
@@ -643,7 +655,7 @@ private fun MessagePage(
 @Composable
 private fun FolderPage(
     folders: List<Folder>,
-    unsentCount: Int,
+    outbox: OutboxStatus,
     query: String,
     listState: LazyListState,
     syncing: Boolean,
@@ -688,12 +700,14 @@ private fun FolderPage(
                     icon = target.icon(),
                     title = target.title(),
                     shape = segmentShape(index, shownFolders.size),
-                    summary = if (target == Folder.Drafts && unsentCount > 0) {
-                        pluralStringResource(R.plurals.drafts_not_sent, unsentCount, unsentCount)
-                    } else {
-                        null
+                    summary = when {
+                        target != Folder.Outbox -> null
+                        outbox.failed.isNotEmpty() ->
+                            pluralStringResource(R.plurals.outbox_not_sent, outbox.failed.size, outbox.failed.size)
+                        outbox.waiting > 0 -> stringResource(R.string.outbox_waiting, outbox.waiting)
+                        else -> null
                     },
-                    summaryColor = MaterialTheme.colorScheme.error,
+                    summaryColor = if (outbox.failed.isNotEmpty()) MaterialTheme.colorScheme.error else null,
                     onClick = { onSelectFolder(target) },
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )

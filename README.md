@@ -22,8 +22,12 @@ other push service.
   message, reply and reply all send over SMTP TLS, and replies follow Reply-To; a copy goes to
   Sent and is appended to the server's Sent mailbox when the provider allows it.
 - **Bottom tabs.** Inbox shows how many saved messages are unread. Folders shows a dot when a
-  message could not be sent; it waits in Drafts, marked **Not sent**. An open folder has its
+  message in the Outbox could not be sent. An open folder has its
   name and a back button at the top. The tabs hide while you search.
+- **Outbox.** Send puts a message in the Outbox and Kiri sends it right away. If the phone is
+  offline or the mail server is busy, the message waits and goes out later, also when Kiri is
+  closed. With app lock on, it waits until you unlock Kiri. If the server refuses it, it is marked
+  **Not sent**; open it to see why, then edit it, send it again or delete it.
 - **Archive, delete and move.** Long press a message or tap its sender image to select one or
   more messages, then archive, move or delete them with the buttons that replace the bottom tabs. An open message has Archive, Delete and
   Move buttons next to Reply and Reply all. Move lists Inbox and every server folder, including

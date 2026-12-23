@@ -176,6 +176,41 @@ class SmtpClientTest {
     }
 
     @Test
+    fun busyServerIsATemporaryError() {
+        FakeSmtpServer(TlsMode.Implicit).use { server ->
+            server.busyRecipients = setOf("alice@example.com")
+            val account = TestTls.account("localhost", server.port, TlsMode.Implicit, smtp = true)
+            SmtpClient(account, password, TestTls.sockets()).use { smtp ->
+                smtp.connect()
+                expectKind(MailErrorKind.TryLater) {
+                    smtp.sendMessage("Subject: x\r\n\r\nHi\r\n".toByteArray(), account.email, listOf("alice@example.com"))
+                }
+            }
+            assertNull(server.delivered)
+            server.assertOk()
+        }
+    }
+
+    @Test
+    fun busyGreetingIsATemporaryError() {
+        FakeSmtpServer(TlsMode.Implicit).use { server ->
+            server.greetingOverride = "421 4.3.2 Too busy\r\n"
+            val account = TestTls.account("localhost", server.port, TlsMode.Implicit, smtp = true)
+            expectKind(MailErrorKind.TryLater) {
+                SmtpClient(account, password, TestTls.sockets()).use { it.connect() }
+            }
+        }
+    }
+
+    @Test
+    fun retriedMessageIsBuiltTheSameWay() {
+        val account = TestTls.account("localhost", 465, TlsMode.Implicit, smtp = true)
+        val draft = OutgoingDraft(to = listOf(MailAddress("", "alice@example.com")), subject = "Hi", body = "Body", dateMillis = 1000L)
+        assertArrayEquals(OutgoingMail.build(account, draft, "token").bytes, OutgoingMail.build(account, draft, "token").bytes)
+        assertEquals("<token@example.com>", OutgoingMail.build(account, draft, "token").messageId)
+    }
+
+    @Test
     fun hostnameMismatchIsCertificateError() {
         FakeSmtpServer(TlsMode.Implicit, wrongHostContext = TestTls.serverContext(wrongHost = true)).use { server ->
             val account = TestTls.account("localhost", server.port, TlsMode.Implicit, smtp = true)

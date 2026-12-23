@@ -65,8 +65,8 @@ fun InitialAvatar(name: String, address: String, size: Dp = 44.dp, onClick: (() 
 /**
  * One message in a folder list. Unread mail is bold and has a small dot. The sender (or, in
  * Sent, the recipients) comes first, then the subject and a preview. Long press or a tap on
- * the sender image starts multi-select; selected rows use the container colour. [unsent] marks
- * a draft that could not be sent.
+ * the sender image starts multi-select; selected rows use the container colour. In the
+ * Outbox, [status] says whether the message is waiting, being sent or needs the user ([failed]).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -77,13 +77,14 @@ fun MailRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     selected: Boolean = false,
-    unsent: Boolean = false,
+    status: String? = null,
+    failed: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     onAvatarClick: (() -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
-    val outgoing = folder == Folder.Sent || (folder == Folder.Drafts && message.uid == null)
+    val outgoing = folder == Folder.Sent || folder == Folder.Outbox || (folder == Folder.Drafts && message.uid == null)
     val title = if (outgoing) {
         val names = Addresses.parseList(message.to).map { it.name.ifBlank { it.address } }
             .ifEmpty { Addresses.parseList(message.cc).map { it.name.ifBlank { it.address } } }
@@ -131,12 +132,12 @@ fun MailRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (unsent) {
+                    if (status != null) {
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            stringResource(R.string.not_sent),
+                            status,
                             style = MaterialTheme.typography.labelMedium,
-                            color = scheme.error,
+                            color = if (failed) scheme.error else scheme.onSurfaceVariant,
                             maxLines = 1,
                         )
                     }

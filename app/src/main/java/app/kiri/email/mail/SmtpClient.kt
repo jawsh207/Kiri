@@ -66,7 +66,7 @@ class SmtpClient(
                 for (recipient in recipients) {
                     send("RCPT TO:<$recipient>")
                     val reply = readReply()
-                    if (reply.code != 250 && reply.code != 251) throw MailException(MailErrorKind.Protocol)
+                    if (reply.code != 250 && reply.code != 251) throw MailException(refusalKind(reply.code))
                 }
                 send("DATA")
                 expect(readReply(), 354)
@@ -119,7 +119,9 @@ class SmtpClient(
                 reply = readReply()
             }
             if (reply.code == 235) return
-            if (reply.code != 500 && reply.code != 502 && reply.code != 504) throw MailException(MailErrorKind.Auth)
+            if (reply.code != 500 && reply.code != 502 && reply.code != 504) {
+                throw MailException(if (isTemporary(reply.code)) MailErrorKind.TryLater else MailErrorKind.Auth)
+            }
         }
         if (!login) throw MailException(MailErrorKind.Protocol)
         send("AUTH LOGIN")
@@ -139,7 +141,13 @@ class SmtpClient(
     }
 
     private fun authErrorKind(code: Int): MailErrorKind =
-        if (code == 530 || code == 534 || code == 535) MailErrorKind.Auth else MailErrorKind.Protocol
+        if (code == 530 || code == 534 || code == 535) MailErrorKind.Auth else refusalKind(code)
+
+    /** SMTP codes from 400 to 499 mean "not now"; the same message may be accepted later. */
+    private fun isTemporary(code: Int): Boolean = code in 400..499
+
+    private fun refusalKind(code: Int): MailErrorKind =
+        if (isTemporary(code)) MailErrorKind.TryLater else MailErrorKind.Protocol
 
     private fun attach(target: Socket) {
         socket = target
@@ -156,7 +164,7 @@ class SmtpClient(
     private class Reply(val code: Int, val lines: List<String>)
 
     private fun expect(reply: Reply, code: Int) {
-        if (reply.code != code) throw MailException(MailErrorKind.Protocol)
+        if (reply.code != code) throw MailException(refusalKind(reply.code))
     }
 
     private fun readReply(): Reply {
@@ -221,13 +229,14 @@ object OutgoingMail {
     private val SPECIALS = Regex("[()<>@,;:\\\\\"\\[\\]]")
     private val DATE = DateTimeFormatter.ofPattern("EEE, d MMM yyyy HH:mm:ss Z", Locale.US)
 
-    fun build(account: Account, draft: OutgoingDraft): BuiltMessage {
+    /** [token] is the random part of the Message-ID; the Outbox passes its own to repeat it. */
+    fun build(account: Account, draft: OutgoingDraft, token: String = UUID.randomUUID().toString()): BuiltMessage {
         val recipients = Addresses.plainList(draft.to + draft.cc + draft.bcc)
         if (recipients.isEmpty()) throw MailException(MailErrorKind.NotConfigured)
         for (address in recipients + account.email) {
             if (!Addresses.isValid(address)) throw MailException(MailErrorKind.NotConfigured)
         }
-        val messageId = messageId(account, UUID.randomUUID().toString())
+        val messageId = messageId(account, token)
         val headers = StringBuilder()
         headers.append("From: ").append(mailbox(cleanText(account.displayName.ifBlank { account.email.substringBefore('@') }), account.email)).append("\r\n")
         if (draft.to.isNotEmpty()) headers.append(addressHeader("To", draft.to))

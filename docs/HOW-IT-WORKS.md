@@ -44,6 +44,8 @@ WebView (`MailHtmlView.kt`). Colours and Google Sans Flex are in
 | Keystore wrapping for the database key and account passwords; app lock vault and device-bound lock key | `data/SecureStore.kt` |
 | Encrypted SQLCipher database and its queries | `data/KiriDatabase.kt` |
 | Sync, load, send, sign in and sign out | `data/MailRepository.kt` |
+| Outbox rules: what waits, what needs you, Message-ID for repeats | `data/Outbox.kt` |
+| WorkManager job that sends the Outbox later | `background/OutboxWorker.kt` |
 | Note of accepted messages until they are in Sent | `data/SentJournal.kt` |
 | User settings and last sync result (DataStore) | `data/Settings.kt` |
 | IMAP connection and wire helpers | `mail/ImapClient.kt`, `mail/ImapWire.kt` |
@@ -171,7 +173,7 @@ headers. Each local draft also has a copy in the server Drafts folder. Kiri appe
 `UID SEARCH HEADER Message-ID` when APPENDUID is missing). When the draft changes, Kiri
 appends the new copy first, finds old copies by the stable Message-ID, and deletes them after
 the append succeeds. A failed upload leaves the old copy and keeps the draft marked dirty.
-When a draft is sent or deleted, Kiri queues its Message-ID for server deletion before the
+When a draft goes to the Outbox or is deleted, Kiri queues its Message-ID for server deletion before the
 local row is removed, then deletes matching server copies. Failed uploads and deletions stay
 marked in the local database and retry on a save or sync. Pending deletions run before a
 Drafts sync reads headers, so deleted drafts do not come back as server drafts. Local drafts
@@ -182,18 +184,31 @@ server, it was sent or deleted on another device, so the local draft is removed 
 draft never waits for the network. If the server has no Drafts folder, local drafts still
 work on the phone.
 
-Before each send, Kiri notes the draft's id as not sent. A message that goes out leaves Drafts,
-which ends the note. If the send fails or Android stops the app, the draft stays: the Folders
-tab gets a dot, the Drafts folder says how many messages were not sent, and the draft itself is
-marked **Not sent** until it is sent or deleted.
+Send saves the message and moves it from Drafts to the Outbox, which closes the compose screen.
+Its copy in the server Drafts folder is removed. The app starts sending at once and also sets up
+a one-time WorkManager job named `kiri-outbox`, so a message still goes out when the app is
+closed or the phone is offline. That job uses any connection and does not follow the background
+sync settings, because you asked for the message to be sent. With app lock on, the job cannot
+read the mail or the password, so the message waits until you unlock Kiri.
+
+When a try fails, the reason decides what happens (`data/Outbox.kt`). Without a connection the
+message waits as long as it takes. If the server answers "try later", Kiri keeps trying for two
+days. For anything else, such as a refused address or password, it stops, marks the message
+**Not sent** and shows a dot on the Folders tab. Opening the message shows the reason, with Send
+now, Edit and Delete. Edit moves it back to Drafts, so it cannot go out while you change it. A
+message that is being sent cannot be edited or deleted.
+
+If the connection drops after the message has left but before the server answers, Kiri cannot
+know whether it arrived and sends it again. Every try carries the same Message-ID and date, so
+mail servers can recognise the repeat, but not all of them do.
 
 Kiri sends through SMTP over TLS with AUTH PLAIN or AUTH LOGIN. It only sends credentials
-after TLS is active. The draft is saved first. When the server accepts the message, Kiri notes
-that in a small journal (`data/SentJournal.kt`), turns the draft into the local Sent copy in one
+after TLS is active. When the server accepts the message, Kiri notes
+that in a small journal (`data/SentJournal.kt`), turns the Outbox message into the local Sent copy in one
 database step, and tries to append the message to the server's Sent mailbox. If a later step
 fails, the send still counts as done because the message already left. If app lock closes the
 database in the middle, the journal lets the next unlock finish the move, so a sent message
-never stays behind as a draft. The journal is outside the encrypted database because it must be
+is never sent again from the Outbox. The journal is outside the encrypted database because it must be
 writable while Kiri is locked; it holds only random ids and a time.
 
 ## What is stored
@@ -207,8 +222,8 @@ The SQLCipher file `kiri.db` holds three tables:
   upload or link repair). `seen_pending` marks mail whose read flag has not reached the server.
 - `meta`: the first-sync baseline flag, the highest Inbox UID seen, the last seen UIDVALIDITY for each folder, discovered
   server folder paths, the folder list shown in the Folders tab, queued server draft
-  deletion Message-IDs when the server was unreachable, and the ids of drafts that could not be
-  sent.
+  deletion Message-IDs when the server was unreachable, and the ids of Outbox messages
+  that could not be sent, each with the kind of error.
 
 The database uses `PRAGMA secure_delete = ON` so deleted rows are overwritten, and
 `PRAGMA cipher_memory_security = ON` to reduce secrets in swap. SQLCipher's own logging is
@@ -239,7 +254,7 @@ Kiri.
 Tests in `app/src/test` run on the computer. They cover MIME parsing, HTML cleaning and link
 checks, address parsing, IMAP wire helpers, message building and dot-stuffing, reply and
 mailto building, provider presets, and search matching (letter case ignored, including
-non-ASCII letters). `ImapClientTest` and `SmtpClientTest` also run the real
+non-ASCII letters), and the Outbox rules. `ImapClientTest` and `SmtpClientTest` also run the real
 IMAP and SMTP clients against in-process TLS fake servers: implicit TLS and STARTTLS, AUTH
 PLAIN and LOGIN, wrong passwords, untrusted certificates, rejected recipients and chunked
 fetches. They run before every CI build.
