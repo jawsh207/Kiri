@@ -22,6 +22,12 @@ enum class MailErrorKind {
     /** The server refused for now and may accept later, for example when it is busy. */
     TryLater,
 
+    /** The server does not accept one of the recipients. */
+    RecipientRefused,
+
+    /** The server does not accept the message itself. */
+    MessageRefused,
+
     /** The message is on its way to the server, so it can no longer be changed. */
     Sending,
 
@@ -42,6 +48,8 @@ fun mailErrorRes(error: Throwable): Int = when (error) {
         MailErrorKind.TooLarge -> R.string.message_too_large
         MailErrorKind.NotConfigured -> R.string.error_server
         MailErrorKind.TryLater -> R.string.error_try_later
+        MailErrorKind.RecipientRefused -> R.string.error_recipient_refused
+        MailErrorKind.MessageRefused -> R.string.error_message_refused
         MailErrorKind.Sending -> R.string.error_sending
         MailErrorKind.FolderChanged -> R.string.error_folder_changed
     }

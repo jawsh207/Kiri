@@ -88,6 +88,8 @@
     <string name="error_protocol">The mail server gave an unexpected answer.</string>
     <string name="error_folder_changed">This folder changed on the server. Refresh it, then try again.</string>
     <string name="error_try_later">The mail server cannot take this right now. Try again later.</string>
+    <string name="error_recipient_refused">The mail server refused one of the addresses. Check them, then send again.</string>
+    <string name="error_message_refused">The mail server refused this message.</string>
     <string name="error_sending">This message is already being sent.</string>
     <string name="error_generic">Something went wrong. Try again.</string>
     <string name="adding_account">Checking servers…</string>
@@ -259,6 +261,9 @@
     <!-- Notifications -->
     <string name="notification_channel_name">New mail</string>
     <string name="notification_title">New mail</string>
+    <string name="notification_not_sent_channel">Mail not sent</string>
+    <string name="notification_not_sent_title">Message not sent</string>
+    <string name="notification_not_sent_body">Open the Outbox in Kiri to see why.</string>
     <string name="notification_one">You have a new message.</string>
     <string name="notification_many">You have %1$d new messages.</string>
 </resources>

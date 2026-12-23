@@ -93,8 +93,10 @@ jobs:
         # bash is named here so GitHub turns on pipefail. Without it, tee hides a failed build.
         shell: bash
         run: |
-          TASK=":app:assemble${VARIANT^}"
-          ./gradlew :app:testDebugUnitTest "$TASK" --console=plain 2>&1 | tee build.log
+          TASKS=(":app:assemble${VARIANT^}")
+          # Test builds are not shrunk. Shrink the release too, so a broken rule shows up here.
+          if [ "$VARIANT" = "dev" ]; then TASKS+=(":app:assembleRelease"); fi
+          ./gradlew :app:testDebugUnitTest "${TASKS[@]}" --console=plain 2>&1 | tee build.log
 
       - name: Show signing certificate
         run: |

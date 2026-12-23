@@ -430,6 +430,8 @@ class FakeImapServer(
                 wire.write("* $seq FETCH (UID ${message.uid} FLAGS ($flags) RFC822.SIZE ${message.raw.size} INTERNALDATE \"${message.internalDate}\" BODY[HEADER.FIELDS (${fields.joinToString(" ")})] {${headerBytes.size}}\r\n")
                 wire.write(headerBytes)
                 wire.write(")\r\n")
+            } else if (commandLine.contains("(UID FLAGS)")) {
+                wire.write("* $seq FETCH (UID ${message.uid} FLAGS (${message.flags.joinToString(" ")}))\r\n")
             } else {
                 wire.write("* $seq FETCH (UID ${message.uid} BODY[] {${message.raw.size}}\r\n")
                 wire.write(message.raw)

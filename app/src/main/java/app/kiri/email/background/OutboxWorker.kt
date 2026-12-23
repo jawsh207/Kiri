@@ -28,7 +28,9 @@ class OutboxWorker(appContext: Context, params: WorkerParameters) : CoroutineWor
         return try {
             val account = withContext(Dispatchers.IO) { container.repository.accounts().firstOrNull() }
                 ?: return Result.success()
-            if (container.repository.sendOutbox(account.id).waiting) Result.retry() else Result.success()
+            val result = container.repository.sendOutbox(account.id)
+            if (result.failed != null) MailNotifier.notifyNotSent(applicationContext)
+            if (result.waiting) Result.retry() else Result.success()
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {

@@ -157,6 +157,7 @@ fun HomeScreen(
     val inboxList = rememberLazyListState()
     val starredList = rememberLazyListState()
     val foldersList = rememberLazyListState()
+    val openFolderList = rememberLazyListState()
     // The last list seen for Inbox and Starred, so a page has its rows while it slides in.
     var inboxCache by remember { mutableStateOf<List<MessageSummary>?>(null) }
     var starredCache by remember { mutableStateOf<List<MessageSummary>?>(null) }
@@ -187,9 +188,9 @@ fun HomeScreen(
             selectedIds = emptySet()
             showMoveDialog = false
             confirmDelete = false
+            // Another folder starts at its top. The folder list itself keeps its place.
+            if (!ui.showFolderList && folder.isOther) openFolderList.scrollToItem(0)
         }
-        // The Folders tab holds two lists in one page: the folder list and one folder's messages.
-        if (ui.showFolderList || folder.isOther) foldersList.scrollToItem(0)
     }
     LaunchedEffect(ui.folder, ui.showFolderList, ui.query, ui.messages, ui.listReady) {
         if (ui.showFolderList || ui.query.isNotBlank() || !ui.listReady) return@LaunchedEffect
@@ -432,7 +433,7 @@ fun HomeScreen(
                 2 -> if (!ui.showFolderList && folder.isOther) {
                     MessageTab(
                         pageFolder = folder,
-                        listState = foldersList,
+                        listState = openFolderList,
                         active = true,
                         cached = ui.messages,
                         ui = ui,

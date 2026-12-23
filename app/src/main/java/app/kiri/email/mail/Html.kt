@@ -4,6 +4,9 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.DataNode
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.Node
+import org.jsoup.nodes.TextNode
+import org.jsoup.select.NodeVisitor
 import java.net.URI
 
 /** One remote image kept for the Show remote images button. Only https links are kept. */
@@ -22,6 +25,8 @@ data class SanitizedHtml(
  * taps Show remote images. The result is drawn in a locked WebView with JavaScript off.
  */
 object HtmlSanitizer {
+    /** Picture types that can be shown inside a message. SVG can hold code and is left out. */
+    val PICTURE_TYPES = setOf("image/png", "image/jpeg", "image/gif", "image/webp")
     const val MAX_INPUT_CHARS = 2_000_000
     const val MAX_IMAGES = 100
     const val MAX_IMAGE_URL_CHARS = 2048
@@ -40,6 +45,7 @@ object HtmlSanitizer {
     )
     private val DIMENSION = Regex("^([0-9]*\\.?[0-9]+)(px)?$", RegexOption.IGNORE_CASE)
     private val WHITESPACE = Regex("\\s+")
+    private val BLANK_LINES = Regex("\n{3,}")
     private val HIDDEN_STYLE = Regex("(?:^|;)(?:display:none|visibility:hidden)(?:;|!|\\z)")
     private val ZERO_OPACITY = Regex("(?:^|;)opacity:0(?:\\.0+)?(?:;|!|\\z)")
 
@@ -56,8 +62,11 @@ object HtmlSanitizer {
     private const val FIT_STYLE =
         "body{overflow-wrap:break-word}img{max-width:100%!important;height:auto!important}table{max-width:100%!important}"
 
-    /** Returns safe HTML for display and its remote image list. */
-    fun sanitize(rawHtml: String): SanitizedHtml {
+    /**
+     * Returns safe HTML for display and its remote image list. [pictures] holds the pictures that
+     * came with the message, as data addresses by Content-ID.
+     */
+    fun sanitize(rawHtml: String, pictures: Map<String, String> = emptyMap()): SanitizedHtml {
         val input = if (rawHtml.length > MAX_INPUT_CHARS) rawHtml.substring(0, MAX_INPUT_CHARS) else rawHtml
         if (input.isBlank()) return SanitizedHtml("")
         // Jsoup only parses; it never downloads images, styles or frames.
@@ -113,7 +122,12 @@ object HtmlSanitizer {
 
         for (img in dirty.select("img").toList()) {
             val alt = cleanAlt(img.attr("alt"))
-            val src = if (isTrackingPixel(img)) null else keepImage(images, img.attr("src"), alt)
+            val address = img.attr("src").trim()
+            val src = when {
+                isTrackingPixel(img) -> null
+                address.startsWith("cid:", ignoreCase = true) -> pictures[address.substring(4)]
+                else -> keepImage(images, address, alt)
+            }
             if (src == null) {
                 img.remove()
             } else {
@@ -128,11 +142,39 @@ object HtmlSanitizer {
         return SanitizedHtml("<!DOCTYPE html>\n" + dirty.html(), images)
     }
 
-    /** Plain text from cleaned HTML, used for previews and quoted replies. */
+    /** Plain text from cleaned HTML with its line breaks, used for previews and quoted replies. */
     fun toPlainText(sanitizedHtml: String): String {
         if (sanitizedHtml.isBlank()) return ""
-        return Jsoup.parse(sanitizedHtml).body().text()
+        val out = StringBuilder()
+        fun breakLine() {
+            if (out.isNotEmpty() && !out.endsWith("\n")) out.append('\n')
+        }
+        Jsoup.parse(sanitizedHtml).body().traverse(object : NodeVisitor {
+            override fun head(node: Node, depth: Int) {
+                if (node is TextNode) {
+                    // Line ends in the source are only spaces. The real ones come from the tags.
+                    out.append(node.wholeText.replace(WHITESPACE, " "))
+                } else if (node is Element) {
+                    val name = node.normalName()
+                    if (name == "br") out.append('\n') else if (node.isBlock && name != "td" && name != "th") breakLine()
+                    if (name == "li") out.append("- ")
+                }
+            }
+
+            override fun tail(node: Node, depth: Int) {
+                if (node !is Element) return
+                when (node.normalName()) {
+                    "td", "th" -> out.append(' ')
+                    "p", "h1", "h2", "h3", "h4", "h5", "h6" -> { breakLine(); out.append('\n') }
+                    else -> if (node.isBlock) breakLine()
+                }
+            }
+        })
+        return out.lines().joinToString("\n") { it.replace(WHITESPACE, " ").trim() }.replace(BLANK_LINES, "\n\n").trim()
     }
+
+    /** True for a picture that Kiri itself put into the HTML. It needs no network. */
+    fun isOwnPicture(url: String): Boolean = PICTURE_TYPES.any { url.startsWith("data:$it;base64,") }
 
     /** True only for absolute http(s) links and mailto links without control characters. */
     fun isSafeLink(raw: String): Boolean {

@@ -1,8 +1,11 @@
 package app.kiri.email.ui
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.fadeIn
@@ -32,6 +35,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -41,9 +45,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.kiri.email.KiriApplication
+import app.kiri.email.background.MailNotifier
 import app.kiri.email.R
 import app.kiri.email.data.ComposeSeed
 import app.kiri.email.mail.HtmlSanitizer
@@ -64,6 +70,14 @@ import kotlinx.coroutines.launch
 
 /** Every screen above the tabs, kept on a small back stack in the view model. */
 sealed interface Screen {
+    /** Names the saved scroll position of this screen. */
+    val key: String get() = when (this) {
+        is Message -> "message:$id"
+        // Two of these can be on screen for a moment, one closing and one opening.
+        is Compose -> "compose:${System.identityHashCode(seed)}"
+        else -> javaClass.name
+    }
+
     data object Home : Screen
     data object Settings : Screen
     data object License : Screen
@@ -107,9 +121,12 @@ fun KiriApp() {
     // A rotation recreates the activity and must not lock the app.
     DisposableEffect(lifecycleOwner, secrets) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && secrets.isLockEnabled() && activity?.isChangingConfigurations != true) {
-                secrets.lock()
-                container.closeDatabaseAsync()
+            if (event == Lifecycle.Event.ON_STOP && activity?.isChangingConfigurations != true) {
+                container.onLeaveScreen?.invoke()
+                if (secrets.isLockEnabled()) {
+                    secrets.lock()
+                    container.closeDatabaseAsync()
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -151,13 +168,20 @@ private fun SignedInApp(viewModel: KiriViewModel) {
     val stack = viewModel.screens
     val current = stack.lastOrNull() ?: Screen.Home
     val motion = MaterialTheme.motionScheme
+    // Keeps scroll positions while another screen is on top. Only ids and positions are kept.
+    val saved = rememberSaveableStateHolder()
+    // Back to the tabs from however deep, leaving nothing of the closed screens behind.
+    val goHome: () -> Unit = {
+        for (screen in stack.drop(1)) saved.removeState(screen.key)
+        stack.clear()
+        stack.add(Screen.Home)
+        viewModel.clearComposeUiState()
+    }
     val goBack: () -> Unit = {
         if (stack.size > 1) {
             val removed = stack.removeAt(stack.lastIndex)
-            when (removed) {
-                is Screen.Compose -> viewModel.clearComposeUiState()
-                else -> Unit
-            }
+            saved.removeState(removed.key)
+            if (removed is Screen.Compose) viewModel.clearComposeUiState()
         }
     }
     // A quick second tap must not open the same kind of screen twice.
@@ -165,10 +189,13 @@ private fun SignedInApp(viewModel: KiriViewModel) {
         if (stack.lastOrNull()?.javaClass != screen.javaClass) stack.add(screen)
     }
     BackHandler(enabled = stack.size > 1) { goBack() }
+    val askToNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     // A new notice cancels the one on screen, so "Sending…" gives way to the result at once.
     val notice by viewModel.notice.collectAsStateWithLifecycle()
     LaunchedEffect(notice) {
         val shown = notice ?: return@LaunchedEffect
+        // The first time a message has to wait is when the question makes sense.
+        if (shown.sendsLater && !MailNotifier.canNotify(context)) askToNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
         val result = snackbar.showSnackbar(
             message = shown.text,
             actionLabel = if (shown.undo == null) null else context.getString(R.string.undo),
@@ -177,12 +204,16 @@ private fun SignedInApp(viewModel: KiriViewModel) {
         viewModel.clearNotice(shown)
         if (result == SnackbarResult.ActionPerformed && shown.undo != null) viewModel.undo(shown.undo)
     }
+    // Not on the first start, where the view model syncs by itself.
+    LifecycleStartEffect(viewModel) {
+        viewModel.onReturn()
+        onStopOrDispose { }
+    }
     val inboxRequest by InboxRequest.count.collectAsStateWithLifecycle()
     LaunchedEffect(inboxRequest) {
         if (inboxRequest > 0) {
-            stack.clear()
-            stack.add(Screen.Home)
-            viewModel.clearComposeUiState()
+            viewModel.saveOpenDraft()
+            goHome()
             viewModel.showInbox()
             InboxRequest.consume()
         }
@@ -227,52 +258,50 @@ private fun SignedInApp(viewModel: KiriViewModel) {
             },
             label = "screens",
         ) { (screen, _) ->
-            when (screen) {
-                Screen.Home -> HomeScreen(
-                    viewModel = viewModel,
-                    onOpenMessage = { id -> open(Screen.Message(id)) },
-                    onOpenDraft = { id ->
-                        scope.launch {
-                            val seed = viewModel.openDraft(id)
-                            if (seed != null) open(Screen.Compose(seed))
-                        }
-                    },
-                    onCompose = { open(Screen.Compose(ComposeSeed())) },
-                    onOpenSettings = { open(Screen.Settings) },
-                )
-                Screen.Settings -> SettingsScreen(
-                    viewModel = viewModel,
-                    onBack = goBack,
-                    onOpenLicense = { open(Screen.License) },
-                    onOpenSecurity = { open(Screen.SecurityDetails) },
-                )
-                Screen.License -> LicenseScreen(onBack = goBack)
-                Screen.SecurityDetails -> SecurityDetailsScreen(onBack = goBack)
-                is Screen.Message -> MessageScreen(
-                    viewModel = viewModel,
-                    messageId = screen.id,
-                    onBack = goBack,
-                    onReply = { seed -> open(Screen.Compose(seed)) },
-                    onEditQueued = { id ->
-                        scope.launch {
-                            val seed = viewModel.editQueued(id) ?: return@launch
-                            // The message left the Outbox, so the compose screen takes this one's place.
-                            if ((stack.lastOrNull() as? Screen.Message)?.id == id) goBack()
-                            open(Screen.Compose(seed))
-                        }
-                    },
-                    onOpenLink = openLink,
-                )
-                is Screen.Compose -> ComposeScreen(
-                    viewModel = viewModel,
-                    seed = screen.seed,
-                    onBack = goBack,
-                    onSent = {
-                        stack.clear()
-                        stack.add(Screen.Home)
-                        viewModel.clearComposeUiState()
-                                },
-                )
+            saved.SaveableStateProvider(screen.key) {
+                when (screen) {
+                    Screen.Home -> HomeScreen(
+                        viewModel = viewModel,
+                        onOpenMessage = { id -> open(Screen.Message(id)) },
+                        onOpenDraft = { id ->
+                            scope.launch {
+                                val seed = viewModel.openDraft(id)
+                                if (seed != null) open(Screen.Compose(seed))
+                            }
+                        },
+                        onCompose = { open(Screen.Compose(ComposeSeed())) },
+                        onOpenSettings = { open(Screen.Settings) },
+                    )
+                    Screen.Settings -> SettingsScreen(
+                        viewModel = viewModel,
+                        onBack = goBack,
+                        onOpenLicense = { open(Screen.License) },
+                        onOpenSecurity = { open(Screen.SecurityDetails) },
+                    )
+                    Screen.License -> LicenseScreen(onBack = goBack)
+                    Screen.SecurityDetails -> SecurityDetailsScreen(onBack = goBack)
+                    is Screen.Message -> MessageScreen(
+                        viewModel = viewModel,
+                        messageId = screen.id,
+                        onBack = goBack,
+                        onReply = { seed -> open(Screen.Compose(seed)) },
+                        onEditQueued = { id ->
+                            scope.launch {
+                                val seed = viewModel.editQueued(id) ?: return@launch
+                                // The message left the Outbox, so the compose screen takes this one's place.
+                                if ((stack.lastOrNull() as? Screen.Message)?.id == id) goBack()
+                                open(Screen.Compose(seed))
+                            }
+                        },
+                        onOpenLink = openLink,
+                    )
+                    is Screen.Compose -> ComposeScreen(
+                        viewModel = viewModel,
+                        seed = screen.seed,
+                        onBack = goBack,
+                        onSent = goHome,
+                    )
+                }
             }
         }
         SnackbarHost(

@@ -61,11 +61,13 @@ class SmtpClient(
         networkCall {
             try {
                 send("MAIL FROM:<$fromAddress>")
-                expect(readReply(), 250)
+                expect(readReply(), 250, MailErrorKind.MessageRefused)
                 for (recipient in recipients) {
                     send("RCPT TO:<$recipient>")
                     val reply = readReply()
-                    if (reply.code != 250 && reply.code != 251) throw MailException(refusalKind(reply.code))
+                    if (reply.code != 250 && reply.code != 251) {
+                        throw MailException(refusalKind(reply.code, MailErrorKind.RecipientRefused))
+                    }
                 }
                 send("DATA")
                 expect(readReply(), 354)
@@ -74,7 +76,7 @@ class SmtpClient(
                 if (message.isEmpty() || message.last() != '\n'.code.toByte()) output.write(CRLF)
                 output.write(DOT_CRLF)
                 output.flush()
-                expect(readReply(), 250)
+                expect(readReply(), 250, MailErrorKind.MessageRefused)
                 runCatching {
                     send("QUIT")
                     readReply()
@@ -145,8 +147,8 @@ class SmtpClient(
     /** SMTP codes from 400 to 499 mean "not now"; the same message may be accepted later. */
     private fun isTemporary(code: Int): Boolean = code in 400..499
 
-    private fun refusalKind(code: Int): MailErrorKind =
-        if (isTemporary(code)) MailErrorKind.TryLater else MailErrorKind.Protocol
+    private fun refusalKind(code: Int, final: MailErrorKind = MailErrorKind.Protocol): MailErrorKind =
+        if (isTemporary(code)) MailErrorKind.TryLater else final
 
     private fun attach(target: Socket) {
         socket = target
@@ -162,8 +164,8 @@ class SmtpClient(
 
     private class Reply(val code: Int, val lines: List<String>)
 
-    private fun expect(reply: Reply, code: Int) {
-        if (reply.code != code) throw MailException(refusalKind(reply.code))
+    private fun expect(reply: Reply, code: Int, final: MailErrorKind = MailErrorKind.Protocol) {
+        if (reply.code != code) throw MailException(refusalKind(reply.code, final))
     }
 
     private fun readReply(): Reply {

@@ -35,13 +35,16 @@ First working version. Needs Android 16 or later.
 - Star messages and mark them as unread, also while offline.
 - Undo after Archive, Move and Delete.
 - Attachments are listed with each message and can be saved to Downloads.
+- Pictures placed in a message are shown in it.
 - Sent syncs with the server and shows mail sent from other devices.
 - The actions of an open message stay in a bar at the bottom.
 - The message list follows the phone's 12-hour or 24-hour clock.
 - Setup hides the server fields for providers it knows.
 - Optional app lock bound to the phone's screen lock or fingerprint; while locked, Kiri
   closes the database and clears loaded mail from memory, and background sync waits.
-- Optional private notifications that never show sender, subject or body.
+- Optional private notifications that never show sender, subject or body, also when a message could
+  not be sent in the background.
+- Lists keep their place when you go back, and refresh when you return to Kiri.
 - Settings shows app lock on its own card, and a **Security details** card that opens Encrypted
   storage, Safe HTML view and Secure connections in one card.
 - Encrypted database (SQLCipher) with a Keystore-wrapped key; Keystore-wrapped account
