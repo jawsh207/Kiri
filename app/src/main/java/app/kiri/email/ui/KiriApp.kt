@@ -21,8 +21,10 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -163,9 +165,14 @@ private fun SignedInApp(viewModel: KiriViewModel) {
     // A new notice cancels the one on screen, so "Sending…" gives way to the result at once.
     val notice by viewModel.notice.collectAsStateWithLifecycle()
     LaunchedEffect(notice) {
-        val text = notice ?: return@LaunchedEffect
-        snackbar.showSnackbar(text)
-        viewModel.clearNotice(text)
+        val shown = notice ?: return@LaunchedEffect
+        val result = snackbar.showSnackbar(
+            message = shown.text,
+            actionLabel = if (shown.undo.isEmpty()) null else context.getString(R.string.undo),
+            duration = if (shown.undo.isEmpty()) SnackbarDuration.Short else SnackbarDuration.Long,
+        )
+        viewModel.clearNotice(shown)
+        if (result == SnackbarResult.ActionPerformed) viewModel.undo(shown.undo)
     }
     val inboxRequest by InboxRequest.count.collectAsStateWithLifecycle()
     LaunchedEffect(inboxRequest) {
@@ -270,7 +277,7 @@ private fun SignedInApp(viewModel: KiriViewModel) {
         SnackbarHost(
             snackbar,
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
-                .padding(bottom = if (current == Screen.Home) 80.dp else 16.dp),
+                .padding(bottom = if (current == Screen.Home || current is Screen.Message) 80.dp else 16.dp),
         )
     }
 }

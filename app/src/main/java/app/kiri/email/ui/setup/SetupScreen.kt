@@ -36,6 +36,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.rounded.Add
@@ -222,7 +223,8 @@ private fun Appear(order: Int, content: @Composable () -> Unit) {
 
 /**
  * The account form. Common providers fill in their IMAP and SMTP servers from the email domain;
- * every server field can be changed. The button first checks both sign-ins, then saves the
+ * every server field can be changed. The fields stay hidden while the suggestion is used, and
+ * open by themselves for an unknown provider. The button first checks both sign-ins, then saves the
  * account. The password is kept in memory only (not in saved state) until it is wrapped.
  */
 @Composable
@@ -244,7 +246,13 @@ private fun AddAccountScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
     var serversEdited by rememberSaveable { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
 
+    var showServers by rememberSaveable { mutableStateOf(false) }
     val preset = Presets.forEmail(email)
+    // The pause keeps the fields from flashing up while an address such as me@gmail.co is typed.
+    LaunchedEffect(email) {
+        delay(800)
+        if (Addresses.isValid(email.trim()) && Presets.forEmail(email) == null) showServers = true
+    }
     val noteRes = when (preset?.hint ?: PasswordHint.Generic) {
         PasswordHint.Gmail -> R.string.password_note_gmail
         PasswordHint.Outlook -> R.string.password_note_outlook
@@ -292,6 +300,7 @@ private fun AddAccountScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
         val iPort = imapPort.toIntOrNull()
         val sPort = smtpPort.toIntOrNull()
         if (imapHost.isBlank() || smtpHost.isBlank() || iPort == null || sPort == null || iPort !in 1..65535 || sPort !in 1..65535) {
+            showServers = true
             localError = context.getString(R.string.error_server)
             return
         }
@@ -366,68 +375,85 @@ private fun AddAccountScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
                 modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp),
             )
 
-            SectionHeader(stringResource(R.string.section_servers), start = 16.dp)
-            Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceBright, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    FormField(
-                        label = stringResource(R.string.imap_host),
-                        value = imapHost,
-                        onValueChange = { serversEdited = true; imapHost = it.trim(); edited() },
-                        enabled = !busy,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
-                    )
-                    FormDivider()
-                    FormField(
-                        label = stringResource(R.string.imap_port),
-                        value = imapPort,
-                        onValueChange = { serversEdited = true; imapPort = it.filter(Char::isDigit).take(5); edited() },
-                        enabled = !busy,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    SecurityChoice(stringResource(R.string.imap_security), imapTls, enabled = !busy) {
-                        serversEdited = true
-                        imapTls = it
-                        edited()
-                    }
-                    FormDivider(Modifier.padding(vertical = 6.dp))
-                    FormField(
-                        label = stringResource(R.string.smtp_host),
-                        value = smtpHost,
-                        onValueChange = { serversEdited = true; smtpHost = it.trim(); edited() },
-                        enabled = !busy,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
-                    )
-                    FormDivider()
-                    FormField(
-                        label = stringResource(R.string.smtp_port),
-                        value = smtpPort,
-                        onValueChange = { serversEdited = true; smtpPort = it.filter(Char::isDigit).take(5); edited() },
-                        enabled = !busy,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    SecurityChoice(stringResource(R.string.smtp_security), smtpTls, enabled = !busy) {
-                        serversEdited = true
-                        smtpTls = it
-                        edited()
-                    }
-                    Spacer(Modifier.height(6.dp))
-                }
+            if (!showServers && preset != null) {
+                ListRow(
+                    icon = Icons.Outlined.Dns,
+                    title = stringResource(R.string.servers_found),
+                    summary = preset.imapHost,
+                    shape = segmentShape(0, 1),
+                    trailing = {
+                        TextButton(onClick = { showServers = true }, enabled = !busy) {
+                            Text(stringResource(R.string.servers_change))
+                        }
+                    },
+                    modifier = Modifier.padding(top = 16.dp),
+                )
             }
-            Text(
-                stringResource(R.string.server_note),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp),
-            )
-            if (preset != null && serversEdited) {
-                TextButton(onClick = {
-                    serversEdited = false
-                    localError = null
-                }, enabled = !busy) {
-                    Text(stringResource(R.string.server_suggested))
+            if (showServers) {
+                SectionHeader(stringResource(R.string.section_servers), start = 16.dp)
+                Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceBright, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        FormField(
+                            label = stringResource(R.string.imap_host),
+                            value = imapHost,
+                            onValueChange = { serversEdited = true; imapHost = it.trim(); edited() },
+                            enabled = !busy,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                        )
+                        FormDivider()
+                        FormField(
+                            label = stringResource(R.string.imap_port),
+                            value = imapPort,
+                            onValueChange = { serversEdited = true; imapPort = it.filter(Char::isDigit).take(5); edited() },
+                            enabled = !busy,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        SecurityChoice(stringResource(R.string.imap_security), imapTls, enabled = !busy) {
+                            serversEdited = true
+                            imapTls = it
+                            edited()
+                        }
+                        FormDivider(Modifier.padding(vertical = 6.dp))
+                        FormField(
+                            label = stringResource(R.string.smtp_host),
+                            value = smtpHost,
+                            onValueChange = { serversEdited = true; smtpHost = it.trim(); edited() },
+                            enabled = !busy,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                        )
+                        FormDivider()
+                        FormField(
+                            label = stringResource(R.string.smtp_port),
+                            value = smtpPort,
+                            onValueChange = { serversEdited = true; smtpPort = it.filter(Char::isDigit).take(5); edited() },
+                            enabled = !busy,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        SecurityChoice(stringResource(R.string.smtp_security), smtpTls, enabled = !busy) {
+                            serversEdited = true
+                            smtpTls = it
+                            edited()
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
                 }
+                Text(
+                    stringResource(R.string.server_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp),
+                )
+                if (preset != null && serversEdited) {
+                    TextButton(onClick = {
+                        serversEdited = false
+                        localError = null
+                    }, enabled = !busy) {
+                        Text(stringResource(R.string.server_suggested))
+                    }
+                }
+
             }
 
             val error = localError ?: ui.addAccountError

@@ -210,6 +210,7 @@ class FakeImapServer(
     /** Sent before every header FETCH, as a server does when another client changes a flag. */
     @Volatile var flagUpdate: String? = null
     @Volatile var rejectLogin: Boolean = false
+    @Volatile var refusedStatus: Set<String> = emptySet()
     @Volatile var loginOverTls: Boolean? = null
     @Volatile var plaintextLoginRefused: Boolean = false
     @Volatile var tlsActive: Boolean = tls == TlsMode.Implicit
@@ -301,6 +302,14 @@ class FakeImapServer(
                         wire.write("* LIST (\\HasNoChildren \\Trash) \"/\" \"Trash\"\r\n")
                         wire.write("$tag OK LIST completed\r\n")
                     }
+                    command == "STATUS" -> {
+                        if (tokens.getOrNull(2) in refusedStatus) {
+                            wire.write("$tag NO No such mailbox\r\n")
+                        } else {
+                            val unread = sortedMessages().count { "\\Seen" !in it.flags }
+                            wire.write("* STATUS \"${tokens.getOrNull(2)}\" (UNSEEN $unread)\r\n$tag OK STATUS completed\r\n")
+                        }
+                    }
                     command == "SELECT" -> {
                         wire.write("* ${messages.size} EXISTS\r\n")
                         wire.write("* OK [UIDVALIDITY $uidValidity] UIDs valid\r\n")
@@ -320,7 +329,12 @@ class FakeImapServer(
                         when (sub) {
                             "SEARCH" -> {
                                 val asked = if (tokens.getOrNull(3).equals("UID", ignoreCase = true)) parseUidSet(tokens.getOrNull(4).orEmpty()).toSet() else null
-                                val uids = sortedMessages().map { it.uid }.filter { asked == null || it in asked }.joinToString(" ")
+                                val header = if (tokens.getOrNull(3).equals("HEADER", ignoreCase = true)) tokens.getOrNull(5).orEmpty() else null
+                                val flagged = tokens.getOrNull(3).equals("FLAGGED", ignoreCase = true)
+                                val uids = sortedMessages().filter { asked == null || it.uid in asked }
+                                    .filter { !flagged || "\\Flagged" in it.flags }
+                                    .filter { header == null || String(it.headerBytes(), Charsets.ISO_8859_1).contains(header) }
+                                    .joinToString(" ") { it.uid.toString() }
                                 wire.write("* SEARCH${if (uids.isEmpty()) "" else " $uids"}\r\n")
                                 wire.write("$tag OK SEARCH completed\r\n")
                             }
@@ -329,7 +343,11 @@ class FakeImapServer(
                                 val wanted = parseUidSet(tokens.getOrNull(3).orEmpty())
                                 for (uid in wanted) {
                                     val message = messages.firstOrNull { it.uid == uid } ?: continue
-                                    if (line.contains("\\Seen", ignoreCase = true)) message.flags += "\\Seen"
+                                    val off = tokens.getOrNull(4).orEmpty().startsWith("-")
+                                    for (flag in listOf("\\Seen", "\\Flagged")) {
+                                        if (!line.contains(flag, ignoreCase = true)) continue
+                                        if (off) message.flags -= flag else message.flags += flag
+                                    }
                                     if (line.contains("\\Deleted", ignoreCase = true)) message.flags += "\\Deleted"
                                 }
                                 wire.write("$tag OK STORE completed\r\n")

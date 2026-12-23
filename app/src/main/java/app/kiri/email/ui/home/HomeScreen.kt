@@ -27,17 +27,21 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
-import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Inbox
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Inbox
+import androidx.compose.material.icons.outlined.MarkEmailRead
+import androidx.compose.material.icons.outlined.MarkEmailUnread
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Search
@@ -68,6 +72,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -79,8 +84,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kiri.email.R
 import app.kiri.email.data.Folder
+import app.kiri.email.data.FolderInfo
+import app.kiri.email.data.FolderList
 import app.kiri.email.data.MessageSummary
 import app.kiri.email.data.OutboxStatus
+import app.kiri.email.mail.MailFlag
 import app.kiri.email.ui.KiriUiState
 import app.kiri.email.ui.KiriViewModel
 import app.kiri.email.ui.components.ActionBar
@@ -109,10 +117,10 @@ import java.time.ZoneId
 
 /**
  * The main screen: a pinned search pill (turning into a search field when tapped) with a
- * settings button, three bottom tabs (Inbox, Folders, Sent), a New message button, pull to
+ * settings button, three bottom tabs (Inbox, Starred, Folders), a New message button, pull to
  * refresh, and the message list under Today, Yesterday and Earlier. Search also filters the
  * folder list. An open folder shows its name and a back button instead of the pill. Long press
- * or a tap on a sender image starts multi-select, which puts Archive, Move and Delete where the
+ * or a tap on a sender image starts multi-select, which puts Archive, Move, Star, Unread and Delete where the
  * tabs are and stops swiping, so a stray touch cannot drop the selection. The tabs are hidden
  * during search to leave room for results. Inbox carries its unread count, and Folders a dot
  * when a message in the Outbox could not be sent.
@@ -145,24 +153,24 @@ fun HomeScreen(
     val selectionMode = selectedIds.isNotEmpty()
     val tabIndex = when {
         !ui.showFolderList && folder == Folder.Inbox -> 0
-        !ui.showFolderList && folder == Folder.Sent -> 2
-        else -> 1
+        !ui.showFolderList && folder == Folder.Starred -> 1
+        else -> 2
     }
     val pager = rememberPagerState(initialPage = tabIndex) { 3 }
     // targetPage, not currentPage, so the bar shows where a swipe is heading as soon as it is let go.
     val shownTab = pager.targetPage
     val inboxList = rememberLazyListState()
+    val starredList = rememberLazyListState()
     val foldersList = rememberLazyListState()
-    val sentList = rememberLazyListState()
-    // The last list seen for Inbox and Sent, so a page has its rows while it slides in.
+    // The last list seen for Inbox and Starred, so a page has its rows while it slides in.
     var inboxCache by remember { mutableStateOf<List<MessageSummary>?>(null) }
-    var sentCache by remember { mutableStateOf<List<MessageSummary>?>(null) }
+    var starredCache by remember { mutableStateOf<List<MessageSummary>?>(null) }
 
     fun openTab(index: Int) {
         when (index) {
             0 -> viewModel.selectFolder(Folder.Inbox)
-            1 -> viewModel.openFolderList()
-            2 -> viewModel.selectFolder(Folder.Sent)
+            1 -> viewModel.selectFolder(Folder.Starred)
+            2 -> viewModel.openFolderList()
         }
     }
 
@@ -192,7 +200,7 @@ fun HomeScreen(
         if (ui.showFolderList || ui.query.isNotBlank()) return@LaunchedEffect
         when (ui.folder) {
             Folder.Inbox -> inboxCache = ui.messages
-            Folder.Sent -> sentCache = ui.messages
+            Folder.Starred -> starredCache = ui.messages
             else -> Unit
         }
     }
@@ -218,7 +226,7 @@ fun HomeScreen(
     val placeholder = when {
         ui.showFolderList -> stringResource(R.string.search_folders)
         folder == Folder.Inbox -> stringResource(R.string.search_inbox)
-        folder == Folder.Sent -> stringResource(R.string.search_sent)
+        folder == Folder.Starred -> stringResource(R.string.search_starred)
         else -> stringResource(R.string.search_folder, folder.title())
     }
     val selectedSummaries = ui.messages.filter { it.id in selectedIds }
@@ -310,9 +318,28 @@ fun HomeScreen(
                                 showMoveDialog = true
                             })
                         }
+                        if (canServerMove) {
+                            val star = selectedSummaries.any { !it.starred }
+                            val ids = selectedIds.toList()
+                            add(BarAction(
+                                if (star) Icons.Outlined.StarBorder else Icons.Filled.Star,
+                                stringResource(if (star) R.string.star else R.string.unstar),
+                            ) {
+                                viewModel.setFlag(ids, MailFlag.Starred, star)
+                                selectedIds = emptySet()
+                            })
+                            val markRead = selectedSummaries.any { !it.read }
+                            add(BarAction(
+                                if (markRead) Icons.Outlined.MarkEmailRead else Icons.Outlined.MarkEmailUnread,
+                                stringResource(if (markRead) R.string.mark_read_short else R.string.mark_unread_short),
+                            ) {
+                                viewModel.setFlag(ids, MailFlag.Read, markRead)
+                                selectedIds = emptySet()
+                            })
+                        }
                         add(BarAction(
                             Icons.Outlined.Delete,
-                            stringResource(if (deleteForever) R.string.delete_forever else R.string.delete),
+                            stringResource(R.string.delete),
                         ) {
                             if (deleteForever) confirmDelete = true
                             else viewModel.deleteMessages(action, selectedIds.toList(), confirmedForever = false)
@@ -352,7 +379,20 @@ fun HomeScreen(
                             )
                         },
                     )
-                    val foldersSelected = shownTab == 1
+                    val starredSelected = shownTab == 1
+                    ShortNavigationBarItem(
+                        selected = starredSelected,
+                        onClick = {
+                            if (starredSelected && !ui.showFolderList && folder == Folder.Starred) {
+                                scope.launch { starredList.animateScrollToItem(0) }
+                            } else {
+                                viewModel.selectFolder(Folder.Starred)
+                            }
+                        },
+                        icon = { Icon(if (starredSelected) Icons.Filled.Star else Icons.Outlined.StarBorder, contentDescription = null) },
+                        label = { Text(stringResource(R.string.tab_starred)) },
+                    )
+                    val foldersSelected = shownTab == 2
                     ShortNavigationBarItem(
                         selected = foldersSelected,
                         onClick = {
@@ -373,24 +413,6 @@ fun HomeScreen(
                                 if (ui.outbox.failed.isNotEmpty()) stringResource(R.string.tab_folders_unsent) else null,
                             )
                         },
-                    )
-                    val sentSelected = shownTab == 2
-                    ShortNavigationBarItem(
-                        selected = sentSelected,
-                        onClick = {
-                            if (sentSelected && !ui.showFolderList && folder == Folder.Sent) {
-                                scope.launch { sentList.animateScrollToItem(0) }
-                            } else {
-                                viewModel.selectFolder(Folder.Sent)
-                            }
-                        },
-                        icon = {
-                            Icon(
-                                if (sentSelected) Icons.AutoMirrored.Filled.Send else Icons.AutoMirrored.Outlined.Send,
-                                contentDescription = null,
-                            )
-                        },
-                        label = { Text(stringResource(R.string.tab_sent)) },
                     )
                 }
             }
@@ -418,7 +440,7 @@ fun HomeScreen(
                     onOpenDraft = onOpenDraft,
                     contentBottom = contentBottom,
                 )
-                1 -> if (!ui.showFolderList && folder.isOther) {
+                2 -> if (!ui.showFolderList && folder.isOther) {
                     MessageTab(
                         pageFolder = folder,
                         listState = foldersList,
@@ -434,7 +456,10 @@ fun HomeScreen(
                     )
                 } else {
                     FolderPage(
-                        folders = ui.folders,
+                        // Outbox is only worth a row while something is in it.
+                        folders = ui.folders.filter { it != Folder.Outbox || ui.outbox.ids.isNotEmpty() },
+                        info = ui.folderInfo,
+                        onPin = viewModel::setPinned,
                         outbox = ui.outbox,
                         query = ui.query,
                         listState = foldersList,
@@ -447,10 +472,10 @@ fun HomeScreen(
                     )
                 }
                 else -> MessageTab(
-                    pageFolder = Folder.Sent,
-                    listState = sentList,
-                    active = !ui.showFolderList && folder == Folder.Sent,
-                    cached = sentCache,
+                    pageFolder = Folder.Starred,
+                    listState = starredList,
+                    active = !ui.showFolderList && folder == Folder.Starred,
+                    cached = starredCache,
                     ui = ui,
                     selectedIds = selectedIds,
                     onSelectedIdsChange = onSelectedIdsChange,
@@ -616,7 +641,7 @@ private fun MessagePage(
                     val selected = message.id in selectedIds
                     MailRow(
                         message = message,
-                        folder = folder,
+                        folder = message.folder,
                         shape = segmentShape(index, section.messages.size),
                         selected = selected,
                         status = if (folder == Folder.Outbox) {
@@ -652,9 +677,15 @@ private fun MessagePage(
     }
 }
 
+/**
+ * The Folders tab: pinned folders, then the mailboxes every account has, then the user's own
+ * folders in tree order. While searching it is one flat list with full names.
+ */
 @Composable
 private fun FolderPage(
     folders: List<Folder>,
+    info: FolderInfo,
+    onPin: (Folder, Boolean) -> Unit,
     outbox: OutboxStatus,
     query: String,
     listState: LazyListState,
@@ -667,6 +698,19 @@ private fun FolderPage(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val row: @Composable (Folder, String, Int, Int, Int) -> Unit = { target, label, depth, index, count ->
+        FolderRow(
+            folder = target,
+            label = label,
+            shape = segmentShape(index, count),
+            depth = depth,
+            unread = info.unread[target.key] ?: 0,
+            pinned = target.key in info.pinned,
+            onPin = onPin,
+            outbox = outbox,
+            onClick = { onSelectFolder(target) },
+        )
+    }
     ListPage(
         listState = listState,
         syncing = syncing,
@@ -677,43 +721,99 @@ private fun FolderPage(
         modifier = modifier,
     ) {
         val words = query.trim().lowercase().split(WHITESPACE_SPLIT).filter { it.isNotEmpty() }
-        val shownFolders = if (words.isEmpty()) folders else folders.filter { target ->
-            val label = target.title(context).lowercase()
-            words.all { label.contains(it) }
-        }
-        item(key = "folders-top") { Spacer(Modifier.height(8.dp)) }
-        if (shownFolders.isEmpty()) {
-            item(key = "folders-empty") {
-                EmptyState(
-                    icon = Icons.Outlined.Search,
-                    title = stringResource(R.string.no_results_title),
-                    body = stringResource(R.string.no_results_body),
-                    modifier = Modifier.padding(top = 32.dp),
-                )
+        if (words.isNotEmpty()) {
+            val found = folders.filter { target ->
+                val label = target.title(context).lowercase()
+                words.all { label.contains(it) }
             }
-        } else {
-            itemsIndexed(
-                items = shownFolders,
-                key = { _, item -> "folder:${item.key}" },
-            ) { index, target ->
-                ListRow(
-                    icon = target.icon(),
-                    title = target.title(),
-                    shape = segmentShape(index, shownFolders.size),
-                    summary = when {
-                        target != Folder.Outbox -> null
-                        outbox.failed.isNotEmpty() ->
-                            pluralStringResource(R.plurals.outbox_not_sent, outbox.failed.size, outbox.failed.size)
-                        outbox.waiting > 0 -> stringResource(R.string.outbox_waiting, outbox.waiting)
-                        else -> null
-                    },
-                    summaryColor = if (outbox.failed.isNotEmpty()) MaterialTheme.colorScheme.error else null,
-                    onClick = { onSelectFolder(target) },
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
+            item(key = "folders-top") { Spacer(Modifier.height(8.dp)) }
+            if (found.isEmpty()) {
+                item(key = "folders-empty") {
+                    EmptyState(
+                        icon = Icons.Outlined.Search,
+                        title = stringResource(R.string.no_folders_title),
+                        body = stringResource(R.string.no_results_body),
+                        modifier = Modifier.padding(top = 32.dp),
+                    )
+                }
+            }
+            itemsIndexed(found, key = { _, item -> "folder:${item.key}" }) { index, target ->
+                row(target, target.title(), 0, index, found.size)
+            }
+            return@ListPage
+        }
+        val (own, mailboxes) = folders.partition { it.isCustom }
+        val (pinned, others) = own.partition { it.key in info.pinned }
+        if (pinned.isNotEmpty()) {
+            item(key = "head:pinned") { SectionHeader(stringResource(R.string.section_pinned)) }
+            itemsIndexed(pinned, key = { _, item -> "folder:${item.key}" }) { index, target ->
+                row(target, target.title(), 0, index, pinned.size)
+            }
+        }
+        item(key = "head:mailboxes") { SectionHeader(stringResource(R.string.section_mailboxes)) }
+        itemsIndexed(mailboxes, key = { _, item -> "folder:${item.key}" }) { index, target ->
+            row(target, target.title(), 0, index, mailboxes.size)
+        }
+        if (others.isNotEmpty()) {
+            val nodes = FolderList.tree(others, info.delimiter)
+            item(key = "head:own") { SectionHeader(stringResource(R.string.section_own_folders)) }
+            itemsIndexed(nodes, key = { _, item -> "folder:${item.folder.key}" }) { index, node ->
+                row(node.folder, node.label, node.depth, index, nodes.size)
             }
         }
     }
+}
+
+/** One folder with its unread count. The user's own folders also have a pin button. */
+@Composable
+private fun FolderRow(
+    folder: Folder,
+    label: String,
+    shape: Shape,
+    depth: Int,
+    unread: Int,
+    pinned: Boolean,
+    onPin: (Folder, Boolean) -> Unit,
+    outbox: OutboxStatus,
+    onClick: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val failed = folder == Folder.Outbox && outbox.failed.isNotEmpty()
+    ListRow(
+        icon = folder.icon(),
+        title = label,
+        shape = shape,
+        summary = when {
+            failed -> pluralStringResource(R.plurals.outbox_not_sent, outbox.failed.size, outbox.failed.size)
+            folder == Folder.Outbox && outbox.waiting > 0 -> stringResource(R.string.outbox_waiting, outbox.waiting)
+            else -> null
+        },
+        summaryColor = if (failed) scheme.error else null,
+        onClick = onClick,
+        trailing = {
+            if (unread > 0) {
+                val spoken = stringResource(R.string.unread_count, unread)
+                Text(
+                    unread.toString(),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = scheme.primary,
+                    modifier = Modifier.padding(end = 4.dp).semantics { contentDescription = spoken },
+                )
+            }
+            if (folder.isCustom) {
+                IconButton(onClick = { onPin(folder, !pinned) }, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        if (pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                        stringResource(if (pinned) R.string.unpin else R.string.pin),
+                        Modifier.size(18.dp),
+                        tint = if (pinned) scheme.primary else scheme.outline,
+                    )
+                }
+            }
+        },
+        // Deep trees stop moving in, so names stay readable on a narrow screen.
+        modifier = Modifier.padding(start = 16.dp + 20.dp * minOf(depth, 3), end = 16.dp),
+    )
 }
 
 /** A tab's name. [spoken] replaces it for screen readers when the tab has a badge. */

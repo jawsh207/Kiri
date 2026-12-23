@@ -1,5 +1,6 @@
 package app.kiri.email.data
 
+import app.kiri.email.mail.Attachment
 import app.kiri.email.mail.ImapWire
 import app.kiri.email.mail.MailAddress
 import app.kiri.email.mail.MailErrorKind
@@ -40,13 +41,13 @@ data class AccountForm(
 )
 
 /**
- * Message folders. Inbox, Archive, Drafts, Spam and Trash sync with the server. Sent keeps
- * local copies of what was sent, and Outbox holds mail on this phone until it is sent. Server
+ * Message folders. Inbox, Sent, Archive, Drafts, Spam and Trash sync with the server. Starred is
+ * a view of starred mail from the other folders, not a folder of its own. Outbox holds mail on this phone until it is sent. Server
  * folders made by the user use [custom] keys, so they sync and list like other folders.
  */
 data class Folder(val key: String, val title: String? = null) {
-    val isLocalOnly: Boolean get() = this == Sent || this == Outbox
-    val isOther: Boolean get() = this != Inbox && this != Sent
+    val isLocalOnly: Boolean get() = this == Starred || this == Outbox
+    val isOther: Boolean get() = this != Inbox && this != Starred
     val isCustom: Boolean get() = title != null
 
     /** The server's own name for a folder made by the user. [title] is the readable form. */
@@ -54,6 +55,7 @@ data class Folder(val key: String, val title: String? = null) {
 
     companion object {
         val Inbox = Folder("Inbox")
+        val Starred = Folder("Starred")
         val Sent = Folder("Sent")
         val Outbox = Folder("Outbox")
         val Archive = Folder("Archive")
@@ -62,8 +64,8 @@ data class Folder(val key: String, val title: String? = null) {
         val Trash = Folder("Trash")
 
         /** Folders that map to a server mailbox found with LIST. */
-        val standardServerFolders = listOf(Archive, Drafts, Spam, Trash)
-        private val standard = listOf(Inbox, Sent, Outbox, Archive, Drafts, Spam, Trash)
+        val standardServerFolders = listOf(Sent, Archive, Drafts, Spam, Trash)
+        private val standard = listOf(Inbox, Starred, Sent, Outbox, Archive, Drafts, Spam, Trash)
         private const val CUSTOM_PREFIX = "mailbox:"
 
         fun custom(path: String): Folder = Folder(CUSTOM_PREFIX + path, ImapWire.decodeMailboxName(path))
@@ -104,7 +106,11 @@ data class FullMessage(
     val bodyText: String,
     val bodyHtml: String,
     val remoteImages: List<RemoteImage> = emptyList(),
+    val attachments: List<Attachment> = emptyList(),
 )
+
+/** A message that was moved to another server folder, with what is needed to move it back. */
+data class MovedMail(val messageId: String, val from: Folder, val to: Folder)
 
 /** What the compose screen starts with. */
 data class ComposeSeed(

@@ -1,6 +1,7 @@
 package app.kiri.email.ui
 
 import android.content.Context
+import android.text.format.DateFormat as AndroidDateFormat
 import app.kiri.email.R
 import app.kiri.email.data.AppSettings
 import java.text.DateFormat
@@ -16,7 +17,10 @@ private val listFormatters = ConcurrentHashMap<String, DateTimeFormatter>()
 private fun listFormatter(pattern: String, locale: Locale): DateTimeFormatter =
     listFormatters.computeIfAbsent("$pattern|${locale.toLanguageTag()}") { DateTimeFormatter.ofPattern(pattern, locale) }
 
-/** "14:05" today, "Yesterday", "3 Dec" this year, or "3 Dec 2024". */
+/**
+ * The time today, "Yesterday", the day this year, or the day and year. The clock follows the
+ * phone's 12-hour or 24-hour setting, and the order of day and month follows its language.
+ */
 fun listTime(millis: Long, context: Context, now: Long = System.currentTimeMillis()): String {
     if (millis <= 0) return ""
     val zone = ZoneId.systemDefault()
@@ -24,12 +28,11 @@ fun listTime(millis: Long, context: Context, now: Long = System.currentTimeMilli
     val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
     val locale = Locale.getDefault()
     return when (at.toLocalDate()) {
-        today -> listFormatter("HH:mm", locale).format(at)
+        today -> AndroidDateFormat.getTimeFormat(context).format(Date(millis))
         today.minusDays(1) -> context.getString(R.string.section_yesterday)
-        else -> if (at.year == today.year) {
-            listFormatter("d MMM", locale).format(at)
-        } else {
-            listFormatter("d MMM yyyy", locale).format(at)
+        else -> {
+            val skeleton = if (at.year == today.year) "MMMd" else "yMMMd"
+            listFormatter(AndroidDateFormat.getBestDateTimePattern(locale, skeleton), locale).format(at)
         }
     }
 }

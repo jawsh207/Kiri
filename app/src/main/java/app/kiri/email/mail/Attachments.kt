@@ -1,0 +1,76 @@
+package app.kiri.email.mail
+
+import java.io.ByteArrayOutputStream
+
+/** A file sent with a message. Only this description is stored; the file stays on the server. */
+data class Attachment(val name: String, val type: String, val sizeBytes: Long)
+
+/** Reads attachment names safely and keeps the list as text for the database. */
+object Attachments {
+    private const val MAX_NAME_CHARS = 120
+    private val TYPE = Regex("^[a-z0-9][a-z0-9.+-]{0,60}/[a-z0-9][a-z0-9.+-]{0,80}$")
+    private val UNSAFE = Regex("[\\\\/:*?\"<>|]")
+
+    /** Makes an entry with a name that is safe to save and a type that is safe to hand to Android. */
+    fun create(name: String, type: String, sizeBytes: Long): Attachment {
+        val safeType = type.takeIf { TYPE.matches(it) } ?: "application/octet-stream"
+        val fallback = when (safeType) {
+            "text/calendar" -> "invite.ics"
+            "message/rfc822" -> "message.eml"
+            else -> "attachment"
+        }
+        return Attachment(safeName(name).ifEmpty { fallback }, safeType, maxOf(0L, sizeBytes))
+    }
+
+    /**
+     * Removes everything that could make a name point elsewhere or look like another file type:
+     * folder separators, leading dots, control characters and direction overrides.
+     */
+    fun safeName(name: String): String {
+        val clean = MimeParser.cleanHeaderText(name).replace(UNSAFE, "_").trim().trimStart('.').trimEnd('.', ' ')
+        if (clean.length <= MAX_NAME_CHARS) return clean
+        val ending = clean.substringAfterLast('.', "").takeIf { it.length in 1..10 }?.let { ".$it" }.orEmpty()
+        return clean.take(MAX_NAME_CHARS - ending.length) + ending
+    }
+
+    /** The file name from Content-Disposition or Content-Type, in any of the forms RFC 2231 allows. */
+    fun fileName(disposition: Map<String, String>, contentType: Map<String, String>): String =
+        parameter(disposition, "filename").ifEmpty { parameter(contentType, "name") }
+
+    private fun parameter(params: Map<String, String>, key: String): String {
+        params["$key*"]?.let { return decodeExtended(it) }
+        params[key]?.let { return it }
+        // A long name can be cut into numbered pieces: name*0, name*1* and so on.
+        val pieces = generateSequence(0) { it + 1 }.take(64)
+            .map { params["$key*$it*"] ?: params["$key*$it"] }.takeWhile { it != null }.joinToString("")
+        return if (params.containsKey("$key*0*")) decodeExtended(pieces) else pieces
+    }
+
+    /** Decodes `charset'language'text%20with%20escapes`. */
+    private fun decodeExtended(value: String): String {
+        val parts = value.split('\'', limit = 3)
+        val text = if (parts.size == 3) parts[2] else value
+        val out = ByteArrayOutputStream(text.length)
+        var i = 0
+        while (i < text.length) {
+            val code = if (text[i] == '%' && i + 2 < text.length) text.substring(i + 1, i + 3).toIntOrNull(16) else null
+            if (code != null) {
+                out.write(code)
+                i += 3
+            } else {
+                out.write(text[i].toString().toByteArray(Charsets.UTF_8))
+                i++
+            }
+        }
+        return String(out.toByteArray(), MimeParser.charsetFor(parts.first().takeIf { parts.size == 3 }))
+    }
+
+    /** One line per file. The name comes last and cannot hold a line break. */
+    fun encode(list: List<Attachment>): String = list.joinToString("\n") { "${it.sizeBytes}|${it.type}|${it.name}" }
+
+    fun decode(text: String): List<Attachment> = text.split('\n').mapNotNull { line ->
+        val parts = line.split('|', limit = 3)
+        val size = parts[0].toLongOrNull()
+        if (parts.size < 3 || size == null) null else Attachment(parts[2], parts[1], size)
+    }
+}
