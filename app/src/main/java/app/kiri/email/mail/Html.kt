@@ -27,7 +27,7 @@ object HtmlSanitizer {
     const val MAX_IMAGE_URL_CHARS = 2048
 
     private const val REMOVED_TAGS =
-        "script, iframe, frame, frameset, object, embed, applet, form, input, button, select, " +
+        "script, iframe, frame, frameset, object, embed, applet, input, button, select, " +
             "textarea, meta, base, link, svg, canvas, video, audio, source, track, template"
     private val EVENT_ATTR = Regex("^on", RegexOption.IGNORE_CASE)
     private val UNSAFE_SCHEME = Regex("^\\s*(javascript|vbscript|data|file|content|blob|about|intent):", RegexOption.IGNORE_CASE)
@@ -65,6 +65,8 @@ object HtmlSanitizer {
         val images = mutableListOf<RemoteImage>()
 
         for (name in REMOVED_TAGS.split(',')) dirty.select(name.trim()).remove()
+        // A form can wrap the whole message, so only the form itself goes and its text stays.
+        dirty.select("form").unwrap()
 
         for (style in dirty.select("style").toList()) {
             val clean = cleanCss(style.data(), images)

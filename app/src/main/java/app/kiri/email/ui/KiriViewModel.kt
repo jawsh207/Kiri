@@ -63,6 +63,8 @@ data class KiriUiState(
     val folderInfo: FolderInfo = FolderInfo(),
     val showFolderList: Boolean = false,
     val messages: List<MessageSummary> = emptyList(),
+    /** False until [messages] has been read for [folder], so an unread list does not look empty. */
+    val listReady: Boolean = false,
     val inboxUnread: Int = 0,
     val outbox: OutboxStatus = OutboxStatus(),
     val syncing: Boolean = false,
@@ -247,11 +249,11 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun boot() {
         try {
-            val account = io { container.repository.accounts().firstOrNull() }
-            // A message accepted while Kiri was locking is still listed as a draft. Move it to Sent.
-            if (account != null) attempt { io { container.repository.completeSends(account.id) } }
+            val account = container.repository.accounts().firstOrNull()
+            // A message accepted while Kiri was locking is still in the Outbox. Move it to Sent.
+            if (account != null) attempt { container.repository.completeSends(account.id) }
             val folders = if (account != null) {
-                attempt { io { container.repository.folders(account.id) } }
+                attempt { container.repository.folders(account.id) }
                     .getOrDefault(FolderList.ordered(emptyList()))
             } else {
                 FolderList.ordered(emptyList())
@@ -259,10 +261,10 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             _ui.update { it.copy(booting = false, bootError = null, account = account, folders = folders) }
             if (account != null) {
                 SyncScheduler.schedule(app, _ui.value.settings)
-                loadMessages()
                 followOutbox()
                 refresh()
                 flushOutbox(tell = false)
+                loadMessages()
             }
         } catch (error: CancellationException) {
             throw error
@@ -280,7 +282,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         val folder = state.folder
         val query = state.query
         val list = try {
-            io { container.repository.messages(account.id, folder, query) }
+            container.repository.messages(account.id, folder, query)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -289,7 +291,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         }
         _ui.update { current ->
             if (current.account?.id == account.id && current.folder == folder && current.query == query) {
-                current.copy(messages = list.filter { it.id !in hidden })
+                current.copy(messages = list.filter { it.id !in hidden }, listReady = true)
             } else {
                 current
             }
@@ -299,8 +301,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Updates the unread count and the state of the Outbox. */
     private suspend fun loadBadges(accountId: String) {
-        val unread = attempt { io { container.repository.inboxUnread(accountId) } }.getOrNull() ?: return
-        val outbox = attempt { io { container.repository.outboxStatus(accountId) } }.getOrNull() ?: return
+        val unread = attempt { container.repository.inboxUnread(accountId) }.getOrNull() ?: return
+        val outbox = attempt { container.repository.outboxStatus(accountId) }.getOrNull() ?: return
         _ui.update { if (it.account?.id == accountId) it.copy(inboxUnread = unread, outbox = outbox) else it }
     }
 
@@ -334,7 +336,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         syncJob = dataScope.launch {
             try {
                 val result = try {
-                    io { container.repository.syncFolder(accountId, folder) }
+                    container.repository.syncFolder(accountId, folder)
                     Result.success(Unit)
                 } catch (error: CancellationException) {
                     throw error
@@ -346,7 +348,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                         .onFailure { error ->
                             container.settings.setSyncResult(ok = false, error = app.getString(mailErrorRes(error)))
                         }
-                    val folders = attempt { io { container.repository.folders(accountId) } }.getOrNull()
+                    val folders = attempt { container.repository.folders(accountId) }.getOrNull()
                     if (folders != null) _ui.update { it.copy(folders = folders) }
                     loadMessages()
                 }
@@ -374,11 +376,15 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectFolder(folder: Folder) {
         if (_ui.value.folder == folder && !_ui.value.showFolderList && !_ui.value.searchActive) return
+        switchTo(folder)
+        if (folder != Folder.Outbox) refresh()
+        dataScope.launch { loadMessages() }
+    }
+
+    private fun switchTo(folder: Folder) {
         searchJob?.cancel()
-        _ui.update { it.copy(folder = folder, showFolderList = false, searchActive = false, query = "", messages = emptyList()) }
-        dataScope.launch {
-            loadMessages()
-            if (folder != Folder.Outbox) refresh()
+        _ui.update {
+            it.copy(folder = folder, showFolderList = false, searchActive = false, query = "", messages = emptyList(), listReady = false)
         }
     }
 
@@ -395,6 +401,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         folderInfoJob?.cancel()
         folderInfoJob = dataScope.launch {
             loadFolderInfo(account.id)
+            // Mail read a moment ago must reach the server first, or it is still counted.
+            container.repository.pushFlags(account.id)
             attempt { container.repository.refreshUnreadCounts(account.id) }.onSuccess { loadFolderInfo(account.id) }
         }
     }
@@ -415,8 +423,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Goes to the Inbox tab with no search and reloads it. */
     fun showInbox() {
-        searchJob?.cancel()
-        _ui.update { it.copy(folder = Folder.Inbox, showFolderList = false, searchActive = false, query = "") }
+        switchTo(Folder.Inbox)
         dataScope.launch { loadMessages() }
     }
 
@@ -447,8 +454,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(addingAccount = true, addAccountError = null) }
         dataScope.launch {
             try {
-                val account = io { container.repository.addAccount(form) }
-                val folders = attempt { io { container.repository.folders(account.id) } }
+                val account = container.repository.addAccount(form)
+                val folders = attempt { container.repository.folders(account.id) }
                     .getOrDefault(FolderList.ordered(emptyList()))
                 searchJob?.cancel()
                 _ui.update {
@@ -469,9 +476,9 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                 clearComposeUiState()
                 hidden = emptySet()
                 SyncScheduler.schedule(app, _ui.value.settings)
-                loadMessages()
                 followOutbox()
                 refresh()
+                loadMessages()
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -509,7 +516,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         dataScope.launch {
             // Delete storage and the password before leaving the account, so a process death
             // cannot leave a half-signed-out account behind.
-            val removed = attempt { io { container.repository.removeAccount(account.id) } }
+            val removed = attempt { container.repository.removeAccount(account.id) }
             signingOutAccountId = null
             if (removed.isFailure) {
                 Log.e("Kiri", "Could not remove account", removed.exceptionOrNull())
@@ -549,13 +556,15 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Loads a message (fetching its body if needed) and marks it read. */
     suspend fun openMessage(id: String): FullMessage? {
-        val message = io { container.repository.openMessage(id) }
+        val message = container.repository.openMessage(id)
         if (message != null) {
             _ui.update { state ->
                 state.copy(messages = state.messages.map { if (it.id == id) it.copy(read = true) else it })
             }
-            dataScope.launch { loadBadges(message.summary.accountId) }
-            dataScope.launch { container.repository.pushFlags(message.summary.accountId) }
+            dataScope.launch {
+                loadBadges(message.summary.accountId)
+                container.repository.pushFlags(message.summary.accountId)
+            }
         }
         return message
     }
@@ -564,7 +573,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun saveDraft(draftId: String, seed: ComposeSeed): Result<String> {
         val account = _ui.value.account ?: return Result.failure(MailException(MailErrorKind.NotConfigured))
         return try {
-            val id = io { container.repository.saveDraft(account.id, draftId, seed) }
+            val id = container.repository.saveDraft(account.id, draftId, seed)
             loadMessages()
             scheduleDraftUpload(account.id, draftId)
             Result.success(id)
@@ -584,7 +593,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                 val next = pendingDraftUpload ?: break
                 pendingDraftUpload = null
                 try {
-                    io { container.repository.uploadDraft(next.first, next.second) }
+                    container.repository.uploadDraft(next.first, next.second)
                     loadMessages()
                 } catch (error: CancellationException) {
                     throw error
@@ -597,7 +606,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Loads a local draft for editing. Returns null if the draft can no longer be read. */
     suspend fun openDraft(id: String): ComposeSeed? = try {
-        val seed = io { container.repository.draftSeed(id) }
+        val seed = container.repository.draftSeed(id)
         // It was sent or deleted meanwhile, so the list on screen is out of date.
         if (seed == null) loadMessages()
         seed
@@ -615,7 +624,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         compose.sending.value = true
         compose.error.value = null
         dataScope.launch {
-            attempt { io { container.repository.queueMessage(account.id, compose.draftKey, seed) } }
+            attempt { container.repository.queueMessage(account.id, compose.draftKey, seed) }
                 .onSuccess {
                     compose.hasDraft.value = false
                     compose.sending.value = false
@@ -642,7 +651,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     private fun flushOutbox(tell: Boolean) {
         val account = _ui.value.account ?: return
         dataScope.launch {
-            val status = attempt { io { container.repository.outboxStatus(account.id) } }.getOrNull() ?: return@launch
+            val status = attempt { container.repository.outboxStatus(account.id) }.getOrNull() ?: return@launch
             if (status.waiting == 0) return@launch
             OutboxScheduler.schedule(app, appIsSending = true)
             if (tell) _notice.value = Notice(app.getString(R.string.sending))
@@ -666,14 +675,14 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     fun retryQueued(id: String) {
         val account = _ui.value.account ?: return
         dataScope.launch {
-            attempt { io { container.repository.retryQueued(account.id, id) } }.onSuccess { flushOutbox(tell = true) }
+            attempt { container.repository.retryQueued(account.id, id) }.onSuccess { flushOutbox(tell = true) }
         }
     }
 
     /** Moves a message from the Outbox back to Drafts and returns it for the compose screen. */
     suspend fun editQueued(id: String): ComposeSeed? {
         val account = _ui.value.account ?: return null
-        val seed = attempt { io { container.repository.editQueued(account.id, id) } }.getOrNull()
+        val seed = attempt { container.repository.editQueued(account.id, id) }.getOrNull()
         if (seed == null) showNotice(app.getString(R.string.error_sending))
         else scheduleDraftUpload(account.id, id)
         return seed
@@ -766,7 +775,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun deleteDraft(id: String) {
         val account = _ui.value.account ?: return
         try {
-            io { container.repository.deleteDraft(account.id, id) }
+            container.repository.deleteDraft(account.id, id)
             loadMessages()
             flushDraftDeletes(account.id)
         } catch (error: CancellationException) {
@@ -778,7 +787,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Removes server copies of sent or deleted drafts in the background. A sync retries it. */
     private fun flushDraftDeletes(accountId: String) {
-        dataScope.launch { attempt { io { container.repository.flushDraftDeletes(accountId) } } }
+        dataScope.launch { attempt { container.repository.flushDraftDeletes(accountId) } }
     }
 
     /** Archives messages. */
@@ -805,11 +814,13 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun startMove(ids: List<String>, @PluralsRes text: Int, canUndo: Boolean, block: suspend (String) -> List<MovedMail>) {
         val account = _ui.value.account ?: return
+        // A second tap while the first is on its way.
+        if (ids.all { it in hidden }) return
         hidden = hidden + ids
         _ui.update { state -> state.copy(messages = state.messages.filter { it.id !in hidden }) }
         dataScope.launch {
             val undoable = canUndo && attempt { container.repository.canMoveBack(ids) }.getOrDefault(false)
-            val move = MailMove(ids, async { attempt { io { block(account.id) } } })
+            val move = MailMove(ids, async { attempt { block(account.id) } })
             _notice.value = Notice(app.resources.getQuantityString(text, ids.size, ids.size), move.takeIf { undoable })
             val error = move.result.await().exceptionOrNull()
             // After Undo, the undo itself shows the list again.

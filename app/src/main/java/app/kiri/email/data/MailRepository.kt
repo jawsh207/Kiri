@@ -176,10 +176,7 @@ class MailRepository(
         val folders = FolderList.ordered(Folder.standardServerFolders.filter { roles[it] != null } + custom.map { Folder.custom(it) })
         usable.firstNotNullOfOrNull { it.delimiter }?.let { db.setMeta(delimiterKey(account.id), it) }
         db.setMeta(foldersMetaKey(account.id), folders.joinToString("\n") { it.key })
-        val paths = mutableMapOf(
-            Folder.Inbox.key to "INBOX",
-            Folder.Outbox.key to "",
-        )
+        val paths = mutableMapOf(Folder.Inbox.key to "INBOX")
         for (folder in Folder.standardServerFolders) roles[folder]?.let { paths[folder.key] = it }
         for (folder in folders) {
             if (folder.isCustom) paths[folder.key] = folder.path
@@ -218,11 +215,7 @@ class MailRepository(
             saved.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.map { Folder.fromKey(it) }
         } else {
             // Accounts added before full folder discovery keep their old standard mappings.
-            val legacy = mutableListOf<Folder>()
-            if (db.meta(folderMetaKey(accountId, Folder.Archive)) != null) legacy += Folder.Archive
-            if (db.meta(folderMetaKey(accountId, Folder.Spam)) != null) legacy += Folder.Spam
-            if (db.meta(folderMetaKey(accountId, Folder.Trash)) != null) legacy += Folder.Trash
-            legacy
+            Folder.standardServerFolders.filter { db.meta(folderMetaKey(accountId, it)) != null }
         }
         return FolderList.ordered(found)
     }
@@ -566,15 +559,14 @@ class MailRepository(
      * Deletes messages. Server mail moves to Trash, or is removed for good when the server has
      * no Trash folder. Drafts and Outbox mail are removed from the phone. A Sent copy that is only
      * on the phone may have a twin on the server that is not synced yet, so that one is looked up
-     * and deleted too, or it would come back. Returns what [undoMoves] needs. Nothing is removed from the server for good unless [allowPermanent] is set, which
-     * the screens do only after the user has confirmed it.
+     * and deleted too, or it would come back. Nothing is removed from the server for good unless
+     * [allowPermanent] is set, which the screens do only after the user has confirmed it. Returns
+     * what [undoMoves] needs.
      */
     suspend fun deleteMessages(accountId: String, ids: List<String>, allowPermanent: Boolean): List<MovedMail> = withContext(Dispatchers.IO) {
         folderMutex.withLock {
             draftSyncMutex.withLock {
-                val wanted = ids.toSet()
-                val summaries = wanted.mapNotNull { db.summary(it) }.filter { it.accountId == accountId }
-                if (summaries.isEmpty()) return@withLock emptyList()
+                val summaries = savedMail(accountId, ids)
                 val trashPath = cachedPath(accountId, Folder.Trash)
                 val server = summaries.filter { it.uid != null && !it.folder.isLocalOnly }
                 val sentHere = summaries.filter {
@@ -636,10 +628,18 @@ class MailRepository(
         }
     }
 
+    /**
+     * The saved messages for [ids]. A sync can replace a row while the message is open, for example
+     * a Sent copy. Then nothing may be reported as done, so finding none is an error.
+     */
+    private fun savedMail(accountId: String, ids: List<String>): List<MessageSummary> {
+        val found = ids.distinct().mapNotNull { db.summary(it) }.filter { it.accountId == accountId }
+        if (found.isEmpty()) throw MailException(MailErrorKind.FolderChanged)
+        return found
+    }
+
     private fun moveServerMessages(accountId: String, ids: List<String>, target: Folder): List<MovedMail> {
-        val wanted = ids.toSet()
-        val messages = wanted.mapNotNull { db.summary(it) }
-            .filter { it.accountId == accountId && it.uid != null && !it.folder.isLocalOnly && it.folder != target }
+        val messages = savedMail(accountId, ids).filter { it.uid != null && !it.folder.isLocalOnly && it.folder != target }
         if (messages.isEmpty()) return emptyList()
         val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
         val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
@@ -706,11 +706,17 @@ class MailRepository(
         // Both folders are only searched here, so saved message numbers do not matter.
         imap.select(target)
         imap.move(items.map { newestCopy(imap, it.messageId) ?: throw MailException(MailErrorKind.Protocol) }, source)
-        imap.select(source)
-        for (item in items) {
-            // Not found yet on a slow server: the next sync lists it with its new number.
-            val uid = newestCopy(imap, item.messageId) ?: continue
-            db.restoreRow(item.row, messageId(accountId, from, uid), uid)
+        // The mail is back. If its new number cannot be read now, the next sync finds it.
+        val uids = try {
+            imap.select(source)
+            items.map { newestCopy(imap, it.messageId) }
+        } catch (_: Exception) {
+            return
+        }
+        for ((item, uid) in items.zip(uids)) {
+            if (uid == null) continue
+            // The row can have been starred or read since it was put back.
+            db.restoreRow(db.savedRow(item.row.id) ?: item.row, messageId(accountId, from, uid), uid)
             if (from == Folder.Inbox) {
                 // Mail that is put back must not be announced as new.
                 val key = "highest_uid_$accountId"
@@ -863,7 +869,8 @@ class MailRepository(
 
     private fun finishSends(accountId: String) {
         for (record in journal.entries(accountId)) {
-            val account = db.account(accountId) ?: return
+            // Signed out while the message was on its way: there is nothing to move it to.
+            val account = db.account(accountId) ?: return journal.clear(accountId)
             val draft = db.localDraft(accountId, record.draftId, Folder.Outbox) ?: db.localDraft(accountId, record.draftId)
             if (draft != null) {
                 val to = Addresses.parseUserList(draft.seed.to).orEmpty()

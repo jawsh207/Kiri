@@ -4,7 +4,6 @@ import app.kiri.email.data.Account
 import app.kiri.email.data.TlsMode
 import java.io.BufferedInputStream
 import java.io.Closeable
-import java.io.InputStream
 import java.io.OutputStream
 import java.net.Socket
 import java.util.Locale
