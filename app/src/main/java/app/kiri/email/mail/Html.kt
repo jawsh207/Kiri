@@ -153,7 +153,9 @@ object HtmlSanitizer {
             override fun head(node: Node, depth: Int) {
                 if (node is TextNode) {
                     // Line ends in the source are only spaces. The real ones come from the tags.
-                    out.append(node.wholeText.replace(WHITESPACE, " "))
+                    val text = node.wholeText.replace(WHITESPACE, " ")
+                    // The space between two blocks is not text, and would leave an empty line.
+                    if (text.isNotBlank() || (out.isNotEmpty() && !out.endsWith("\n"))) out.append(text)
                 } else if (node is Element) {
                     val name = node.normalName()
                     if (name == "br") out.append('\n') else if (node.isBlock && name != "td" && name != "th") breakLine()
@@ -164,7 +166,7 @@ object HtmlSanitizer {
             override fun tail(node: Node, depth: Int) {
                 if (node !is Element) return
                 when (node.normalName()) {
-                    "td", "th" -> out.append(' ')
+                    "td", "th" -> if (!out.endsWith("\n")) out.append(' ')
                     "p", "h1", "h2", "h3", "h4", "h5", "h6" -> { breakLine(); out.append('\n') }
                     else -> if (node.isBlock) breakLine()
                 }

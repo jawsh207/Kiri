@@ -442,7 +442,8 @@ object MimeParser {
     private fun addPicture(acc: Accumulator, type: String, headers: Map<String, List<String>>, body: ByteArray): Boolean {
         val id = headers["content-id"]?.firstOrNull()?.trim()?.trim('<', '>').orEmpty()
         if (id.isEmpty() || type !in HtmlSanitizer.PICTURE_TYPES) return false
-        if (!Regex("src\\s*=\\s*[\"']?cid:" + Regex.escape(id), RegexOption.IGNORE_CASE).containsMatchIn(acc.rawHtml)) return false
+        // The ID has to match exactly, because the HTML is given its pictures by that ID.
+        if (!Regex("(?i:src\\s*=\\s*[\"']?\\s*cid:)" + Regex.escape(id)).containsMatchIn(acc.rawHtml)) return false
         val bytes = decodeFile(headers, body)
         if (bytes.isEmpty() || acc.pictureBytes + bytes.size > MAX_PICTURE_BYTES) return false
         acc.pictureBytes += bytes.size
