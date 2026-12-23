@@ -49,6 +49,7 @@ object MimeParser {
     const val MAX_DEPTH = 8
     const val MAX_PARTS = 64
     const val MAX_PART_BYTES = 4 * 1024 * 1024
+    const val MAX_PICTURE_BYTES = 1024 * 1024
     const val MAX_TEXT_CHARS = 1_000_000
     const val MAX_PREVIEW_CHARS = 160
     const val ENCRYPTED_NOTICE = "This message is encrypted. Kiri cannot read it yet."
@@ -77,11 +78,12 @@ object MimeParser {
         if (split.bodyBytes.isNotEmpty()) walk(raw, acc, 0)
         val unsupported = acc.unsupported
         var text = sanitizePlainText(acc.plain).trim()
-        val html = acc.html
-        if (text.isEmpty() && html.isNotEmpty()) text = collapse(HtmlSanitizer.toPlainText(html)).take(MAX_TEXT_CHARS)
+        val clean = HtmlSanitizer.sanitize(acc.rawHtml, acc.pictures)
+        val html = clean.html
+        if (text.isEmpty() && html.isNotEmpty()) text = HtmlSanitizer.toPlainText(html).take(MAX_TEXT_CHARS)
         if (text.isEmpty() && html.isEmpty() && unsupported != null) text = unsupported
         val preview = collapse(text).take(MAX_PREVIEW_CHARS)
-        return ParsedMessage(headers, ParsedContent(text, html, unsupported, preview, acc.images, acc.attachments))
+        return ParsedMessage(headers, ParsedContent(text, html, unsupported, preview, clean.images, acc.attachments))
     }
 
     /** The decoded bytes of the attachment at [index] in the list that [parse] gives, or null. */
@@ -269,7 +271,8 @@ object MimeParser {
         val date = parseHeaderDate(first("date"))
         return ParsedHeaders(
             subject = cleanHeaderText(first("subject")),
-            fromName = from?.name.orEmpty(),
+            // A From that is no address at all is still better than "Unknown sender".
+            fromName = if (from != null) from.name else cleanHeaderText(first("from")).take(200),
             fromAddress = from?.address.orEmpty(),
             to = Addresses.formatList(to),
             cc = Addresses.formatList(cc),
@@ -321,12 +324,13 @@ object MimeParser {
         val attachments = mutableListOf<Attachment>()
         var wantedBytes: ByteArray? = null
         var plain: String = ""
-        var html: String = ""
         var unsupported: String? = null
-        var images: List<RemoteImage> = emptyList()
         var parts: Int = 0
-        /** The HTML before cleaning, to see which pictures it uses. */
+        /** The HTML before cleaning. It is cleaned last, when the pictures it shows are known. */
         var rawHtml: String = ""
+        /** Pictures sent with the message and shown in its HTML: Content-ID to data address. */
+        val pictures = mutableMapOf<String, String>()
+        var pictureBytes = 0
     }
 
     private data class ContentType(val type: String, val params: Map<String, String>)
@@ -400,13 +404,10 @@ object MimeParser {
             return
         }
         val isText = contentType.type == "text/plain" || contentType.type == "text/html"
-        val hasText = acc.plain.isNotBlank() || acc.html.isNotBlank()
-        // A picture that the HTML shows in place, such as a logo in a signature, is not a file.
-        val contentId = headers["content-id"]?.firstOrNull()?.trim()?.trim('<', '>').orEmpty()
-        val isInlinePicture = contentType.type.startsWith("image/") && contentId.isNotEmpty() && acc.rawHtml.contains("cid:$contentId")
+        val hasText = acc.plain.isNotBlank() || acc.rawHtml.isNotBlank()
+        if (addPicture(acc, contentType.type, headers, split.bodyBytes)) return
         val isFile = when {
             isText -> hasText && fileName.isNotEmpty()
-            isInlinePicture -> false
             fileName.isNotEmpty() || contentType.type == "text/calendar" -> true
             // Other nameless text is another form of the message, such as the AMP version.
             else -> !contentType.type.startsWith("text/")
@@ -428,30 +429,37 @@ object MimeParser {
                 if (text.isNotBlank()) acc.plain = text.take(MAX_TEXT_CHARS)
             }
             "text/html" -> {
-                if (acc.html.isNotBlank()) return
-                val rawHtml = decodeBody(split.bodyBytes, headers, charset)
-                if (rawHtml.isNotBlank()) {
-                    acc.rawHtml = rawHtml
-                    val clean = HtmlSanitizer.sanitize(rawHtml)
-                    if (clean.images.isNotEmpty()) acc.images = clean.images
-                    if (clean.html.isNotBlank()) acc.html = clean.html
-                }
+                if (acc.rawHtml.isBlank()) acc.rawHtml = decodeBody(split.bodyBytes, headers, charset)
             }
             else -> Unit
         }
     }
 
+    /**
+     * Keeps a picture that the HTML shows in place, such as a pasted screenshot. False when it is
+     * not one, or when it is too big to store inside the HTML; it is then listed as a file.
+     */
+    private fun addPicture(acc: Accumulator, type: String, headers: Map<String, List<String>>, body: ByteArray): Boolean {
+        val id = headers["content-id"]?.firstOrNull()?.trim()?.trim('<', '>').orEmpty()
+        if (id.isEmpty() || type !in HtmlSanitizer.PICTURE_TYPES) return false
+        if (!Regex("src\\s*=\\s*[\"']?cid:" + Regex.escape(id), RegexOption.IGNORE_CASE).containsMatchIn(acc.rawHtml)) return false
+        val bytes = decodeFile(headers, body)
+        if (bytes.isEmpty() || acc.pictureBytes + bytes.size > MAX_PICTURE_BYTES) return false
+        acc.pictureBytes += bytes.size
+        acc.pictures[id] = "data:$type;base64," + Base64.getEncoder().encodeToString(bytes)
+        return true
+    }
+
+    private fun decodeFile(headers: Map<String, List<String>>, body: ByteArray): ByteArray = when (transferEncoding(headers)) {
+        "base64" -> decodeBase64Body(String(body, Charsets.ISO_8859_1))
+        "quoted-printable" -> decodeQuotedPrintable(body, body.size)
+        else -> body
+    }
+
     private fun addAttachment(acc: Accumulator, name: String, type: String, headers: Map<String, List<String>>, body: ByteArray) {
-        val encoding = transferEncoding(headers)
-        if (acc.attachments.size == acc.wanted) {
-            acc.wantedBytes = when (encoding) {
-                "base64" -> decodeBase64Body(String(body, Charsets.ISO_8859_1))
-                "quoted-printable" -> decodeQuotedPrintable(body, body.size)
-                else -> body
-            }
-        }
+        if (acc.attachments.size == acc.wanted) acc.wantedBytes = decodeFile(headers, body)
         // Every four base64 characters stand for three bytes. That is close enough to show.
-        val size = if (encoding == "base64") body.count { it > 32 } * 3L / 4 else body.size.toLong()
+        val size = if (transferEncoding(headers) == "base64") body.count { it > 32 } * 3L / 4 else body.size.toLong()
         acc.attachments += Attachments.create(name, type, size)
     }
 

@@ -22,7 +22,7 @@ Google service: no Google sign-in, no Firebase, no push service.
 | Add account | Email, app password, display name, IMAP and SMTP servers; checks both sign-ins | `ui/setup/SetupScreen.kt` |
 | Inbox, Starred and Folders | Search pill (with settings) and search field, grouped message cards, pull to refresh, New message button, searchable folder list with unread counts and pins, multi-select actions | `ui/home/HomeScreen.kt` |
 | Message | Subject, sender, recipients, date, attachments, cleaned body, Star, Mark as unread, Reply, Reply all, Archive, Move and Delete | `ui/message/MessageScreen.kt` |
-| Compose | To, Cc, Bcc, subject, body; Send; discard check | `ui/compose/ComposeScreen.kt` |
+| Compose | To, Cc, Bcc, subject, body; Send; saves by itself | `ui/compose/ComposeScreen.kt` |
 | Settings | Account, sign out, WorkManager sync choices, notifications, last sync, app lock, Security details card, version and license | `ui/settings/SettingsScreen.kt` |
 | Security details | One card with Encrypted storage, Safe HTML view and Secure connections | `ui/settings/SecurityDetailsScreen.kt` |
 | License | Apache 2.0 license and third-party notices, read from assets | `ui/settings/LicenseScreen.kt` |
@@ -91,7 +91,7 @@ rotation or a theme change does not lock the app.
 ## Sync and background work
 
 A sync opens a TLS connection, selects one folder and asks for the newest 200 UIDs by position,
-so the size of the mailbox does not matter. Older saved rows are checked by UID. Headers, flags, size and server date are fetched in one request per 40 messages. Rows for
+so the size of the mailbox does not matter. For older saved rows it asks only for the flags: a row without an answer has left the folder. Headers, flags, size and server date are fetched in one request per 40 messages. Rows for
 messages that left the folder are removed. If the server says the mailbox's UIDVALIDITY value
 changed, the local folder copy is cleared first because old UIDs now mean different messages.
 Kiri reads every mailbox from IMAP LIST. Special-use flags, with common English names as a
@@ -104,7 +104,8 @@ while another sync is busy as soon as the first sync ends.
 Sent syncs like the other folders. The copy Kiri keeps when it sends a message is replaced by the
 server's copy once that appears. Before Kiri adds a copy to the server's Sent folder, it checks
 whether the provider has already done so. Opening the Folders tab asks the server for the unread
-count of Archive, Spam and up to 60 folders in total. A server folder that itself lists starred
+count of Archive, Spam and up to 60 folders in total. Gmail's All Mail, which Kiri shows as Archive,
+has no count because it repeats the Inbox. A server folder that itself lists starred
 mail is hidden, because the Starred tab shows the same.
 
 After headers are saved, Kiri fetches full bodies for up to 25 recent messages under 1.5 MB
@@ -113,7 +114,8 @@ fetched when you open them; anything over 8 MB is refused with a short notice.
 
 Background sync is a single periodic WorkManager job named `kiri-inbox-sync`, about every
 15 minutes, with a network rule (any connection, or unmetered only). WorkManager uses Android's
-JobScheduler, so there is no push service, no always-on connection and no UnifiedPush. The
+JobScheduler, so there is no push service, no always-on connection and no UnifiedPush. Coming back to
+Kiri shows what the job found, and syncs again if the last sync was over a minute ago. The
 first sync after adding an account only sets a baseline, so old mail does not cause a
 notification. Later syncs notify only when unread mail arrived with a UID above the highest one
 seen before, and you turned notifications on.
@@ -129,7 +131,8 @@ Indic scripts and emoji need are kept.
 
 Attachments are only listed: name, type and size are stored, not the file. Their names are cleaned
 so they cannot point to another folder or hide their real ending. Pictures that the HTML shows in
-place are not listed. Save downloads the message again, takes the file out and writes it to
+place, such as a pasted screenshot, are stored inside the cleaned HTML, up to 1 MB per message. Bigger
+ones, and types other than PNG, JPEG, GIF and WebP, are listed as files instead. Save downloads the message again, takes the file out and writes it to
 Downloads through Android's media store, which needs no permission. Kiri does not use the system's
 save screen, because opening another screen would lock Kiri when app lock is on. A saved file is no
 longer encrypted by Kiri.
@@ -177,7 +180,8 @@ Star, unstar, read and unread change the phone first and leave a note (`star_pen
 `seen_pending`). Kiri then tells the server. If that fails, the note stays, the next sync does not
 overwrite the change, and Kiri tries again. Starred is not a folder on the server but a view of
 starred mail from all folders except Spam and Trash. Each sync also asks for starred mail older
-than the newest 200. Gmail keeps every message in All Mail as well, so a message that is also in
+than the newest 200. Opening the Starred tab does not sync whole folders: it asks the Inbox, Archive
+and folders with stars only for starred mail. Gmail keeps every message in All Mail as well, so a message that is also in
 another folder shows once.
 
 After an action succeeds, the affected local rows are removed and the list reloads; the target
@@ -200,7 +204,7 @@ addresses go only to the SMTP envelope (`RCPT TO`), never into the message heade
 start with a dot are doubled for SMTP DATA.
 
 Compose saves local drafts in the Drafts folder (no server UID) after a short pause and on
-Back. Tapping a local draft opens it in Compose with To, Cc, Bcc, Subject, Body and reply
+Back. It also saves at once when Kiri leaves the screen, before app lock closes the database. Tapping a local draft opens it in Compose with To, Cc, Bcc, Subject, Body and reply
 headers. Each local draft also has a copy in the server Drafts folder. Kiri appends it with
 `(\Draft \Seen)` and stores the server UID from APPENDUID (or from
 `UID SEARCH HEADER Message-ID` when APPENDUID is missing). When the draft changes, Kiri
@@ -228,7 +232,8 @@ read the mail or the password, so the message waits until you unlock Kiri.
 When a try fails, the reason decides what happens (`data/Outbox.kt`). Without a connection the
 message waits as long as it takes. If the server answers "try later", Kiri keeps trying for two
 days. For anything else, such as a refused address or password, it stops, marks the message
-**Not sent** and shows a dot on the Folders tab. Opening the message shows the reason, with Send
+**Not sent** and shows a dot on the Folders tab. If that happens in the background, a private
+notification says so. Kiri asks for the notification permission when a message first has to wait. Opening the message shows the reason, with Send
 now, Edit and Delete. Edit moves it back to Drafts, so it cannot go out while you change it. A
 message that is being sent cannot be edited or deleted.
 
@@ -274,7 +279,7 @@ again.
 | --- | --- |
 | Internet | IMAP and SMTP connections |
 | Network state | WorkManager waits for the network type you choose |
-| Notifications | Optional; asked only when you turn on new-mail notifications |
+| Notifications | Optional; asked when you turn on new-mail notifications or when a message first has to wait |
 | Biometric | Install-time permission for the app lock screen lock/fingerprint prompt; gives no access to biometric data |
 | Hide overlay windows | Install-time permission; hides other apps' overlay windows while Kiri is open |
 | Wake lock, receive boot completed, foreground service | Added by the WorkManager library, not by Kiri's own code, so a scheduled sync can run and be rescheduled after a reboot |

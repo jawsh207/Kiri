@@ -804,12 +804,15 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         return out
     }
 
-    /** Removes stars the server no longer has from [uids], unless one was just set here. */
+    /** Takes over a flag from the server for [uids], unless it was just changed here. */
     @Synchronized
-    fun clearStars(accountId: String, folder: Folder, uids: List<Long>) {
+    fun applyServerFlag(accountId: String, folder: Folder, flag: MailFlag, on: Boolean, uids: Collection<Long>) {
+        val (column, pending) = flagColumns(flag)
+        val value = if (on) 1 else 0
         for (chunk in uids.chunked(500)) {
             db.execSQL(
-                "UPDATE messages SET starred = 0 WHERE account_id = ? AND folder = ? AND star_pending = 0 AND uid IN (${chunk.joinToString(",")})",
+                "UPDATE messages SET $column = $value WHERE account_id = ? AND folder = ? AND $column != $value " +
+                    "AND $pending = 0 AND uid IN (${chunk.joinToString(",")})",
                 arrayOf<Any?>(accountId, folder.key),
             )
         }

@@ -8,6 +8,15 @@ import org.junit.Test
 import java.util.Base64
 
 class MimeParserTest {
+    @Test
+    fun unusualSendersAreStillNamed() {
+        fun from(value: String) = MimeParser.parseHeaders("From: $value\r\n\r\n".toByteArray(Charsets.UTF_8)).let { it.fromName to it.fromAddress }
+        assertEquals("Cron" to "root@server", from("Cron <root@server>"))
+        assertEquals("J\u00f6rg" to "j\u00f6rg@ex\u00e4mple.de", from("J\u00f6rg <j\u00f6rg@ex\u00e4mple.de>"))
+        assertEquals("Build robot" to "", from("Build robot"))
+        assertEquals("Kiri must not try to send to them", null, Addresses.parseUserList("root@server"))
+    }
+
     private fun raw(vararg lines: String): ByteArray = lines.joinToString("\r\n").toByteArray(Charsets.UTF_8)
 
     @Test
@@ -106,7 +115,7 @@ class MimeParserTest {
             "<p>Hello <b>there</b></p><p>Second line</p>",
         )
         val parsed = MimeParser.parse(message)
-        assertEquals("Hello there Second line", parsed.content.text)
+        assertEquals("Hello there\n\nSecond line", parsed.content.text)
         assertTrue(parsed.content.html.isNotBlank())
     }
 

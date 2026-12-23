@@ -160,7 +160,7 @@ class SmtpClientTest {
             val account = TestTls.account("localhost", server.port, TlsMode.Implicit, smtp = true)
             SmtpClient(account, password, TestTls.sockets()).use { smtp ->
                 smtp.connect()
-                expectKind(MailErrorKind.Protocol) {
+                expectKind(MailErrorKind.RecipientRefused) {
                     smtp.sendMessage(
                         "Subject: x\r\n\r\nHi\r\n".toByteArray(),
                         account.email,

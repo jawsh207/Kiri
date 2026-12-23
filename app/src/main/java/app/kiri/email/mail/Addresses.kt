@@ -30,13 +30,14 @@ object Addresses {
 
     /**
      * Parses a header such as `"Doe, Jane" <jane@example.com>, bob@example.com`.
-     * Group syntax (`Team: a@b, c@d;`) is accepted. Bad items are skipped.
+     * Group syntax (`Team: a@b, c@d;`) is accepted. Bad items are skipped, but addresses that
+     * exist and that Kiri cannot send to, such as `root@server` or `jörg@example.de`, are kept.
      */
     fun parseList(value: String): List<MailAddress> {
         if (value.isBlank()) return emptyList()
         val items = splitTopLevel(value, separators = ",;", dropGroupLabels = true)
         val out = mutableListOf<MailAddress>()
-        for (item in items) parseItem(item)?.let(out::add)
+        for (item in items) parseItem(item, ::isReadable)?.let(out::add)
         return out
     }
 
@@ -50,7 +51,7 @@ object Addresses {
         val out = mutableListOf<MailAddress>()
         for (item in items) {
             if (item.isBlank()) continue
-            val parsed = parseItem(item) ?: return null
+            val parsed = parseItem(item, ::isValid) ?: return null
             out += parsed
         }
         return out
@@ -62,7 +63,13 @@ object Addresses {
     /** Plain addresses only, with duplicates removed in order. */
     fun plainList(list: List<MailAddress>): List<String> = list.map { it.address }.distinct()
 
-    private fun parseItem(raw: String): MailAddress? {
+    private fun isReadable(address: String): Boolean {
+        val at = address.lastIndexOf('@')
+        return at > 0 && at < address.lastIndex && address.length <= 254 &&
+            address.none { it.isWhitespace() || it.isISOControl() || it in "<>\"" || MimeParser.isHiddenFormat(it) }
+    }
+
+    private fun parseItem(raw: String, accept: (String) -> Boolean): MailAddress? {
         var item = stripComments(raw).trim()
         if (item.isEmpty()) return null
         // "Name" <address> or Name <address>
@@ -73,13 +80,13 @@ object Addresses {
                 name = unquote(name.substring(1, name.length - 1))
             }
             val address = item.substring(angle + 1, item.length - 1).trim()
-            if (!isValid(address)) return null
+            if (!accept(address)) return null
             return MailAddress(cleanName(name), address)
         }
         // A bare address, possibly wrapped in quotes or angle brackets.
         if (item.length >= 2 && item.startsWith("\"") && item.endsWith("\"")) item = item.substring(1, item.length - 1)
         if (item.startsWith("<") && item.endsWith(">")) item = item.substring(1, item.length - 1).trim()
-        if (!isValid(item)) return null
+        if (!accept(item)) return null
         return MailAddress("", item)
     }
 

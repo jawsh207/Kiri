@@ -79,33 +79,20 @@ fun ComposeScreen(
     val leaving by compose.leaving
     val sent by compose.sent
     val closed by compose.closed
-    // One stable key for this draft, so autosave, Back and Send always update the same row.
-    val draftKey = compose.draftKey
     var hasDraft by compose.hasDraft
 
     LaunchedEffect(sent) { if (sent) onSent() }
     LaunchedEffect(closed) { if (closed) onBack() }
 
-    fun hasContent(): Boolean = to.isNotBlank() || cc.isNotBlank() || bcc.isNotBlank() || subject.isNotBlank() || body.isNotBlank()
-    fun seedForSave(): ComposeSeed = ComposeSeed(
-        to = to,
-        cc = cc,
-        bcc = bcc,
-        subject = subject.replace('\n', ' '),
-        body = body,
-        inReplyTo = seed.inReplyTo,
-        references = seed.references,
-        draftId = draftKey,
-    )
-
-    val dirty = to != seed.to || cc != seed.cc || bcc != seed.bcc || subject != seed.subject || body != seed.body
+    // Compared with what is saved, not with the start: undoing a change must be saved as well.
+    val dirty = compose.current() != compose.saved.value
     val requestBack: () -> Unit = {
         if (!sending && !leaving && !sent && !closed) {
             // A saved new draft cleared back to empty is not dirty, but must still be removed.
-            if (!dirty && !(hasDraft && !hasContent())) {
+            if (!dirty && !(hasDraft && !compose.hasContent())) {
                 onBack()
             } else {
-                viewModel.leaveCompose(compose, seedForSave(), hasContent())
+                viewModel.leaveCompose(compose)
             }
         }
     }
@@ -115,14 +102,15 @@ fun ComposeScreen(
     // Save as the user types, after a short pause. Empty drafts are removed instead.
     LaunchedEffect(to, cc, bcc, subject, body, sending, leaving, sent, closed) {
         if (sending || leaving || sent || closed) return@LaunchedEffect
-        val needsDelete = !hasContent() && hasDraft
+        val needsDelete = !compose.hasContent() && hasDraft
         if (!dirty && !needsDelete) return@LaunchedEffect
         delay(900)
-        if (hasContent()) {
-            if (dirty) viewModel.saveDraft(draftKey, seedForSave()).onSuccess { hasDraft = true }
+        if (compose.hasContent()) {
+            if (dirty) viewModel.saveDraft(compose)
         } else if (hasDraft) {
-            viewModel.deleteDraft(draftKey)
+            viewModel.deleteDraft(compose.draftKey)
             hasDraft = false
+            compose.saved.value = compose.current()
         }
     }
 
@@ -140,7 +128,7 @@ fun ComposeScreen(
             return
         }
         error = null
-        viewModel.sendCompose(compose, seedForSave())
+        viewModel.sendCompose(compose)
     }
 
     Scaffold(

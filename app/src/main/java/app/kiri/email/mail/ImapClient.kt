@@ -181,6 +181,19 @@ class ImapClient(
         return out
     }
 
+    /** The current flags of [uids], in upper case. A message that is missing from the answer is gone. */
+    fun fetchFlags(uids: Collection<Long>): Map<Long, Set<String>> {
+        val out = HashMap<Long, Set<String>>()
+        for (chunk in uids.chunked(500)) {
+            for (line in command("UID FETCH ${chunk.joinToString(",")} (UID FLAGS)").untagged) {
+                if (!line.text.contains("FLAGS", ignoreCase = true)) continue
+                val meta = ImapWire.parseFetchMeta(line.text) ?: continue
+                out[meta.uid] = meta.flags
+            }
+        }
+        return out
+    }
+
     /** Fetches full raw messages without marking them as read. The caller caps total size. */
     fun fetchBodies(uids: List<Long>): List<FetchedBody> {
         if (uids.isEmpty()) return emptyList()

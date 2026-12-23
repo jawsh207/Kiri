@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.util.Log
 import android.net.Uri
+import android.os.SystemClock
 import androidx.annotation.PluralsRes
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -49,6 +50,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import javax.crypto.Cipher
 
@@ -80,7 +82,7 @@ data class KiriUiState(
  * Editable fields of one compose screen. They live in the view model so a rotation keeps the
  * message being written, but stay in memory only and are never written to saved state.
  */
-class ComposeUiState(seed: ComposeSeed) {
+class ComposeUiState(private val seed: ComposeSeed) {
     val to = mutableStateOf(seed.to)
     val cc = mutableStateOf(seed.cc)
     val bcc = mutableStateOf(seed.bcc)
@@ -94,6 +96,23 @@ class ComposeUiState(seed: ComposeSeed) {
     val closed = mutableStateOf(false)
     val hasDraft = mutableStateOf(seed.draftId != null)
     val draftKey: String = seed.draftId ?: java.util.UUID.randomUUID().toString()
+
+    /** What the saved draft holds, or for a new message what it started with. */
+    val saved = mutableStateOf(current())
+
+    /** The fields as they are now, ready to save. */
+    fun current(): ComposeSeed = ComposeSeed(
+        to = to.value,
+        cc = cc.value,
+        bcc = bcc.value,
+        subject = subject.value.replace('\n', ' '),
+        body = body.value,
+        inReplyTo = seed.inReplyTo,
+        references = seed.references,
+        draftId = draftKey,
+    )
+
+    fun hasContent(): Boolean = listOf(to, cc, bcc, subject, body).any { it.value.isNotBlank() }
 }
 
 /** One archive, delete or move that is on its way to the server. */
@@ -102,8 +121,11 @@ class MailMove(val ids: List<String>, val result: Deferred<Result<List<MovedMail
     var undone = false
 }
 
-/** A short message at the bottom of the screen. With [undo] it offers to move that mail back. */
-data class Notice(val text: String, val undo: MailMove? = null)
+/**
+ * A short message at the bottom of the screen. With [undo] it offers to move that mail back.
+ * [sendsLater] marks a message that waits, which is when a notification can become useful.
+ */
+data class Notice(val text: String, val undo: MailMove? = null, val sendsLater: Boolean = false)
 
 /** Where saving one attachment stands. [uri] is set once the file is in Downloads. */
 data class AttachmentSave(val uri: Uri? = null)
@@ -131,7 +153,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     private var signingOutAccountId: String? = null
     private var syncJob: Job? = null
     private var syncGeneration = 0
-    private var outboxFollowJob: Job? = null
+    private var followJob: Job? = null
     private var folderInfoJob: Job? = null
     private var draftUploadJob: Job? = null
     private var pendingDraftUpload: Pair<String, String>? = null
@@ -155,6 +177,31 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var lastSyncAt = 0L
+
+    /**
+     * Saves the open draft right away, without the usual pause after typing. It runs when Kiri
+     * leaves the screen. App lock closes the database then, so this has to wait for the write;
+     * it is one small local row.
+     */
+    fun saveOpenDraft() {
+        val compose = composeState ?: return
+        val account = _ui.value.account ?: return
+        val now = compose.current()
+        if (compose.sent.value || compose.closed.value || !compose.hasContent() || now == compose.saved.value) return
+        runCatching { runBlocking { container.repository.saveDraft(account.id, compose.draftKey, now) } }.onSuccess {
+            compose.saved.value = now
+            compose.hasDraft.value = true
+        }
+    }
+
+    /** Kiri is on screen again: shows what the background job found, and syncs if it was a while. */
+    fun onReturn() {
+        if (_ui.value.account == null) return
+        dataScope.launch { loadMessages() }
+        if (SystemClock.elapsedRealtime() - lastSyncAt > RESYNC_AFTER_MS) refresh()
+    }
+
     fun composeUiState(seed: ComposeSeed): ComposeUiState {
         val current = composeState
         if (current != null && composeSeed === seed) return current
@@ -172,12 +219,14 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        container.onLeaveScreen = null
         runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
         dataScope.cancel()
         super.onCleared()
     }
 
     init {
+        container.onLeaveScreen = ::saveOpenDraft
         // Without this the background job still sends the Outbox, only later.
         runCatching { connectivity.registerDefaultNetworkCallback(networkCallback) }
         // Settings arrive as they change. WorkManager is updated only when a sync choice changes.
@@ -261,7 +310,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             _ui.update { it.copy(booting = false, bootError = null, account = account, folders = folders) }
             if (account != null) {
                 SyncScheduler.schedule(app, _ui.value.settings)
-                followOutbox()
+                followChanges()
                 refresh()
                 flushOutbox(tell = false)
                 loadMessages()
@@ -329,6 +378,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             if (activeSyncFolder != folder) pendingSync = accountId to folder
             return
         }
+        lastSyncAt = SystemClock.elapsedRealtime()
         val generation = ++syncGeneration
         syncingNow = true
         activeSyncFolder = folder
@@ -476,7 +526,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                 clearComposeUiState()
                 hidden = emptySet()
                 SyncScheduler.schedule(app, _ui.value.settings)
-                followOutbox()
+                followChanges()
                 refresh()
                 loadMessages()
             } catch (error: CancellationException) {
@@ -570,13 +620,17 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Saves or updates a local draft, then uploads it in the background. */
-    suspend fun saveDraft(draftId: String, seed: ComposeSeed): Result<String> {
+    suspend fun saveDraft(compose: ComposeUiState): Result<Unit> {
+        val seed = compose.current()
+        val draftId = compose.draftKey
         val account = _ui.value.account ?: return Result.failure(MailException(MailErrorKind.NotConfigured))
         return try {
-            val id = container.repository.saveDraft(account.id, draftId, seed)
+            container.repository.saveDraft(account.id, draftId, seed)
+            compose.saved.value = seed
+            compose.hasDraft.value = true
             loadMessages()
             scheduleDraftUpload(account.id, draftId)
-            Result.success(id)
+            Result.success(Unit)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -618,13 +672,13 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Puts the message in the Outbox, which closes the compose screen, and starts sending it. */
-    fun sendCompose(compose: ComposeUiState, seed: ComposeSeed) {
+    fun sendCompose(compose: ComposeUiState) {
         if (compose.sending.value || compose.sent.value) return
         val account = _ui.value.account ?: return
         compose.sending.value = true
         compose.error.value = null
         dataScope.launch {
-            attempt { container.repository.queueMessage(account.id, compose.draftKey, seed) }
+            attempt { container.repository.queueMessage(account.id, compose.draftKey, compose.current()) }
                 .onSuccess {
                     compose.hasDraft.value = false
                     compose.sending.value = false
@@ -638,10 +692,10 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Keeps the lists current while messages leave the Outbox, also from the background job. */
-    private fun followOutbox() {
-        outboxFollowJob?.cancel()
-        outboxFollowJob = dataScope.launch { container.repository.outboxChanges.drop(1).collect { loadMessages() } }
+    /** Keeps the lists current when messages leave the Outbox or the background job finds mail. */
+    private fun followChanges() {
+        followJob?.cancel()
+        followJob = dataScope.launch { container.repository.changes.drop(1).collect { loadMessages() } }
     }
 
     /**
@@ -667,7 +721,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                 // Already shown when the server took the message.
                 result.sent > 0 -> return@launch
                 else -> null
-            }?.let { Notice(app.getString(it)) }
+            }?.let { Notice(app.getString(it), sendsLater = it == R.string.message_waiting) }
         }
     }
 
@@ -747,15 +801,14 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Saves or removes the draft and closes the composer, without being stopped by rotation. */
-    fun leaveCompose(compose: ComposeUiState, seedForSave: ComposeSeed, hasContent: Boolean) {
+    fun leaveCompose(compose: ComposeUiState) {
         if (compose.sending.value || compose.leaving.value || compose.sent.value || compose.closed.value) return
         if (_ui.value.account == null) return
         compose.leaving.value = true
         dataScope.launch {
-            if (hasContent) {
-                val result = saveDraft(compose.draftKey, seedForSave)
+            if (compose.hasContent()) {
+                val result = saveDraft(compose)
                 result.onSuccess {
-                    compose.hasDraft.value = true
                     compose.leaving.value = false
                     compose.closed.value = true
                 }.onFailure { error ->
@@ -875,5 +928,10 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         } catch (_: Exception) {
             false
         }
+    }
+
+    private companion object {
+        /** A return sooner than this after a sync shows saved mail only. */
+        const val RESYNC_AFTER_MS = 60_000L
     }
 }

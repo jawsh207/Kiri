@@ -40,11 +40,30 @@ class AttachmentsTest {
     }
 
     @Test
-    fun picturesShownInTheHtmlAreNotListed() {
-        val html = "Content-Type: text/html\r\n\r\n<p>Hi<img src=\"cid:logo@x\"></p>"
-        val logo = file("Content-Type: image/png; name=logo.png\r\nContent-ID: <logo@x>\r\nContent-Disposition: inline")
-        val photo = file("Content-Type: image/jpeg; name=photo.jpg\r\nContent-ID: <photo@x>\r\nContent-Disposition: inline")
-        assertEquals(listOf("photo.jpg"), list(mixed(html, logo, photo)).map { it.name })
+    fun picturesInTheHtmlAreShownAndOthersListed() {
+        val html = "Content-Type: text/html\r\n\r\n<p>Hi<img src=\"cid:logo@x\"><img src='cid:big@x'></p>"
+        fun picture(name: String, type: String, bytes: ByteArray) =
+            file("Content-Type: $type; name=$name\r\nContent-ID: <${name.substringBefore('.')}@x>\r\nContent-Disposition: inline", bytes)
+        val content = MimeParser.parse(
+            mixed(
+                html,
+                picture("logo.png", "image/png", byteArrayOf(1, 2, 3)),
+                picture("photo.jpg", "image/jpeg", pdf),
+                picture("big.png", "image/png", ByteArray(MimeParser.MAX_PICTURE_BYTES + 1)),
+            ),
+        ).content
+        assertTrue(content.html.contains("src=\"data:image/png;base64,AQID\""))
+        assertEquals("Too big or not used in the text: listed, never dropped", listOf("photo.jpg", "big.png"), content.attachments.map { it.name })
+        assertTrue("Kiri's own pictures need no tap", content.images.isEmpty())
+    }
+
+    @Test
+    fun onlyPlainPictureTypesAreShown() {
+        val html = "Content-Type: text/html\r\n\r\n<img src=\"cid:a@x\"><img src=\"data:image/png;base64,AQID\">"
+        val svg = file("Content-Type: image/svg+xml; name=a.svg\r\nContent-ID: <a@x>")
+        val content = MimeParser.parse(mixed(html, svg)).content
+        assertTrue(!content.html.contains("<img"))
+        assertEquals(listOf("a.svg"), content.attachments.map { it.name })
     }
 
     @Test

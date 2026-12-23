@@ -107,6 +107,7 @@ private class MailWebView(context: Context) : WebView(context) {
                 val url = req.url?.toString().orEmpty()
                 val scheme = req.url?.scheme?.lowercase()
                 if (req.isForMainFrame && (scheme == "data" || scheme == "about")) return null
+                if (HtmlSanitizer.isOwnPicture(url)) return null
                 if (!HtmlSanitizer.isAllowedImageRequest(req.method.orEmpty(), url, allowImages, allowedUrls)) {
                     return blockedImage()
                 }

@@ -7,7 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
+import androidx.annotation.StringRes
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.work.BackoffPolicy
@@ -46,6 +46,9 @@ class AppContainer(context: Context) {
     val repository: MailRepository by lazy {
         MailRepository(KiriDatabase.get(appContext, secrets), secrets, PrefsSentJournal(appContext))
     }
+
+    /** Work the screens still have to do when Kiri leaves the screen, before app lock closes the store. */
+    var onLeaveScreen: (() -> Unit)? = null
 
     /** Closes the encrypted store so its pages and cached mail leave memory. */
     fun closeDatabase() {
@@ -136,15 +139,17 @@ object SyncScheduler {
     }
 }
 
-/** Posts a private notification that never shows a sender, subject or body. */
+/** Posts private notifications that never show a sender, recipient, subject or body. */
 object MailNotifier {
-    const val CHANNEL_ID = "new_mail"
-    const val NOTIFICATION_ID = 1001
+    private const val NEW_MAIL_CHANNEL = "new_mail"
+    private const val NOT_SENT_CHANNEL = "not_sent"
+    private const val NEW_MAIL_ID = 1001
+    private const val NOT_SENT_ID = 1002
 
-    fun createChannel(context: Context) {
+    fun createChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val channel = NotificationChannel(
-            CHANNEL_ID,
+            NEW_MAIL_CHANNEL,
             context.getString(R.string.notification_channel_name),
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
@@ -152,32 +157,45 @@ object MailNotifier {
             setShowBadge(true)
         }
         manager.createNotificationChannel(channel)
+        manager.createNotificationChannel(
+            NotificationChannel(
+                NOT_SENT_CHANNEL,
+                context.getString(R.string.notification_not_sent_channel),
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ),
+        )
     }
+
+    fun canNotify(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
     fun notifyNewMail(context: Context, count: Int) {
         if (count <= 0) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) return
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        val intent = Intent(context, MainActivity::class.java).apply {
-            action = MainActivity.ACTION_OPEN_INBOX
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pending = PendingIntent.getActivity(
-            context,
-            100,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
         val text = if (count == 1) {
             context.getString(R.string.notification_one)
         } else {
             context.getString(R.string.notification_many, count)
         }
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        show(context, NEW_MAIL_CHANNEL, NEW_MAIL_ID, R.string.notification_title, text, MainActivity.ACTION_OPEN_INBOX)
+    }
+
+    /** The background job gave up on a message, which otherwise only the dot in Folders would tell. */
+    fun notifyNotSent(context: Context) {
+        val text = context.getString(R.string.notification_not_sent_body)
+        show(context, NOT_SENT_CHANNEL, NOT_SENT_ID, R.string.notification_not_sent_title, text, Intent.ACTION_MAIN)
+    }
+
+    private fun show(context: Context, channel: String, id: Int, @StringRes title: Int, text: String, action: String) {
+        if (!canNotify(context)) return
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val intent = Intent(context, MainActivity::class.java).apply {
+            this.action = action
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pending = PendingIntent.getActivity(context, id, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val notification = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(context.getString(R.string.notification_title))
+            .setContentTitle(context.getString(title))
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(pending)
@@ -186,6 +204,6 @@ object MailNotifier {
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setOnlyAlertOnce(true)
             .build()
-        manager.notify(NOTIFICATION_ID, notification)
+        manager.notify(id, notification)
     }
 }

@@ -9,6 +9,12 @@ import org.junit.Test
 
 class HtmlSanitizerTest {
     @Test
+    fun plainTextKeepsLineBreaks() {
+        val html = "<div>Hi Bob,</div><p>See you\nat 5.<br>Bring keys.</p><ul><li>One</li><li>Two</li></ul><table><tr><td>A</td><td>B</td></tr></table>"
+        assertEquals("Hi Bob,\nSee you at 5.\nBring keys.\n\n- One\n- Two\nA B", HtmlSanitizer.toPlainText(html))
+    }
+
+    @Test
     fun textInsideAFormIsKept() {
         val html = HtmlSanitizer.sanitize("<form action='https://x.example/'><p>Your code is 123</p><input name='a'><button>Go</button></form>").html
         assertTrue(html.contains("Your code is 123"))
@@ -211,7 +217,7 @@ class HtmlSanitizerTest {
 
     @Test
     fun convertsCleanHtmlToPlainText() {
-        assertEquals("Hello world Second line", HtmlSanitizer.toPlainText("<p>Hello <b>world</b></p><p>Second line</p>"))
+        assertEquals("Hello world\n\nSecond line", HtmlSanitizer.toPlainText("<p>Hello <b>world</b></p><p>Second line</p>"))
     }
 
     @Test
