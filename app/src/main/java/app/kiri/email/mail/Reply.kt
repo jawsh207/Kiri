@@ -37,7 +37,8 @@ object Reply {
         val cc = if (!all) emptyList() else {
             val pool = if (sentByMe) ccList else toList + ccList
             pool
-                .filter { it.address.isNotBlank() && it.address.lowercase(Locale.US) != me && it.address.lowercase(Locale.US) !in primaryKeys }
+                // An address Kiri cannot send to would block the whole reply.
+                .filter { Addresses.isValid(it.address) && it.address.lowercase(Locale.US) != me && it.address.lowercase(Locale.US) !in primaryKeys }
                 .distinctBy { it.address.lowercase(Locale.US) }
         }
         val subject = if (summary.subject.startsWith("Re:", ignoreCase = true)) summary.subject else "Re: ${summary.subject}".trim()

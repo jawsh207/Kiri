@@ -67,9 +67,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
@@ -111,6 +113,7 @@ import app.kiri.email.ui.components.emptyTitle
 import app.kiri.email.ui.components.icon
 import app.kiri.email.ui.components.title
 import app.kiri.email.ui.components.segmentShape
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
@@ -171,8 +174,11 @@ fun HomeScreen(
     }
 
     // A swipe that settles on a tab is choosing it, so the bottom bar and the list follow the swipe.
-    LaunchedEffect(pager.settledPage) {
-        if (pager.settledPage != tabIndex) openTab(pager.settledPage)
+    // The first value is dropped: coming back from another screen restores the old page, and the
+    // tab can have changed meanwhile, for example through a notification.
+    val currentTab by rememberUpdatedState(tabIndex)
+    LaunchedEffect(pager) {
+        snapshotFlow { pager.settledPage }.drop(1).collect { if (it != currentTab) openTab(it) }
     }
     // A tab tap, folder pick or a draft sent slides the pager to that tab.
     LaunchedEffect(tabIndex) {

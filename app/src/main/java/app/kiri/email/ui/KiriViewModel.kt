@@ -14,6 +14,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.kiri.email.KiriApplication
 import app.kiri.email.R
+import app.kiri.email.background.MailNotifier
 import app.kiri.email.background.OutboxScheduler
 import app.kiri.email.background.SyncScheduler
 import app.kiri.email.data.Account
@@ -197,6 +198,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Kiri is on screen again: shows what the background job found, and syncs if it was a while. */
     fun onReturn() {
+        MailNotifier.clear(app)
         if (_ui.value.account == null) return
         dataScope.launch { loadMessages() }
         if (SystemClock.elapsedRealtime() - lastSyncAt > RESYNC_AFTER_MS) refresh()

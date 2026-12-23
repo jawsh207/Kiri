@@ -58,6 +58,13 @@ class AttachmentsTest {
     }
 
     @Test
+    fun aPictureWithAnotherIdIsListed() {
+        val html = "Content-Type: text/html\r\n\r\n<img src=\"cid:LOGO@x\">"
+        val logo = file("Content-Type: image/png; name=logo.png\r\nContent-ID: <logo@x>\r\nContent-Disposition: inline")
+        assertEquals(listOf("logo.png"), list(mixed(html, logo)).map { it.name })
+    }
+
+    @Test
     fun onlyPlainPictureTypesAreShown() {
         val html = "Content-Type: text/html\r\n\r\n<img src=\"cid:a@x\"><img src=\"data:image/png;base64,AQID\">"
         val svg = file("Content-Type: image/svg+xml; name=a.svg\r\nContent-ID: <a@x>")

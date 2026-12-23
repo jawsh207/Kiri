@@ -185,6 +185,13 @@ object MailNotifier {
         show(context, NOT_SENT_CHANNEL, NOT_SENT_ID, R.string.notification_not_sent_title, text, Intent.ACTION_MAIN)
     }
 
+    /** Kiri is open and shows all of this itself. */
+    fun clear(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        manager.cancel(NEW_MAIL_ID)
+        manager.cancel(NOT_SENT_ID)
+    }
+
     private fun show(context: Context, channel: String, id: Int, @StringRes title: Int, text: String, action: String) {
         if (!canNotify(context)) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return

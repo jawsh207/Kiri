@@ -12,6 +12,9 @@ class HtmlSanitizerTest {
     fun plainTextKeepsLineBreaks() {
         val html = "<div>Hi Bob,</div><p>See you\nat 5.<br>Bring keys.</p><ul><li>One</li><li>Two</li></ul><table><tr><td>A</td><td>B</td></tr></table>"
         assertEquals("Hi Bob,\nSee you at 5.\nBring keys.\n\n- One\n- Two\nA B", HtmlSanitizer.toPlainText(html))
+        val indented = "<div>\n  <div>One</div>\n  <div>Two</div>\n  <table>\n <tr>\n <td><div>A</div></td>\n <td>B</td>\n </tr>\n <tr><td>C</td></tr>\n</table>\n</div>"
+        assertEquals("One\nTwo\nA\nB\nC", HtmlSanitizer.toPlainText(indented))
+        assertEquals("Hello big world", HtmlSanitizer.toPlainText("<p>Hello <b>big</b> <i>world</i></p>"))
     }
 
     @Test
@@ -477,6 +480,12 @@ class ReplyAndPresetsTest {
             bodyText = "Hello\nWorld",
             bodyHtml = "",
         )
+
+    @Test
+    fun replyAllLeavesOutAddressesItCannotSendTo() {
+        val seed = Reply.seed(message(app.kiri.email.data.Folder.Inbox, "Alice", "alice@example.com", "Me <me@example.com>, Cron <root@server>", "carol@example.com"), account, all = true)
+        assertEquals("carol@example.com", seed.cc)
+    }
 
     @Test
     fun replyTargetsSenderAndQuotesPlainText() {
