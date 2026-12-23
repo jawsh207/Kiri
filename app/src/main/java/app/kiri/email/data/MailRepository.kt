@@ -210,13 +210,7 @@ class MailRepository(
     suspend fun folders(accountId: String): List<Folder> = withContext(Dispatchers.IO) { storedFolders(accountId) }
 
     private fun storedFolders(accountId: String): List<Folder> {
-        val saved = db.meta(foldersMetaKey(accountId))
-        val found = if (saved != null) {
-            saved.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.map { Folder.fromKey(it) }
-        } else {
-            // Accounts added before full folder discovery keep their old standard mappings.
-            Folder.standardServerFolders.filter { db.meta(folderMetaKey(accountId, it)) != null }
-        }
+        val found = db.meta(foldersMetaKey(accountId)).orEmpty().split('\n').filter { it.isNotEmpty() }.map { Folder.fromKey(it) }
         return FolderList.ordered(found)
     }
 
@@ -343,8 +337,7 @@ class MailRepository(
                 if (db.account(account.id) == null) return@use SyncOutcome(0)
                 val localDrafts = if (folder == Folder.Drafts) db.localDrafts(account.id) else emptyList()
                 val pendingDeletes = if (folder == Folder.Drafts) pendingDraftDeletes(account.id) else emptyList()
-                val pendingMessageIds = pendingDeletes.filter { it.startsWith("<") }.map { it.lowercase(Locale.ROOT) }.toSet()
-                val pendingLegacyUids = pendingDeletes.filterNot { it.startsWith("<") }.mapNotNull { it.toLongOrNull() }.toSet()
+                val pendingMessageIds = pendingDeletes.map { it.lowercase(Locale.ROOT) }.toSet()
                 val now = System.currentTimeMillis()
                 val fetchedRows = fetched.map { header ->
                     val parsed = MimeParser.parseHeaders(header.headerBytes)
@@ -379,7 +372,7 @@ class MailRepository(
                     val kept = mutableListOf<IncomingHeader>()
                     for (row in fetchedRows) {
                         val mid = row.messageId.takeIf { it.isNotBlank() }?.lowercase(Locale.ROOT)
-                        if ((mid != null && mid in pendingMessageIds) || row.uid in pendingLegacyUids) {
+                        if (mid != null && mid in pendingMessageIds) {
                             hiddenUids += row.uid
                             continue
                         }
@@ -871,7 +864,7 @@ class MailRepository(
         for (record in journal.entries(accountId)) {
             // Signed out while the message was on its way: there is nothing to move it to.
             val account = db.account(accountId) ?: return journal.clear(accountId)
-            val draft = db.localDraft(accountId, record.draftId, Folder.Outbox) ?: db.localDraft(accountId, record.draftId)
+            val draft = db.localDraft(accountId, record.draftId, Folder.Outbox)
             if (draft != null) {
                 val to = Addresses.parseUserList(draft.seed.to).orEmpty()
                 val cc = Addresses.parseUserList(draft.seed.cc).orEmpty()
@@ -1000,7 +993,7 @@ class MailRepository(
     }
 
     /**
-     * Deletes server draft copies by Message-ID, or by a queued legacy UID. Returns false when
+     * Deletes server draft copies by Message-ID. Returns false when
      * offline or failed so the queue keeps the entry for a later retry.
      */
     private fun removeServerDrafts(accountId: String, keys: List<String>): Boolean {
@@ -1014,20 +1007,8 @@ class MailRepository(
                     val paths = storeFolderState(account, imap.listMailboxes())
                     val path = paths[Folder.Drafts.key]
                     if (path.isNullOrBlank()) return@use true
-                    val info = imap.selectOrNull(path) ?: return@use false
-                    val storedValidity = db.meta(validityKey(accountId, Folder.Drafts))?.toLongOrNull()
-                    val validityChanged = storedValidity != null && storedValidity != 0L &&
-                        info.uidValidity != 0L && storedValidity != info.uidValidity
-                    for (key in keys) {
-                        val uids = if (key.startsWith("<")) {
-                            imap.searchHeader("Message-ID", key)
-                        } else if (validityChanged) {
-                            emptyList()
-                        } else {
-                            listOfNotNull(key.toLongOrNull())
-                        }
-                        if (uids.isNotEmpty()) imap.deletePermanently(uids)
-                    }
+                    if (imap.selectOrNull(path) == null) return@use false
+                    for (key in keys) imap.deletePermanently(imap.searchHeader("Message-ID", key))
                     true
                 }
             }
@@ -1043,7 +1024,7 @@ class MailRepository(
         if (pending.isEmpty()) return
         if (removeServerDrafts(accountId, pending)) {
             removePendingDraftDeletes(accountId, pending)
-            db.deleteServerDraftCopies(accountId, pending.filter { it.startsWith("<") })
+            db.deleteServerDraftCopies(accountId, pending)
         }
     }
 
