@@ -200,8 +200,8 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             db.delete("accounts", "id = ?", arrayOf(accountId))
             db.delete(
                 "meta",
-                "key = ? OR key = ? OR key LIKE ? OR key LIKE ? OR key = ? OR key = ?",
-                arrayOf("baseline_$accountId", "highest_uid_$accountId", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId", "draft_deletes_$accountId"),
+                "key = ? OR key = ? OR key LIKE ? OR key LIKE ? OR key = ? OR key = ? OR key = ?",
+                arrayOf("baseline_$accountId", "highest_uid_$accountId", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId", "draft_deletes_$accountId", "unsent_drafts_$accountId"),
             )
             db.setTransactionSuccessful()
         } finally {
@@ -609,6 +609,14 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             }
         }
         return out
+    }
+
+    /** How many saved messages in [folder] are unread. */
+    @Synchronized
+    fun unreadCount(accountId: String, folder: Folder): Int {
+        db.rawQuery("SELECT COUNT(*) FROM messages WHERE account_id = ? AND folder = ? AND read = 0", arrayOf(accountId, folder.key)).use { cursor ->
+            return if (cursor.moveToFirst()) cursor.getInt(0) else 0
+        }
     }
 
     @Synchronized

@@ -149,7 +149,8 @@ folder loads its new rows on its next sync. Delete falls back to permanent remov
 server has no Trash mailbox. Archive and Move are hidden when the target folder is missing;
 Move is also hidden when there is no other folder to move to. Archive, delete and move keep
 running through rotation, and the Home selection and its disabled action buttons stay
-visible until the action ends.
+visible until the action ends. While messages are selected, the action buttons take the place
+of the bottom tabs and swiping between tabs is off, so a stray touch cannot drop the selection.
 
 ## Sending mail
 
@@ -181,6 +182,11 @@ server, it was sent or deleted on another device, so the local draft is removed 
 draft never waits for the network. If the server has no Drafts folder, local drafts still
 work on the phone.
 
+Before each send, Kiri notes the draft's id as not sent. A message that goes out leaves Drafts,
+which ends the note. If the send fails or Android stops the app, the draft stays: the Folders
+tab gets a dot, the Drafts folder says how many messages were not sent, and the draft itself is
+marked **Not sent** until it is sent or deleted.
+
 Kiri sends through SMTP over TLS with AUTH PLAIN or AUTH LOGIN. It only sends credentials
 after TLS is active. The draft is saved first. When the server accepts the message, Kiri notes
 that in a small journal (`data/SentJournal.kt`), turns the draft into the local Sent copy in one
@@ -200,8 +206,9 @@ The SQLCipher file `kiri.db` holds three tables:
   drafts also store `draft_uid` (the uploaded server Drafts UID) and `draft_dirty` (needs
   upload or link repair). `seen_pending` marks mail whose read flag has not reached the server.
 - `meta`: the first-sync baseline flag, the highest Inbox UID seen, the last seen UIDVALIDITY for each folder, discovered
-  server folder paths, the folder list shown in the Folders tab, and queued server draft
-  deletion Message-IDs when the server was unreachable.
+  server folder paths, the folder list shown in the Folders tab, queued server draft
+  deletion Message-IDs when the server was unreachable, and the ids of drafts that could not be
+  sent.
 
 The database uses `PRAGMA secure_delete = ON` so deleted rows are overwritten, and
 `PRAGMA cipher_memory_security = ON` to reduce secrets in swap. SQLCipher's own logging is

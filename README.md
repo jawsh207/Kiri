@@ -21,8 +21,11 @@ other push service.
   server shows as empty, not as a sync error. Read and star flags follow the server. New
   message, reply and reply all send over SMTP TLS, and replies follow Reply-To; a copy goes to
   Sent and is appended to the server's Sent mailbox when the provider allows it.
+- **Bottom tabs.** Inbox shows how many saved messages are unread. Folders shows a dot when a
+  message could not be sent; it waits in Drafts, marked **Not sent**. An open folder has its
+  name and a back button at the top. The tabs hide while you search.
 - **Archive, delete and move.** Long press a message or tap its sender image to select one or
-  more messages, then archive, delete or move them. An open message has Archive, Delete and
+  more messages, then archive, move or delete them with the buttons that replace the bottom tabs. An open message has Archive, Delete and
   Move buttons next to Reply and Reply all. Move lists Inbox and every server folder, including
   user-made folders. Delete moves server mail to Trash; mail already in Trash is removed for
   good. If the server has no Trash folder, Delete removes the mail for good. Kiri asks first

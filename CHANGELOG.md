@@ -23,6 +23,10 @@ First working version. Needs Android 16 or later.
 - Archive, delete and move keep running through rotation. On the Home screen the selection
   and its disabled action buttons stay visible until the action ends. Move opens only when
   there is a folder to move to, and it closes when a target is picked.
+- The Inbox tab shows the unread count. The Folders tab shows a dot when a message could not be
+  sent, and that draft is marked **Not sent**.
+- An open folder shows its name and a back button. The bottom tabs hide during search, and
+  Archive, Move and Delete take their place while messages are selected.
 - Optional app lock bound to the phone's screen lock or fingerprint; while locked, Kiri
   closes the database and clears loaded mail from memory, and background sync waits.
 - Optional private notifications that never show sender, subject or body.

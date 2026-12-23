@@ -1,9 +1,12 @@
 package app.kiri.email.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -27,13 +30,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 
 // These pieces keep the same shapes and spacing as Notes and Contacts.
 
@@ -104,6 +110,41 @@ fun ErrorBanner(message: String, modifier: Modifier = Modifier) {
             Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(20.dp))
             Spacer(Modifier.width(12.dp))
             Text(message, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+/** One button in an [ActionBar]. */
+class BarAction(val icon: ImageVector, val label: String, val onClick: () -> Unit)
+
+/** Buttons that take the place of [BottomBar] while messages are selected, at the same size. */
+@Composable
+fun ActionBar(actions: List<BarAction>, enabled: Boolean, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    val color = if (enabled) scheme.onSurfaceVariant else scheme.onSurface.copy(alpha = 0.38f)
+    Surface(color = scheme.surfaceContainer, modifier = modifier.fillMaxWidth()) {
+        Row(
+            Modifier.windowInsetsPadding(ShortNavigationBarDefaults.windowInsets.union(WindowInsets.ime))
+                .fillMaxWidth().height(64.dp),
+        ) {
+            for (action in actions) {
+                Column(
+                    Modifier.weight(1f).fillMaxHeight()
+                        .clickable(enabled = enabled, role = Role.Button, onClick = action.onClick),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(action.icon, null, tint = color)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        action.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = color,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }

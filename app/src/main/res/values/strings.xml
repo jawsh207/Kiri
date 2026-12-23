@@ -69,6 +69,13 @@
     <string name="tab_inbox">Inbox</string>
     <string name="tab_folders">Folders</string>
     <string name="tab_sent">Sent</string>
+    <string name="tab_inbox_unread">Inbox, %1$d unread</string>
+    <string name="tab_folders_unsent">Folders, unsent mail in Drafts</string>
+    <plurals name="drafts_not_sent">
+        <item quantity="one">%1$d message not sent</item>
+        <item quantity="other">%1$d messages not sent</item>
+    </plurals>
+    <string name="not_sent">Not sent</string>
     <string name="folder_outbox">Outbox</string>
     <string name="folder_archive">Archive</string>
     <string name="folder_drafts">Drafts</string>
