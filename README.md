@@ -10,6 +10,16 @@ wallpaper colours on Material 3 Expressive, a pinned search pill, grouped cards 
 bottom bar. Background sync uses **WorkManager only**. There is no UnifiedPush, no FCM and no
 other push service.
 
+### About the Name
+
+**Kiri** (`/ˈkiri/`, roughly *KEE-ree* with short, crisp vowels) is the Estonian word for:
+
+- **Letter** — a written message or piece of mail
+- **Writing & script** — text itself, as well as typeface or font
+- **Pattern** — the geometric motifs found in traditional Estonian craft
+
+The name connects everyday correspondence with clean visual form and calm reading.
+
 ## What works in 0.1.0
 
 - **Add an account.** Email address, app password, display name, IMAP and SMTP servers. Common
