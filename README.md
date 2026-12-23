@@ -68,8 +68,7 @@ other push service.
 - **Attachments** are not downloaded or shown. Encrypted (S/MIME, PGP) parts show a short
   notice instead of the body.
 - **Star action** is not added yet; star flags from the server are only shown.
-- **No offline outbox.** Sent mail is sent right away. Drafts saved by other mail apps show
-  in the Drafts folder but are read-only here.
+- **Drafts from other mail apps** show in the Drafts folder but are read-only here.
 - **One account.**
 - **No UnifiedPush.** This is on purpose: background sync is WorkManager only.
 
