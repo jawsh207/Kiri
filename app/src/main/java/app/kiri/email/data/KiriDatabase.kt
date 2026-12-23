@@ -8,6 +8,8 @@ import net.zetetic.database.NoopTarget
 import net.zetetic.database.sqlcipher.SQLiteConnection
 import net.zetetic.database.sqlcipher.SQLiteDatabase
 import net.zetetic.database.sqlcipher.SQLiteDatabaseHook
+import app.kiri.email.mail.Attachments
+import app.kiri.email.mail.MailFlag
 import app.kiri.email.mail.RemoteImages
 import java.io.Closeable
 import java.util.UUID
@@ -124,14 +126,16 @@ private fun createSchema(db: SQLiteDatabase) {
                 body_html TEXT NOT NULL,
                 remote_images TEXT NOT NULL DEFAULT '',
                 reply_to TEXT NOT NULL DEFAULT '',
-                seen_pending INTEGER NOT NULL DEFAULT 0
+                seen_pending INTEGER NOT NULL DEFAULT 0,
+                star_pending INTEGER NOT NULL DEFAULT 0,
+                attachments TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent(),
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_list ON messages(account_id, folder, date_millis)")
         db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_uid ON messages(account_id, folder, uid) WHERE uid IS NOT NULL")
         db.execSQL("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
-        db.version = 7
+        db.version = 8
 }
 
 class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase) : Closeable {
@@ -200,8 +204,8 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             db.delete("accounts", "id = ?", arrayOf(accountId))
             db.delete(
                 "meta",
-                "key = ? OR key = ? OR key LIKE ? OR key LIKE ? OR key = ? OR key = ? OR key = ?",
-                arrayOf("baseline_$accountId", "highest_uid_$accountId", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId", "draft_deletes_$accountId", "outbox_failed_$accountId"),
+                "key = ? OR key = ? OR key LIKE ? OR key LIKE ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ?",
+                arrayOf("baseline_$accountId", "highest_uid_$accountId", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId", "draft_deletes_$accountId", "outbox_failed_$accountId", "unread_$accountId", "pinned_$accountId", "delimiter_$accountId"),
             )
             db.setTransactionSuccessful()
         } finally {
@@ -255,8 +259,8 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
                 cc_addrs = excluded.cc_addrs,
                 subject = excluded.subject,
                 date_millis = excluded.date_millis,
-                read = max(excluded.read, messages.seen_pending),
-                starred = excluded.starred,
+                read = CASE messages.seen_pending WHEN $PENDING_ON THEN 1 WHEN $PENDING_OFF THEN 0 ELSE excluded.read END,
+                starred = CASE messages.star_pending WHEN $PENDING_ON THEN 1 WHEN $PENDING_OFF THEN 0 ELSE excluded.starred END,
                 message_id = excluded.message_id,
                 in_reply_to = excluded.in_reply_to,
                 refs = excluded.refs,
@@ -282,10 +286,10 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
     }
 
     @Synchronized
-    fun updateBody(id: String, preview: String, bodyText: String, bodyHtml: String, remoteImages: String) {
+    fun updateBody(id: String, preview: String, bodyText: String, bodyHtml: String, remoteImages: String, attachments: String) {
         db.execSQL(
-            "UPDATE messages SET body_text = ?, body_html = ?, remote_images = ?, has_body = 1, preview = ? WHERE id = ?",
-            arrayOf<Any?>(bodyText, bodyHtml, remoteImages, preview, id),
+            "UPDATE messages SET body_text = ?, body_html = ?, remote_images = ?, attachments = ?, has_body = 1, preview = ? WHERE id = ?",
+            arrayOf<Any?>(bodyText, bodyHtml, remoteImages, attachments, preview, id),
         )
     }
 
@@ -607,7 +611,8 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
     /**
      * Lists messages newest first. [query] matches sender, recipients, subject or preview text,
      * ignoring case for any script, with every word required. Blank returns the newest
-     * [LIST_LIMIT] messages.
+     * [LIST_LIMIT] messages. [Folder.Starred] lists starred mail from every folder but Spam and
+     * Trash.
      */
     @Synchronized
     fun messages(accountId: String, folder: Folder, query: String): List<MessageSummary> {
@@ -617,8 +622,17 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         // array picks rawQuery(String, String[]); the Object... overload does not bind correctly
         // on SQLCipher for Android.
         db.rawQuery(
-            "SELECT $summaryColumns FROM messages WHERE account_id = ? AND folder = ? ORDER BY date_millis DESC, id DESC",
-            arrayOf(accountId, folder.key),
+            if (folder == Folder.Starred) {
+                "SELECT $summaryColumns FROM messages WHERE account_id = ? AND starred = 1 AND folder NOT IN (?, ?) " +
+                    "ORDER BY date_millis DESC, id DESC"
+            } else {
+                "SELECT $summaryColumns FROM messages WHERE account_id = ? AND folder = ? ORDER BY date_millis DESC, id DESC"
+            },
+            if (folder == Folder.Starred) {
+                arrayOf(accountId, Folder.Spam.key, Folder.Trash.key)
+            } else {
+                arrayOf(accountId, folder.key)
+            },
         ).use { cursor ->
             val subject = cursor.getColumnIndexOrThrow("subject")
             val fromName = cursor.getColumnIndexOrThrow("from_name")
@@ -641,7 +655,16 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
                 out += cursor.toSummary()
             }
         }
-        return out
+        return if (folder == Folder.Starred) withoutCopies(out) else out
+    }
+
+    /**
+     * Gmail keeps every message in All Mail as well, which Kiri shows as Archive. The copy in the
+     * other folder is kept, because actions on it do what the user expects.
+     */
+    private fun withoutCopies(list: List<MessageSummary>): List<MessageSummary> {
+        val elsewhere = list.filter { it.folder != Folder.Archive }.map { it.messageId.lowercase() }.toSet()
+        return list.filter { it.folder != Folder.Archive || it.messageId.isBlank() || it.messageId.lowercase() !in elsewhere }
     }
 
     /** How many saved messages in [folder] are unread. */
@@ -661,7 +684,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
 
     @Synchronized
     fun fullMessage(id: String): FullMessage? {
-        db.rawQuery("SELECT $summaryColumns, body_text, body_html, remote_images FROM messages WHERE id = ?", arrayOf(id)).use { cursor ->
+        db.rawQuery("SELECT $summaryColumns, body_text, body_html, remote_images, attachments FROM messages WHERE id = ?", arrayOf(id)).use { cursor ->
             if (!cursor.moveToFirst()) return null
             val summary = cursor.toSummary()
             return FullMessage(
@@ -669,33 +692,104 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
                 bodyText = cursor.getString(cursor.getColumnIndexOrThrow("body_text")),
                 bodyHtml = cursor.getString(cursor.getColumnIndexOrThrow("body_html")),
                 remoteImages = RemoteImages.decode(cursor.getString(cursor.getColumnIndexOrThrow("remote_images"))),
+                attachments = Attachments.decode(cursor.getString(cursor.getColumnIndexOrThrow("attachments"))),
             )
         }
     }
 
-    /** Marks a message read. [tellServer] keeps a note until the server has its \Seen flag. */
-    @Synchronized
-    fun markRead(id: String, tellServer: Boolean) {
-        db.execSQL("UPDATE messages SET read = 1, seen_pending = ? WHERE id = ?", arrayOf<Any?>(if (tellServer) 1 else 0, id))
+    private fun flagColumns(flag: MailFlag): Pair<String, String> = when (flag) {
+        MailFlag.Read -> "read" to "seen_pending"
+        MailFlag.Starred -> "starred" to "star_pending"
     }
 
-    /** Messages read on this phone whose \Seen flag has not reached the server yet. */
+    /** Sets or clears a flag here, with a note to tell the server when the message is on it. */
     @Synchronized
-    fun pendingSeenUids(accountId: String, folder: Folder): List<Long> {
+    fun setFlag(accountId: String, ids: Collection<String>, flag: MailFlag, on: Boolean) {
+        val (column, pending) = flagColumns(flag)
+        val note = if (on) PENDING_ON else PENDING_OFF
+        for (id in ids) {
+            db.execSQL(
+                "UPDATE messages SET $column = ?, $pending = CASE WHEN uid IS NULL THEN 0 ELSE ? END WHERE id = ? AND account_id = ?",
+                arrayOf<Any?>(if (on) 1 else 0, note, id, accountId),
+            )
+        }
+    }
+
+    /** Messages in [folder] whose [flag] was changed to [on] here and not yet on the server. */
+    @Synchronized
+    fun pendingFlagUids(accountId: String, folder: Folder, flag: MailFlag, on: Boolean): List<Long> {
         val out = mutableListOf<Long>()
+        val note = if (on) PENDING_ON else PENDING_OFF
         db.rawQuery(
-            "SELECT uid FROM messages WHERE account_id = ? AND folder = ? AND uid IS NOT NULL AND seen_pending = 1",
+            "SELECT uid FROM messages WHERE account_id = ? AND folder = ? AND uid IS NOT NULL AND ${flagColumns(flag).second} = $note",
             arrayOf(accountId, folder.key),
         ).use { cursor -> while (cursor.moveToNext()) out += cursor.getLong(0) }
         return out
     }
 
+    /** Drops the notes for changes the server has, but keeps one that was reversed meanwhile. */
     @Synchronized
-    fun clearPendingSeen(accountId: String, folder: Folder, uids: List<Long>) {
+    fun clearPendingFlag(accountId: String, folder: Folder, flag: MailFlag, on: Boolean, uids: List<Long>) {
+        val pending = flagColumns(flag).second
+        val note = if (on) PENDING_ON else PENDING_OFF
         for (chunk in uids.chunked(500)) {
             db.execSQL(
-                "UPDATE messages SET seen_pending = 0 WHERE account_id = ? AND folder = ? AND uid IN (${chunk.joinToString(",")})",
+                "UPDATE messages SET $pending = 0 WHERE account_id = ? AND folder = ? AND $pending = $note AND uid IN (${chunk.joinToString(",")})",
                 arrayOf<Any?>(accountId, folder.key),
+            )
+        }
+    }
+
+    /** Folders that hold flag changes the server does not know yet. */
+    @Synchronized
+    fun foldersWithPendingFlags(accountId: String): List<Folder> =
+        folderKeys("SELECT DISTINCT folder FROM messages WHERE account_id = ? AND uid IS NOT NULL AND (seen_pending != 0 OR star_pending != 0)", accountId)
+
+    /** Server folders that hold starred mail on this phone. */
+    @Synchronized
+    fun starredFolders(accountId: String): List<Folder> =
+        folderKeys("SELECT DISTINCT folder FROM messages WHERE account_id = ? AND uid IS NOT NULL AND starred = 1", accountId)
+
+    private fun folderKeys(sql: String, accountId: String): List<Folder> {
+        val out = mutableListOf<Folder>()
+        db.rawQuery(sql, arrayOf(accountId)).use { cursor ->
+            while (cursor.moveToNext()) out += Folder.fromKey(cursor.getString(0))
+        }
+        return out
+    }
+
+    /** Ids of every saved copy of the messages in [ids], found by Message-ID. */
+    @Synchronized
+    fun copiesOf(accountId: String, ids: Collection<String>): Set<String> {
+        val out = ids.toMutableSet()
+        for (id in ids) {
+            db.rawQuery(
+                "SELECT id FROM messages WHERE account_id = ? AND message_id != '' AND message_id = (SELECT message_id FROM messages WHERE id = ?)",
+                arrayOf(accountId, id),
+            ).use { cursor -> while (cursor.moveToNext()) out += cursor.getString(0) }
+        }
+        return out
+    }
+
+    /** Removes stars the server no longer has from [uids], unless one was just set here. */
+    @Synchronized
+    fun clearStars(accountId: String, folder: Folder, uids: List<Long>) {
+        for (chunk in uids.chunked(500)) {
+            db.execSQL(
+                "UPDATE messages SET starred = 0 WHERE account_id = ? AND folder = ? AND star_pending = 0 AND uid IN (${chunk.joinToString(",")})",
+                arrayOf<Any?>(accountId, folder.key),
+            )
+        }
+    }
+
+    /** Removes the phone's own Sent copies that the server's Sent folder now has. */
+    @Synchronized
+    fun deleteLocalSentCopies(accountId: String, messageIds: Collection<String>) {
+        for (messageId in messageIds) {
+            db.delete(
+                "messages",
+                "account_id = ? AND folder = ? AND uid IS NULL AND lower(message_id) = lower(?)",
+                arrayOf(accountId, Folder.Sent.key, messageId),
             )
         }
     }
@@ -743,6 +837,10 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
 
     companion object {
         const val LIST_LIMIT = 300
+
+        /** A flag was set or cleared on this phone and the server does not know yet. */
+        const val PENDING_ON = 1
+        const val PENDING_OFF = 2
         private const val DB_NAME = "kiri.db"
 
         @Volatile
@@ -829,6 +927,14 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
                                 "UPDATE messages SET has_body = 0, body_text = '', body_html = '', remote_images = '' WHERE uid IS NOT NULL",
                             )
                             database.version = 7
+                        }
+                        if (database.version < 8) {
+                            // Version 8 remembers star changes and lists attachments. Saved server
+                            // mail is fetched again, because its attachments were left out before.
+                            database.execSQL("ALTER TABLE messages ADD COLUMN star_pending INTEGER NOT NULL DEFAULT 0")
+                            database.execSQL("ALTER TABLE messages ADD COLUMN attachments TEXT NOT NULL DEFAULT ''")
+                            database.execSQL("UPDATE messages SET has_body = 0, body_text = '', body_html = '', remote_images = '' WHERE uid IS NOT NULL")
+                            database.version = 8
                         }
                         database.setTransactionSuccessful()
                     } finally {

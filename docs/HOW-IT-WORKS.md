@@ -20,8 +20,8 @@ Google service: no Google sign-in, no Firebase, no push service.
 | --- | --- | --- |
 | Welcome | Explains the two main points and opens the account form | `ui/setup/SetupScreen.kt` |
 | Add account | Email, app password, display name, IMAP and SMTP servers; checks both sign-ins | `ui/setup/SetupScreen.kt` |
-| Inbox, Folders and Sent | Search pill (with settings) and search field, grouped message cards, pull to refresh, New message button, searchable folder list, multi-select actions | `ui/home/HomeScreen.kt` |
-| Message | Subject, sender, recipients, date, cleaned body, Reply, Reply all, Archive, Delete and Move | `ui/message/MessageScreen.kt` |
+| Inbox, Starred and Folders | Search pill (with settings) and search field, grouped message cards, pull to refresh, New message button, searchable folder list with unread counts and pins, multi-select actions | `ui/home/HomeScreen.kt` |
+| Message | Subject, sender, recipients, date, attachments, cleaned body, Star, Mark as unread, Reply, Reply all, Archive, Move and Delete | `ui/message/MessageScreen.kt` |
 | Compose | To, Cc, Bcc, subject, body; Send; discard check | `ui/compose/ComposeScreen.kt` |
 | Settings | Account, sign out, WorkManager sync choices, notifications, last sync, app lock, Security details card, version and license | `ui/settings/SettingsScreen.kt` |
 | Security details | One card with Encrypted storage, Safe HTML view and Secure connections | `ui/settings/SecurityDetailsScreen.kt` |
@@ -46,6 +46,9 @@ WebView (`MailHtmlView.kt`). Colours and Google Sans Flex are in
 | Sync, load, send, sign in and sign out | `data/MailRepository.kt` |
 | Outbox rules: what waits, what needs you, Message-ID for repeats | `data/Outbox.kt` |
 | WorkManager job that sends the Outbox later | `background/OutboxWorker.kt` |
+| Order, nesting and unread counts of folders | `data/FolderList.kt` |
+| Saving attachments to Downloads | `data/Downloads.kt` |
+| Attachment names and types | `mail/Attachments.kt` |
 | Note of accepted messages until they are in Sent | `data/SentJournal.kt` |
 | User settings and last sync result (DataStore) | `data/Settings.kt` |
 | IMAP connection and wire helpers | `mail/ImapClient.kt`, `mail/ImapWire.kt` |
@@ -98,6 +101,12 @@ not listed, except Drafts (which also holds local drafts). Syncing a missing fol
 server rows and returns empty without an error. A ViewModel sync queue runs a folder chosen
 while another sync is busy as soon as the first sync ends.
 
+Sent syncs like the other folders. The copy Kiri keeps when it sends a message is replaced by the
+server's copy once that appears. Before Kiri adds a copy to the server's Sent folder, it checks
+whether the provider has already done so. Opening the Folders tab asks the server for the unread
+count of Archive, Spam and up to 60 folders in total. A server folder that itself lists starred
+mail is hidden, because the Starred tab shows the same.
+
 After headers are saved, Kiri fetches full bodies for up to 25 recent messages under 1.5 MB
 each and 8 MB in total. These can be read offline. Older or larger messages (up to 8 MB) are
 fetched when you open them; anything over 8 MB is refused with a short notice.
@@ -113,10 +122,17 @@ The notification never shows who wrote or what the subject is. Tapping it opens 
 ## Reading mail safely
 
 A message body is parsed on a background thread. Kiri reads the MIME tree up to a limited
-depth and number of parts, skips attachments, and keeps the best plain-text and HTML parts.
+depth and number of parts, lists attachments, and keeps the best plain-text and HTML parts.
 Encoded words, base64 and quoted-printable are decoded with size caps, in any character set the
 phone knows. Invisible characters that can disguise text are dropped; the joiners that Persian,
 Indic scripts and emoji need are kept.
+
+Attachments are only listed: name, type and size are stored, not the file. Their names are cleaned
+so they cannot point to another folder or hide their real ending. Pictures that the HTML shows in
+place are not listed. Save downloads the message again, takes the file out and writes it to
+Downloads through Android's media store, which needs no permission. Kiri does not use the system's
+save screen, because opening another screen would lock Kiri when app lock is on. A saved file is no
+longer encrypted by Kiri.
 
 HTML is cleaned to remove trackers. Scripts, frames, objects, forms, SVG, canvas, every event
 attribute, unsafe links, CSS `@import`, tracker hosts and tracking pixels (1x1 or hidden) are
@@ -140,11 +156,25 @@ fails, the message stays read on the phone and the next sync of its folder tells
 
 Archive and Move use IMAP UID MOVE when the server offers it. Otherwise Kiri copies the
 messages, sets the `\Deleted` flag and expunges them. Delete moves mail to Trash; mail already
-in Trash is marked `\Deleted` and expunged. Local Sent copies are removed from the phone.
+in Trash is marked `\Deleted` and expunged. A Sent copy that
+is only on the phone is looked up in the server's Sent folder by its Message-ID and deleted there
+too, or it would come back with the next sync.
 Before mail is removed from the server for good, Kiri asks. Common Trash names in several
 languages are recognised when the server sends no special-use flags. If the server replaced a
 folder since the last sync (a new UIDVALIDITY), actions on it stop and ask for a refresh, because
 saved UIDs could belong to other messages.
+
+Undo is offered for a few seconds after Archive, Move and Delete. It really moves the mail back:
+a move gives a message a new number on the server, so Kiri finds it by its Message-ID, moves it and
+syncs the old folder. Mail that was removed for good, drafts and mail without a Message-ID have no
+Undo.
+
+Star, unstar, read and unread change the phone first and leave a note (`star_pending`,
+`seen_pending`). Kiri then tells the server. If that fails, the note stays, the next sync does not
+overwrite the change, and Kiri tries again. Starred is not a folder on the server but a view of
+starred mail from all folders except Spam and Trash. Each sync also asks for starred mail older
+than the newest 200. Gmail keeps every message in All Mail as well, so a message that is also in
+another folder shows once.
 
 After an action succeeds, the affected local rows are removed and the list reloads; the target
 folder loads its new rows on its next sync. Delete falls back to permanent removal when the
@@ -219,9 +249,10 @@ The SQLCipher file `kiri.db` holds three tables:
 - `messages`: headers, flags, recipients (including Bcc for local drafts), preview, cleaned
   body text and cleaned HTML. Local Sent messages and local drafts have no server UID. Local
   drafts also store `draft_uid` (the uploaded server Drafts UID) and `draft_dirty` (needs
-  upload or link repair). `seen_pending` marks mail whose read flag has not reached the server.
+  upload or link repair). `seen_pending` and `star_pending` mark read and star changes that have not reached the server, and
+  `attachments` lists the files of a message.
 - `meta`: the first-sync baseline flag, the highest Inbox UID seen, the last seen UIDVALIDITY for each folder, discovered
-  server folder paths, the folder list shown in the Folders tab, queued server draft
+  server folder paths, the folder list shown in the Folders tab with its unread counts and pins, queued server draft
   deletion Message-IDs when the server was unreachable, and the ids of Outbox messages
   that could not be sent, each with the kind of error.
 
@@ -254,7 +285,7 @@ Kiri.
 Tests in `app/src/test` run on the computer. They cover MIME parsing, HTML cleaning and link
 checks, address parsing, IMAP wire helpers, message building and dot-stuffing, reply and
 mailto building, provider presets, and search matching (letter case ignored, including
-non-ASCII letters), and the Outbox rules. `ImapClientTest` and `SmtpClientTest` also run the real
+non-ASCII letters), attachment names and lists, folder order and nesting, and the Outbox rules. `ImapClientTest` and `SmtpClientTest` also run the real
 IMAP and SMTP clients against in-process TLS fake servers: implicit TLS and STARTTLS, AUTH
 PLAIN and LOGIN, wrong passwords, untrusted certificates, rejected recipients and chunked
 fetches. They run before every CI build.

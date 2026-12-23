@@ -12,10 +12,11 @@ import app.kiri.email.data.MessageSummary
 
 /**
  * True when deleting [message] removes it from the server for good: it is already in Trash, or
- * the server has no Trash folder to move it to. Local Sent copies and drafts are not on this list.
+ * the server has no Trash folder to move it to. A Sent copy counts too, because deleting it also
+ * deletes the server's copy. Drafts are not on this list.
  */
 fun deletesForever(message: MessageSummary, folders: List<Folder>): Boolean =
-    message.uid != null && !message.folder.isLocalOnly &&
+    (message.uid != null || message.folder == Folder.Sent) && !message.folder.isLocalOnly &&
         (message.folder == Folder.Trash || folders.none { it == Folder.Trash })
 
 /** Asks before mail is removed from the server for good. */

@@ -1,12 +1,14 @@
 package app.kiri.email.data
 
 import app.kiri.email.mail.Addresses
+import app.kiri.email.mail.Attachments
 import app.kiri.email.mail.FetchedBody
 import app.kiri.email.mail.ImapClient
 import app.kiri.email.mail.ImapWire
 import app.kiri.email.mail.MailAddress
 import app.kiri.email.mail.MailErrorKind
 import app.kiri.email.mail.MailException
+import app.kiri.email.mail.MailFlag
 import app.kiri.email.mail.MailboxInfo
 import app.kiri.email.mail.MimeParser
 import app.kiri.email.mail.OutgoingMail
@@ -166,17 +168,13 @@ class MailRepository(
             if (!path.isNullOrBlank()) db.setMeta(key, path) else db.removeMeta(key)
         }
         val systemNames = (listOf("inbox") + roles.values.map { it.lowercase(Locale.ROOT) }).toSet()
-        val folders = mutableListOf<Folder>()
-        folders += Folder.Outbox
-        if (roles[Folder.Archive] != null) folders += Folder.Archive
-        folders += Folder.Drafts
-        if (roles[Folder.Spam] != null) folders += Folder.Spam
-        if (roles[Folder.Trash] != null) folders += Folder.Trash
-        val custom = usable.map { it.name }
+        // A server's own Starred folder repeats what the Starred tab shows.
+        val custom = usable.filter { box -> box.flags.none { it.equals("\\FLAGGED", ignoreCase = true) } }.map { it.name }
             .filter { it.lowercase(Locale.ROOT) !in systemNames }
             .distinctBy { it.lowercase(Locale.ROOT) }
             .sortedBy { ImapWire.decodeMailboxName(it).lowercase(Locale.ROOT) }
-        for (name in custom) folders += Folder.custom(name)
+        val folders = FolderList.ordered(Folder.standardServerFolders.filter { roles[it] != null } + custom.map { Folder.custom(it) })
+        usable.firstNotNullOfOrNull { it.delimiter }?.let { db.setMeta(delimiterKey(account.id), it) }
         db.setMeta(foldersMetaKey(account.id), folders.joinToString("\n") { it.key })
         val paths = mutableMapOf(
             Folder.Inbox.key to "INBOX",
@@ -192,7 +190,7 @@ class MailRepository(
     /** Server mailbox path for [folder] from the last discovery or folder key. */
     private fun cachedPath(accountId: String, folder: Folder): String? = when {
         folder == Folder.Inbox -> "INBOX"
-        folder == Folder.Outbox -> null
+        folder.isLocalOnly -> null
         folder.isCustom -> folder.path
         else -> db.meta(folderMetaKey(accountId, folder))
     }
@@ -216,24 +214,56 @@ class MailRepository(
 
     private fun storedFolders(accountId: String): List<Folder> {
         val saved = db.meta(foldersMetaKey(accountId))
-        val out = if (saved != null) {
-            saved.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
-                .map { Folder.fromKey(it) }.distinctBy { it.key }.toMutableList()
+        val found = if (saved != null) {
+            saved.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.map { Folder.fromKey(it) }
         } else {
             // Accounts added before full folder discovery keep their old standard mappings.
             val legacy = mutableListOf<Folder>()
             if (db.meta(folderMetaKey(accountId, Folder.Archive)) != null) legacy += Folder.Archive
-            legacy += Folder.Drafts
             if (db.meta(folderMetaKey(accountId, Folder.Spam)) != null) legacy += Folder.Spam
             if (db.meta(folderMetaKey(accountId, Folder.Trash)) != null) legacy += Folder.Trash
             legacy
         }
-        if (out.none { it == Folder.Outbox }) out.add(0, Folder.Outbox)
-        if (out.none { it == Folder.Drafts }) {
-            val archive = out.indexOf(Folder.Archive)
-            out.add(if (archive >= 0) archive + 1 else minOf(1, out.size), Folder.Drafts)
+        return FolderList.ordered(found)
+    }
+
+    private fun unreadKey(accountId: String): String = "unread_$accountId"
+    private fun pinnedKey(accountId: String): String = "pinned_$accountId"
+    private fun delimiterKey(accountId: String): String = "delimiter_$accountId"
+
+    /** Unread counts, pins and nesting for the Folders tab, as last saved. */
+    suspend fun folderInfo(accountId: String): FolderInfo = withContext(Dispatchers.IO) {
+        FolderInfo(
+            unread = FolderList.decodeCounts(db.meta(unreadKey(accountId)).orEmpty()),
+            pinned = db.meta(pinnedKey(accountId)).orEmpty().split('\n').filter { it.isNotEmpty() }.toSet(),
+            delimiter = db.meta(delimiterKey(accountId)) ?: "/",
+        )
+    }
+
+    /** Keeps one of the user's folders at the top of the Folders tab, or puts it back. */
+    suspend fun setPinned(accountId: String, folder: Folder, pinned: Boolean) = withContext(Dispatchers.IO) {
+        val now = folderInfo(accountId).pinned
+        db.setMeta(pinnedKey(accountId), (if (pinned) now + folder.key else now - folder.key).joinToString("\n"))
+    }
+
+    /**
+     * Asks the server how much unread mail each folder has. It holds no lock, so opening a folder
+     * does not wait for it. Folders where a count says little, such as Sent, are left out.
+     */
+    suspend fun refreshUnreadCounts(accountId: String) = withContext(Dispatchers.IO) {
+        val account = db.account(accountId) ?: return@withContext
+        val password = secrets.getPassword(accountId) ?: return@withContext
+        val folders = storedFolders(accountId).filter { it == Folder.Archive || it == Folder.Spam || it.isCustom }.take(MAX_COUNTED_FOLDERS)
+        val counts = networkCall {
+            ImapClient(account, password).use { imap ->
+                imap.connect()
+                folders.mapNotNull { folder ->
+                    val path = cachedPath(accountId, folder) ?: return@mapNotNull null
+                    imap.unreadCount(path)?.let { folder.key to it }
+                }.toMap()
+            }
         }
-        return out
+        if (db.account(accountId) != null) db.setMeta(unreadKey(accountId), FolderList.encodeCounts(counts))
     }
 
     /** Syncs the Inbox with the server and counts new mail for notifications. */
@@ -247,8 +277,17 @@ class MailRepository(
 
     /** Syncs one folder with the server. A missing server folder is empty, not an error. */
     suspend fun syncFolder(accountId: String, folder: Folder): SyncOutcome = withContext(Dispatchers.IO) {
-        if (folder.isLocalOnly) return@withContext SyncOutcome(0)
+        if (folder == Folder.Outbox) return@withContext SyncOutcome(0)
         folderMutex.withLock {
+            if (folder == Folder.Starred) {
+                // Stars are per folder on the server: look where mail usually is and where some was starred.
+                val archive = Folder.Archive.takeIf { !cachedPath(accountId, it).isNullOrBlank() }
+                val sources = listOf(Folder.Inbox) + listOfNotNull(archive) + db.starredFolders(accountId)
+                for (source in sources.distinct().filter { it != Folder.Drafts && it != Folder.Spam && it != Folder.Trash }) {
+                    syncFolderInternal(accountId, source, notify = source == Folder.Inbox)
+                }
+                return@withLock SyncOutcome(0)
+            }
             if (folder == Folder.Drafts) draftSyncMutex.withLock { processPendingDraftDeletesLocked(accountId) }
             val outcome = syncFolderInternal(accountId, folder, notify = folder == Folder.Inbox)
             syncDraftCopies(accountId)
@@ -300,8 +339,14 @@ class MailRepository(
                 val stale = cached.keys.filter { it !in present }
                 if (stale.isNotEmpty()) db.deleteFolderUids(account.id, folder, stale)
 
-                pushPendingSeen(imap, account.id, folder)
-                val fetched = imap.fetchHeaders(keep).filter { it.uid in keepSet }
+                pushPendingFlags(imap, account.id, folder)
+                // Starred mail is kept however old it is, so the Starred tab has all of it.
+                val starred = if (folder == Folder.Drafts) emptyList() else imap.starredUids()
+                val starredSet = starred.toHashSet()
+                db.clearStars(account.id, folder, older.filter { it !in starredSet })
+                val wanted = keep + starred.takeLast(TRACKED_MESSAGES).filter { it !in keepSet }
+                val wantedSet = wanted.toHashSet()
+                val fetched = imap.fetchHeaders(wanted).filter { it.uid in wantedSet }
                 if (db.account(account.id) == null) return@use SyncOutcome(0)
                 val localDrafts = if (folder == Folder.Drafts) db.localDrafts(account.id) else emptyList()
                 val pendingDeletes = if (folder == Folder.Drafts) pendingDraftDeletes(account.id) else emptyList()
@@ -323,7 +368,7 @@ class MailRepository(
                         subject = parsed.subject,
                         dateMillis = date,
                         // The database keeps mail read while its \Seen update is still on the way.
-                        read = header.flags.any { it.equals("\\SEEN", ignoreCase = true) },
+                        read = folder == Folder.Sent || header.flags.any { it.equals("\\SEEN", ignoreCase = true) },
                         starred = header.flags.any { it.equals("\\FLAGGED", ignoreCase = true) },
                         messageId = parsed.messageId,
                         inReplyTo = parsed.inReplyTo,
@@ -375,6 +420,9 @@ class MailRepository(
                 }
                 if (hiddenUids.isNotEmpty()) db.deleteFolderUids(account.id, folder, hiddenUids.toList())
                 db.upsertHeaders(rows)
+                if (folder == Folder.Sent) {
+                    db.deleteLocalSentCopies(account.id, rows.map { it.messageId }.filter { it.isNotBlank() })
+                }
 
                 val haveBody = cached.filterValues { it }.keys
                 val rowUids = rows.mapTo(HashSet()) { it.uid }
@@ -421,98 +469,126 @@ class MailRepository(
     suspend fun openMessage(messageId: String): FullMessage? = withContext(Dispatchers.IO) {
         var summary = db.summary(messageId) ?: return@withContext null
         if (!summary.hasBody && !summary.folder.isLocalOnly && summary.uid != null) {
-            if (summary.sizeBytes > MAX_BODY_BYTES) throw MailException(MailErrorKind.TooLarge)
-            val account = db.account(summary.accountId) ?: throw MailException(MailErrorKind.NotConfigured)
-            val password = secrets.getPassword(account.id) ?: throw MailException(MailErrorKind.Auth)
-            val uid = summary.uid
-            val folder = summary.folder
-            networkCall {
-                ImapClient(account, password).use { imap ->
-                    imap.connect()
-                    selectForAction(imap, account.id, folder)
-                    val bodies = imap.fetchBodies(listOf(uid))
-                    if (bodies.none { it.uid == uid }) throw MailException(MailErrorKind.Protocol)
-                    storeBodies(account.id, folder, bodies)
-                }
-            }
+            storeBodies(summary.accountId, summary.folder, listOf(fetchBody(summary)))
             summary = db.summary(messageId) ?: return@withContext null
             if (!summary.hasBody) throw MailException(MailErrorKind.Protocol)
         }
         if (!summary.read) {
-            db.markRead(messageId, tellServer = summary.uid != null && !summary.folder.isLocalOnly)
+            db.setFlag(summary.accountId, listOf(messageId), MailFlag.Read, on = true)
             summary = summary.copy(read = true)
         }
         db.fullMessage(messageId)?.copy(summary = summary)
     }
 
-    /** Best-effort: tells the IMAP server the message was read. Failures do not disturb reading. */
-    suspend fun pushSeenFlag(accountId: String, folder: Folder, uid: Long) = withContext(Dispatchers.IO) {
-        if (folder.isLocalOnly) return@withContext
-        try {
-            if (uid !in db.pendingSeenUids(accountId, folder)) return@withContext
-            val account = db.account(accountId) ?: return@withContext
-            val password = secrets.getPassword(accountId) ?: return@withContext
-            networkCall {
-                ImapClient(account, password).use { imap ->
-                    imap.connect()
-                    selectForAction(imap, accountId, folder)
-                    imap.markSeen(listOf(uid))
-                }
+    /** Downloads one whole message from its server folder, within the size limit. */
+    private fun fetchBody(summary: MessageSummary): FetchedBody {
+        val uid = summary.uid ?: throw MailException(MailErrorKind.Protocol)
+        if (summary.sizeBytes > MAX_BODY_BYTES) throw MailException(MailErrorKind.TooLarge)
+        val account = db.account(summary.accountId) ?: throw MailException(MailErrorKind.NotConfigured)
+        val password = secrets.getPassword(account.id) ?: throw MailException(MailErrorKind.Auth)
+        return networkCall {
+            ImapClient(account, password).use { imap ->
+                imap.connect()
+                selectForAction(imap, account.id, summary.folder)
+                imap.fetchBodies(listOf(uid)).firstOrNull { it.uid == uid } ?: throw MailException(MailErrorKind.Protocol)
             }
-            db.clearPendingSeen(accountId, folder, listOf(uid))
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            // It stays pending, so the next sync of this folder tries again.
         }
     }
 
-    /** Sends read marks that did not reach the server earlier. The folder is already selected. */
-    private fun pushPendingSeen(imap: ImapClient, accountId: String, folder: Folder) {
-        val uids = db.pendingSeenUids(accountId, folder)
-        if (uids.isEmpty()) return
-        try {
-            imap.markSeen(uids)
-            db.clearPendingSeen(accountId, folder, uids)
-        } catch (error: MailException) {
-            // A read-only folder can refuse flags. That must not stop the sync.
-            if (error.kind != MailErrorKind.Protocol) throw error
+    /** The bytes of one attachment. They are fetched each time and never stored by Kiri. */
+    suspend fun attachmentBytes(messageId: String, index: Int): ByteArray = withContext(Dispatchers.IO) {
+        val summary = db.summary(messageId) ?: throw MailException(MailErrorKind.Protocol)
+        MimeParser.attachmentBytes(fetchBody(summary).bytes, index) ?: throw MailException(MailErrorKind.Protocol)
+    }
+
+    /**
+     * Stars or unstars mail, or marks it read or unread, on this phone at once. [pushFlags] tells
+     * the server. Taking a star away also clears it from other copies of the same message, or the
+     * Starred tab would go on showing one of those.
+     */
+    suspend fun setFlag(accountId: String, ids: List<String>, flag: MailFlag, on: Boolean) = withContext(Dispatchers.IO) {
+        val all = if (flag == MailFlag.Starred && !on) db.copiesOf(accountId, ids) else ids
+        db.setFlag(accountId, all, flag, on)
+    }
+
+    /** Best-effort: tells the server about flag changes. What fails is sent by the next sync. */
+    suspend fun pushFlags(accountId: String) = withContext(Dispatchers.IO) {
+        folderMutex.withLock {
+            try {
+                val folders = db.foldersWithPendingFlags(accountId).filter { !cachedPath(accountId, it).isNullOrBlank() }
+                if (folders.isEmpty()) return@withLock
+                val account = db.account(accountId) ?: return@withLock
+                val password = secrets.getPassword(accountId) ?: return@withLock
+                networkCall {
+                    ImapClient(account, password).use { imap ->
+                        imap.connect()
+                        for (folder in folders) {
+                            selectForAction(imap, accountId, folder)
+                            pushPendingFlags(imap, accountId, folder)
+                        }
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // The notes stay in the database.
+            }
         }
     }
 
-    /** Moves messages to Archive. */
+    /** Sends flag changes that have not reached the server. The folder is already selected. */
+    private fun pushPendingFlags(imap: ImapClient, accountId: String, folder: Folder) {
+        for (flag in MailFlag.entries) for (on in listOf(true, false)) {
+            val uids = db.pendingFlagUids(accountId, folder, flag, on)
+            if (uids.isEmpty()) continue
+            try {
+                imap.setFlag(uids, flag, on)
+                db.clearPendingFlag(accountId, folder, flag, on, uids)
+            } catch (error: MailException) {
+                // A read-only folder can refuse flags. That must not stop the sync.
+                if (error.kind != MailErrorKind.Protocol) throw error
+            }
+        }
+    }
+
+    /** Moves messages to Archive. Returns what [undoMoves] needs. */
     suspend fun archiveMessages(accountId: String, ids: List<String>) = withContext(Dispatchers.IO) {
         folderMutex.withLock { moveServerMessages(accountId, ids, Folder.Archive) }
     }
 
-    /** Moves messages to another server folder. User-made folders work the same way. */
+    /** Moves messages to another server folder. Returns what [undoMoves] needs. */
     suspend fun moveMessages(accountId: String, ids: List<String>, target: Folder) = withContext(Dispatchers.IO) {
-        if (target.isLocalOnly || target == Folder.Outbox) throw MailException(MailErrorKind.Protocol)
+        if (target.isLocalOnly) throw MailException(MailErrorKind.Protocol)
         folderMutex.withLock { moveServerMessages(accountId, ids, target) }
     }
 
     /**
      * Deletes messages. Server mail moves to Trash, or is removed for good when the server has
-     * no Trash folder. Mail already in Trash and local Sent and draft rows are removed from the
-     * phone. Nothing is removed from the server for good unless [allowPermanent] is set, which
+     * no Trash folder. Drafts and Outbox mail are removed from the phone. A Sent copy that is only
+     * on the phone may have a twin on the server that is not synced yet, so that one is looked up
+     * and deleted too, or it would come back. Returns what [undoMoves] needs. Nothing is removed from the server for good unless [allowPermanent] is set, which
      * the screens do only after the user has confirmed it.
      */
-    suspend fun deleteMessages(accountId: String, ids: List<String>, allowPermanent: Boolean) = withContext(Dispatchers.IO) {
+    suspend fun deleteMessages(accountId: String, ids: List<String>, allowPermanent: Boolean): List<MovedMail> = withContext(Dispatchers.IO) {
         folderMutex.withLock {
             draftSyncMutex.withLock {
                 val wanted = ids.toSet()
                 val summaries = wanted.mapNotNull { db.summary(it) }.filter { it.accountId == accountId }
-                if (summaries.isEmpty()) return@withLock
+                if (summaries.isEmpty()) return@withLock emptyList()
                 val trashPath = cachedPath(accountId, Folder.Trash)
                 val server = summaries.filter { it.uid != null && !it.folder.isLocalOnly }
-                if (!allowPermanent && server.any { it.folder == Folder.Trash || trashPath.isNullOrBlank() }) {
+                val sentHere = summaries.filter {
+                    it.uid == null && it.folder == Folder.Sent && it.messageId.isNotBlank() &&
+                        !cachedPath(accountId, Folder.Sent).isNullOrBlank()
+                }
+                if (!allowPermanent && (server + sentHere).any { it.folder == Folder.Trash || trashPath.isNullOrBlank() }) {
                     throw MailException(MailErrorKind.FolderChanged)
                 }
                 val localDraftRecords = summaries.filter { it.uid == null && it.folder == Folder.Drafts }
                     .mapNotNull { db.localDraft(accountId, it.id) }
                 val draftKeys = localDraftRecords.map { it.messageId }.filter { it.isNotBlank() }.distinct()
                 if (draftKeys.isNotEmpty()) queueDraftDeletes(accountId, draftKeys)
-                val local = summaries.filter { it.uid == null }
+                val local = summaries.filter { it.uid == null && it !in sentHere }
                 val queued = local.filter { it.folder == Folder.Outbox }.map { it.id }
                 val claimed = queued.filterTo(mutableSetOf()) { sending.add(it) }
                 try {
@@ -527,7 +603,7 @@ class MailRepository(
                     removePendingDraftDeletes(accountId, draftKeys)
                     db.deleteServerDraftCopies(accountId, draftKeys)
                 }
-                if (server.isEmpty()) return@withLock
+                if (server.isEmpty() && sentHere.isEmpty()) return@withLock emptyList()
                 val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
                 val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
                 networkCall {
@@ -542,18 +618,28 @@ class MailRepository(
                                 imap.move(uids, trashPath)
                             }
                         }
+                        if (sentHere.isNotEmpty()) {
+                            selectForAction(imap, accountId, Folder.Sent)
+                            val uids = sentHere.flatMap { imap.searchHeader("Message-ID", it.messageId) }.distinct()
+                            when {
+                                uids.isEmpty() -> Unit
+                                trashPath.isNullOrBlank() -> imap.deletePermanently(uids)
+                                else -> imap.move(uids, trashPath)
+                            }
+                        }
                     }
                 }
-                db.deleteMessages(accountId, server.map { it.id })
+                db.deleteMessages(accountId, (server + sentHere).map { it.id })
+                if (trashPath.isNullOrBlank()) emptyList() else movedMail(server.filter { it.folder != Folder.Trash }, Folder.Trash)
             }
         }
     }
 
-    private fun moveServerMessages(accountId: String, ids: List<String>, target: Folder) {
+    private fun moveServerMessages(accountId: String, ids: List<String>, target: Folder): List<MovedMail> {
         val wanted = ids.toSet()
         val messages = wanted.mapNotNull { db.summary(it) }
             .filter { it.accountId == accountId && it.uid != null && !it.folder.isLocalOnly && it.folder != target }
-        if (messages.isEmpty()) return
+        if (messages.isEmpty()) return emptyList()
         val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
         val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
         val destination = cachedPath(accountId, target)
@@ -568,6 +654,43 @@ class MailRepository(
             }
         }
         db.deleteMessages(accountId, messages.map { it.id })
+        return movedMail(messages, target)
+    }
+
+    /** Mail without a Message-ID cannot be found again after a move, so it has no undo. */
+    private fun movedMail(messages: List<MessageSummary>, target: Folder): List<MovedMail> =
+        messages.filter { it.messageId.isNotBlank() }.map { MovedMail(it.messageId, it.folder, target) }
+
+    /**
+     * Moves mail back to where it was. A move gives a message a new number on the server, so it is
+     * found by its Message-ID, newest first. Then the old folders sync, which lists it again.
+     */
+    suspend fun undoMoves(accountId: String, moves: List<MovedMail>) = withContext(Dispatchers.IO) {
+        folderMutex.withLock {
+            val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
+            val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
+            networkCall {
+                ImapClient(account, password).use { imap ->
+                    imap.connect()
+                    for ((to, group) in moves.groupBy { it.to }) {
+                        // The folder is only searched here, so saved message numbers do not matter.
+                        imap.select(cachedPath(accountId, to) ?: throw MailException(MailErrorKind.Protocol))
+                        for ((from, items) in group.groupBy { it.from }) {
+                            val path = cachedPath(accountId, from) ?: throw MailException(MailErrorKind.Protocol)
+                            val uids = items.map {
+                                imap.searchHeader("Message-ID", it.messageId).maxOrNull() ?: throw MailException(MailErrorKind.Protocol)
+                            }
+                            imap.move(uids, path)
+                        }
+                    }
+                }
+            }
+            for (from in moves.map { it.from }.distinct()) {
+                // As for any Inbox sync here, this notes the newest number, so that mail put back is
+                // not announced as new later.
+                syncFolderInternal(accountId, from, notify = from == Folder.Inbox)
+            }
+        }
     }
 
     /**
@@ -688,7 +811,10 @@ class MailRepository(
         runCatching {
             ImapClient(account, password).use { imap ->
                 imap.connect()
-                imap.append(account.sentFolder.ifBlank { "Sent" }, built.bytes)
+                val sentPath = account.sentFolder.ifBlank { "Sent" }
+                // Some providers save a copy by themselves. A second one would show twice in Sent.
+                val saved = imap.selectOrNull(sentPath) != null && imap.searchHeader("Message-ID", built.messageId).isNotEmpty()
+                if (!saved) imap.append(sentPath, built.bytes)
             }
         }
         return true
@@ -912,12 +1038,14 @@ class MailRepository(
                 bodyText = parsed.content.text,
                 bodyHtml = parsed.content.html,
                 remoteImages = RemoteImages.encode(parsed.content.images),
+                attachments = Attachments.encode(parsed.content.attachments),
             )
         }
     }
 
     companion object {
         const val TRACKED_MESSAGES = 200
+        const val MAX_COUNTED_FOLDERS = 60
         const val PREFETCH_MAX_MESSAGES = 25
         const val PREFETCH_MAX_BYTES = 1_500_000L
         const val PREFETCH_TOTAL_BYTES = 8_000_000L

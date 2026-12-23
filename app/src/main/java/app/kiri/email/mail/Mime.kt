@@ -33,6 +33,7 @@ data class ParsedContent(
     val unsupported: String?,
     val preview: String,
     val images: List<RemoteImage> = emptyList(),
+    val attachments: List<Attachment> = emptyList(),
 )
 
 data class ParsedMessage(val headers: ParsedHeaders, val content: ParsedContent)
@@ -40,7 +41,7 @@ data class ParsedMessage(val headers: ParsedHeaders, val content: ParsedContent)
 /**
  * A small, defensive MIME reader. It handles the parts mail actually uses: headers, address
  * lists, encoded words, multipart trees, base64 and quoted-printable, and text/plain or
- * text/html bodies. Attachments and encrypted parts are skipped; HTML is cleaned with
+ * text/html bodies. Attachments are listed and read only on request; HTML is cleaned with
  * [HtmlSanitizer]. Every size has a limit so a hostile message cannot exhaust memory.
  */
 object MimeParser {
@@ -81,7 +82,14 @@ object MimeParser {
         if (text.isEmpty() && html.isNotEmpty()) text = collapse(HtmlSanitizer.toPlainText(html)).take(MAX_TEXT_CHARS)
         if (text.isEmpty() && html.isEmpty() && unsupported != null) text = unsupported
         val preview = collapse(text).take(MAX_PREVIEW_CHARS)
-        return ParsedMessage(headers, ParsedContent(text, html, unsupported, preview, acc.images))
+        return ParsedMessage(headers, ParsedContent(text, html, unsupported, preview, acc.images, acc.attachments))
+    }
+
+    /** The decoded bytes of the attachment at [index] in the list that [parse] gives, or null. */
+    fun attachmentBytes(raw: ByteArray, index: Int): ByteArray? {
+        val acc = Accumulator(wanted = index)
+        walk(raw, acc, 0)
+        return acc.wantedBytes
     }
 
     /** One encoded word: its charset, encoding letter, payload and the index just past it. */
@@ -310,12 +318,16 @@ object MimeParser {
 
     // ---- Bodies --------------------------------------------------------------------------
 
-    private class Accumulator {
+    private class Accumulator(val wanted: Int = -1) {
+        val attachments = mutableListOf<Attachment>()
+        var wantedBytes: ByteArray? = null
         var plain: String = ""
         var html: String = ""
         var unsupported: String? = null
         var images: List<RemoteImage> = emptyList()
         var parts: Int = 0
+        /** The HTML before cleaning, to see which pictures it uses. */
+        var rawHtml: String = ""
     }
 
     private data class ContentType(val type: String, val params: Map<String, String>)
@@ -363,7 +375,12 @@ object MimeParser {
         val headers = parseHeaderMap(split.headerBytes)
         val contentType = parseContentType(headers["content-type"]?.firstOrNull())
         val disposition = headers["content-disposition"]?.firstOrNull().orEmpty()
-        if (disposition.substringBefore(';').trim().equals("attachment", ignoreCase = true)) return
+        val placement = parseContentType(disposition)
+        val fileName = Attachments.fileName(placement.params, contentType.params)
+        if (placement.type == "attachment") {
+            addAttachment(acc, fileName, contentType.type, headers, split.bodyBytes)
+            return
+        }
         if (contentType.type == "multipart/encrypted" ||
             contentType.type == "application/pkcs7-mime" ||
             contentType.type == "application/x-pkcs7-mime"
@@ -383,6 +400,22 @@ object MimeParser {
             }
             return
         }
+        val isText = contentType.type == "text/plain" || contentType.type == "text/html"
+        val hasText = acc.plain.isNotBlank() || acc.html.isNotBlank()
+        // A picture that the HTML shows in place, such as a logo in a signature, is not a file.
+        val contentId = headers["content-id"]?.firstOrNull()?.trim()?.trim('<', '>').orEmpty()
+        val isInlinePicture = contentType.type.startsWith("image/") && contentId.isNotEmpty() && acc.rawHtml.contains("cid:$contentId")
+        val isFile = when {
+            isText -> hasText && fileName.isNotEmpty()
+            isInlinePicture -> false
+            fileName.isNotEmpty() || contentType.type == "text/calendar" -> true
+            // Other nameless text is another form of the message, such as the AMP version.
+            else -> !contentType.type.startsWith("text/")
+        }
+        if (isFile) {
+            addAttachment(acc, fileName, contentType.type, headers, split.bodyBytes)
+            return
+        }
         if (split.bodyBytes.size > MAX_PART_BYTES) return
         val charset = charsetFor(contentType.params["charset"] ?: contentType.params["charset*"])
         when (contentType.type) {
@@ -399,6 +432,7 @@ object MimeParser {
                 if (acc.html.isNotBlank()) return
                 val rawHtml = decodeBody(split.bodyBytes, headers, charset)
                 if (rawHtml.isNotBlank()) {
+                    acc.rawHtml = rawHtml
                     val clean = HtmlSanitizer.sanitize(rawHtml)
                     if (clean.images.isNotEmpty()) acc.images = clean.images
                     if (clean.html.isNotBlank()) acc.html = clean.html
@@ -408,9 +442,25 @@ object MimeParser {
         }
     }
 
+    private fun addAttachment(acc: Accumulator, name: String, type: String, headers: Map<String, List<String>>, body: ByteArray) {
+        val encoding = transferEncoding(headers)
+        if (acc.attachments.size == acc.wanted) {
+            acc.wantedBytes = when (encoding) {
+                "base64" -> decodeBase64Body(String(body, Charsets.ISO_8859_1))
+                "quoted-printable" -> decodeQuotedPrintable(body, body.size)
+                else -> body
+            }
+        }
+        // Every four base64 characters stand for three bytes. That is close enough to show.
+        val size = if (encoding == "base64") body.count { it > 32 } * 3L / 4 else body.size.toLong()
+        acc.attachments += Attachments.create(name, type, size)
+    }
+
+    private fun transferEncoding(headers: Map<String, List<String>>): String =
+        headers["content-transfer-encoding"]?.firstOrNull()?.trim()?.lowercase(Locale.US).orEmpty()
+
     private fun decodeBody(body: ByteArray, headers: Map<String, List<String>>, charset: Charset): String {
-        val encoding = headers["content-transfer-encoding"]?.firstOrNull()?.trim()?.lowercase(Locale.US).orEmpty()
-        val decoded: ByteArray = when (encoding) {
+        val decoded: ByteArray = when (transferEncoding(headers)) {
             "base64" -> decodeBase64Body(String(body, Charsets.ISO_8859_1))
             "quoted-printable" -> decodeQuotedPrintable(body)
             else -> body
@@ -443,7 +493,7 @@ object MimeParser {
     fun isHiddenFormat(ch: Char): Boolean =
         Character.getType(ch) == Character.FORMAT.toInt() && ch !in '\u200C'..'\u200F'
 
-    private fun charsetFor(name: String?): Charset {
+    internal fun charsetFor(name: String?): Charset {
         val key = name?.substringBefore('*')?.trim()?.lowercase(Locale.US).orEmpty()
         val known: Charset? = when (key) {
             "", "utf-8", "utf8" -> Charsets.UTF_8
@@ -552,7 +602,7 @@ object MimeParser {
         return decoded + "\n".toByteArray() + text.substring(at).toByteArray(Charsets.ISO_8859_1)
     }
 
-    private fun decodeQuotedPrintable(body: ByteArray): ByteArray {
+    private fun decodeQuotedPrintable(body: ByteArray, limit: Int = MAX_PART_BYTES): ByteArray {
         val out = ByteArrayOutputStream(body.size)
         var i = 0
         while (i < body.size) {
@@ -576,7 +626,7 @@ object MimeParser {
                     }
                 }
             }
-            if (out.size() < MAX_PART_BYTES) out.write(b)
+            if (out.size() < limit) out.write(b)
             i++
         }
         return out.toByteArray()

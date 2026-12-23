@@ -11,7 +11,7 @@ data class FetchMeta(
 )
 
 /** One mailbox from a LIST response. Flags are upper-case, for example `\\SENT`. */
-data class MailboxInfo(val name: String, val flags: Set<String>)
+data class MailboxInfo(val name: String, val flags: Set<String>, val delimiter: String? = null)
 
 /**
  * Small IMAP helpers that do not touch a socket, so unit tests can check them directly.
@@ -23,6 +23,7 @@ object ImapWire {
     private val SIZE = Regex("\\bRFC822\\.SIZE (\\d+)", RegexOption.IGNORE_CASE)
     private val INTERNALDATE = Regex("\\bINTERNALDATE \"([^\"]+)\"", RegexOption.IGNORE_CASE)
     private val UIDVALIDITY = Regex("\\[UIDVALIDITY (\\d+)]", RegexOption.IGNORE_CASE)
+    private val UNSEEN = Regex("\\(UNSEEN (\\d+)\\)\\s*$", RegexOption.IGNORE_CASE)
     private val EXISTS = Regex("^\\* (\\d+) EXISTS", RegexOption.IGNORE_CASE)
 
     /**
@@ -73,8 +74,9 @@ object ImapWire {
             val close = line.indexOf(')', open + 1)
             if (open < 0 || close < 0) continue
             val flags = parseFlags(line.substring(open + 1, close))
-            val name = mailboxName(line.substring(close + 1).trim()) ?: continue
-            if (name.isNotBlank()) out += MailboxInfo(name, flags)
+            val rest = line.substring(close + 1).trim()
+            val name = mailboxName(rest) ?: continue
+            if (name.isNotBlank()) out += MailboxInfo(name, flags, delimiter(rest))
         }
         return out
     }
@@ -139,6 +141,17 @@ object ImapWire {
         }
         return out.toString()
     }
+
+    /** The character between a folder and its subfolder, or null on a server without them. */
+    private fun delimiter(rest: String): String? {
+        if (!rest.startsWith("\"")) return null
+        val end = endOfQuoted(rest, 0) ?: return null
+        return rest.substring(1, end - 1).replace(Regex("\\\\(.)"), "$1").takeIf { it.length == 1 }
+    }
+
+    /** Reads the unread count from a STATUS response. */
+    fun parseUnseen(lines: List<String>): Int? =
+        lines.firstNotNullOfOrNull { UNSEEN.find(it)?.groupValues?.get(1)?.toIntOrNull() }
 
     /** Reads the mailbox name from `"delimiter" "name"` or `NIL name`. */
     private fun mailboxName(rest: String): String? {

@@ -21,6 +21,12 @@ data class FetchedHeader(
 /** One raw message body from a UID FETCH. */
 data class FetchedBody(val uid: Long, val bytes: ByteArray)
 
+/** The message flags Kiri changes, with their IMAP names. */
+enum class MailFlag(val wire: String) {
+    Read("\\Seen"),
+    Starred("\\Flagged"),
+}
+
 /** The selected mailbox's state. */
 data class SelectInfo(val exists: Int, val uidValidity: Long)
 
@@ -192,9 +198,22 @@ class ImapClient(
         return out
     }
 
-    /** Sets the server's \Seen flag for [uids] in the selected mailbox. */
-    fun markSeen(uids: List<Long>) {
-        for (chunk in uids.chunked(500)) command("UID STORE ${chunk.joinToString(",")} +FLAGS.SILENT (\\Seen)")
+    /** Sets or clears [flag] for [uids] in the selected mailbox. */
+    fun setFlag(uids: List<Long>, flag: MailFlag, on: Boolean) {
+        val sign = if (on) '+' else '-'
+        for (chunk in uids.chunked(500)) command("UID STORE ${chunk.joinToString(",")} ${sign}FLAGS.SILENT (${flag.wire})")
+    }
+
+    /** UIDs of the starred messages in the selected mailbox, in ascending order. */
+    fun starredUids(): List<Long> =
+        ImapWire.parseSearch(command("UID SEARCH FLAGGED").untagged.map { it.text }).distinct().sorted()
+
+    /** How many messages in [folder] are unread, without selecting it. Null if the server refuses. */
+    fun unreadCount(folder: String): Int? = try {
+        ImapWire.parseUnseen(command("STATUS ${ImapWire.quote(folder)} (UNSEEN)").untagged.map { it.text })
+    } catch (error: MailException) {
+        if (error.kind != MailErrorKind.Protocol) throw error
+        null
     }
 
     /** Moves messages to [destination]. Uses UID MOVE when offered, else COPY + delete + expunge. */

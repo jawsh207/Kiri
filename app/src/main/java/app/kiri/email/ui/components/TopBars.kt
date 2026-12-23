@@ -104,7 +104,7 @@ fun ListRowContent(
         }
         if (trailing != null) {
             Spacer(Modifier.width(8.dp))
-            trailing()
+            Row(verticalAlignment = Alignment.CenterVertically) { trailing() }
         }
     }
 }

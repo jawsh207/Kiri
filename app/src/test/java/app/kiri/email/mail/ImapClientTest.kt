@@ -73,9 +73,9 @@ class ImapClientTest {
                 assertEquals(9L, bodies.first().uid)
                 assertArrayEquals(rawTwo.toByteArray(Charsets.ISO_8859_1), bodies.first().bytes)
 
-                // The client never sent STORE with \Seen before markSeen.
+                // The client never sent STORE with \Seen before setFlag.
                 assertFalse(server.commands.any { it.contains("STORE") })
-                imap.markSeen(listOf(9L))
+                imap.setFlag(listOf(9L), MailFlag.Read, on = true)
                 assertTrue(server.messages.first { it.uid == 9L }.flags.contains("\\Seen"))
                 assertTrue(server.messages.first { it.uid == 5L }.flags.contains("\\Seen"))
                 assertFalse(server.messages.first { it.uid == 12L }.flags.contains("\\Seen"))
@@ -89,6 +89,29 @@ class ImapClientTest {
             assertEquals(listOf(password), server.loginPasswords.toList())
             assertTrue(server.commands.first { it.contains("UID FETCH") && it.contains("HEADER.FIELDS") }.contains("BODY.PEEK[HEADER.FIELDS"))
             assertTrue(server.commands.any { it.contains("UID FETCH") && it.contains("BODY.PEEK[]") })
+            server.assertOk()
+        }
+    }
+
+    @Test
+    fun starsAndReadMarksCanBeSetAndCleared() {
+        FakeImapServer(TlsMode.Implicit).use { server ->
+            server.addMessage(1, "From: a@example.com\r\nSubject: One\r\n\r\nBody\r\n", flags = setOf("\\Seen"))
+            server.addMessage(2, "From: a@example.com\r\nSubject: Two\r\n\r\nBody\r\n")
+            val account = TestTls.account("localhost", server.port, TlsMode.Implicit)
+            ImapClient(account, password, TestTls.sockets()).use { imap ->
+                imap.connect()
+                imap.select("INBOX")
+                imap.setFlag(listOf(2L), MailFlag.Starred, on = true)
+                assertEquals(listOf(2L), imap.starredUids())
+                imap.setFlag(listOf(2L), MailFlag.Starred, on = false)
+                assertEquals(emptyList<Long>(), imap.starredUids())
+                assertEquals(1, imap.unreadCount("Work/Clients"))
+                imap.setFlag(listOf(1L), MailFlag.Read, on = false)
+                assertEquals(2, imap.unreadCount("Work/Clients"))
+                server.refusedStatus = setOf("Gone")
+                assertEquals("A folder that cannot be counted must not stop the others", null, imap.unreadCount("Gone"))
+            }
             server.assertOk()
         }
     }

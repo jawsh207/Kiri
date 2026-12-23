@@ -23,12 +23,12 @@ import app.kiri.email.data.Folder
 
 /**
  * Folders offered as move targets: Inbox and every server folder except the current one.
- * Local-only folders and Drafts are not move targets.
+ * Sent, Drafts and Outbox are not move targets.
  */
 fun moveTargets(currentFolder: Folder?, folders: List<Folder>): List<Folder> = buildList {
     add(Folder.Inbox)
     for (folder in folders) {
-        if (folder == Folder.Inbox || folder == Folder.Outbox || folder == Folder.Drafts) continue
+        if (folder == Folder.Inbox || folder == Folder.Sent || folder == Folder.Outbox || folder == Folder.Drafts) continue
         add(folder)
     }
 }.filter { it != currentFolder }.distinctBy { it.key }

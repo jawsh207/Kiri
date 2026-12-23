@@ -13,14 +13,20 @@ other push service.
 ## What works in 0.1.0
 
 - **Add an account.** Email address, app password, display name, IMAP and SMTP servers. Common
-  providers fill in their servers from the email domain; every field can be changed. Kiri
+  providers fill in their servers from the email domain, and the server fields stay hidden unless
+  you tap **Change** or the provider is unknown. Kiri
   checks both sign-ins before it saves anything.
-- **Inbox, Sent and folders.** The newest 200 headers in each server folder sync with the
-  server. The middle bottom tab opens Outbox, Drafts and every server folder, including
-  Archive, Spam, Trash and folders you made on the server. A folder that does not exist on the
+- **Inbox, Starred and Folders.** The newest 200 headers in each server folder sync with the
+  server, and so does older starred mail. Starred lists starred mail from the Inbox, Archive and
+  other folders Kiri has synced. Folders has two parts: **Mailboxes** (Sent, Drafts, Outbox while
+  something is in it, Archive, Spam and Trash) and **Your folders**, with subfolders indented.
+  Archive, Spam and your folders show unread counts, and your folders can be pinned to the top. A folder that does not exist on the
   server shows as empty, not as a sync error. Read and star flags follow the server. New
   message, reply and reply all send over SMTP TLS, and replies follow Reply-To; a copy goes to
-  Sent and is appended to the server's Sent mailbox when the provider allows it.
+  Sent and is appended to the server's Sent mailbox when the provider allows it. Sent also shows
+  mail you sent from other devices.
+- **Star and mark as unread.** From an open message, or for several selected messages. The change
+  shows at once and reaches the server later if the phone is offline.
 - **Bottom tabs.** Inbox shows how many saved messages are unread. Folders shows a dot when a
   message in the Outbox could not be sent. An open folder has its
   name and a back button at the top. The tabs hide while you search.
@@ -29,8 +35,9 @@ other push service.
   closed. With app lock on, it waits until you unlock Kiri. If the server refuses it, it is marked
   **Not sent**; open it to see why, then edit it, send it again or delete it.
 - **Archive, delete and move.** Long press a message or tap its sender image to select one or
-  more messages, then archive, move or delete them with the buttons that replace the bottom tabs. An open message has Archive, Delete and
-  Move buttons next to Reply and Reply all. Move lists Inbox and every server folder, including
+  more messages, then archive, move or delete them with the buttons that replace the bottom tabs.
+  An open message has the same buttons, with Reply and Reply all, in a bar at the bottom.
+  **Undo** moves the mail back for a few seconds after each of these. Move lists Inbox and every server folder, including
   user-made folders. Delete moves server mail to Trash; mail already in Trash is removed for
   good. If the server has no Trash folder, Delete removes the mail for good. Kiri asks first
   whenever mail would be removed for good.
@@ -45,6 +52,9 @@ other push service.
   locked WebView with JavaScript off. Styles, tables and layout are kept. Remote images stay
   blocked until you tap **Show remote images** near the sender card; only allowed HTTPS
   images load. Links work only after a tap and only for `http`, `https` and `mailto`.
+- **Attachments.** An open message lists the files sent with it. **Save** puts one in the phone's
+  Downloads folder, and **Open** then hands it to another app. A saved file is outside Kiri's
+  encryption. Messages over 8 MB cannot be loaded yet, so neither can their files.
 - **Search.** Finds words in the sender, recipients, subject and preview of cached mail.
   Letter case is ignored for all letters, including letters outside plain English (for
   example é and É, or Cyrillic). On the Folders tab, the same search bar filters the folder
@@ -65,9 +75,8 @@ other push service.
 - **OAuth 2.0 sign-in.** Kiri uses IMAP/SMTP passwords and app passwords only. Gmail needs
   2-step verification and an app password. Outlook.com usually requires OAuth now, so it may
   not accept an app password. OAuth 2.0 with PKCE in a Custom Tab is the next sign-in step.
-- **Attachments** are not downloaded or shown. Encrypted (S/MIME, PGP) parts show a short
+- **Sending attachments** is not possible yet. Encrypted (S/MIME, PGP) parts show a short
   notice instead of the body.
-- **Star action** is not added yet; star flags from the server are only shown.
 - **Drafts from other mail apps** show in the Drafts folder but are read-only here.
 - **One account.**
 - **No UnifiedPush.** This is on purpose: background sync is WorkManager only.

@@ -29,7 +29,16 @@ First working version. Needs Android 16 or later.
   is busy, and are sent later, also when Kiri is closed. A message the server refuses is marked
   **Not sent** with the reason, and can be edited, sent again or deleted.
 - An open folder shows its name and a back button. The bottom tabs hide during search, and
-  Archive, Move and Delete take their place while messages are selected.
+  the selection buttons take their place while messages are selected.
+- Three tabs: Inbox, Starred and Folders. Folders lists the mailboxes and your own folders apart,
+  with unread counts, indented subfolders and pins.
+- Star messages and mark them as unread, also while offline.
+- Undo after Archive, Move and Delete.
+- Attachments are listed with each message and can be saved to Downloads.
+- Sent syncs with the server and shows mail sent from other devices.
+- The actions of an open message stay in a bar at the bottom.
+- The message list follows the phone's 12-hour or 24-hour clock.
+- Setup hides the server fields for providers it knows.
 - Optional app lock bound to the phone's screen lock or fingerprint; while locked, Kiri
   closes the database and clears loaded mail from memory, and background sync waits.
 - Optional private notifications that never show sender, subject or body.

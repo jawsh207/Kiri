@@ -21,6 +21,27 @@
     <string name="delete_forever_no_trash">Kiri found no Trash folder on your mail server. This mail will be removed from the server and cannot be recovered.</string>
     <string name="move">Move</string>
     <string name="move_to">Move to</string>
+    <string name="star">Star</string>
+    <string name="unstar">Unstar</string>
+    <string name="mark_unread">Mark as unread</string>
+    <string name="mark_unread_short">Unread</string>
+    <string name="mark_read_short">Read</string>
+    <plurals name="archived">
+        <item quantity="one">%1$d message archived</item>
+        <item quantity="other">%1$d messages archived</item>
+    </plurals>
+    <plurals name="moved">
+        <item quantity="one">%1$d message moved</item>
+        <item quantity="other">%1$d messages moved</item>
+    </plurals>
+    <plurals name="deleted">
+        <item quantity="one">%1$d message deleted</item>
+        <item quantity="other">%1$d messages deleted</item>
+    </plurals>
+    <string name="undo">Undo</string>
+    <string name="undo_working">Moving back…</string>
+    <string name="undo_done">Moved back</string>
+    <string name="undo_failed">Could not undo. The mail is still in the folder it was moved to.</string>
     <string name="selected_count">%1$d selected</string>
     <string name="clear_selection">Clear selection</string>
 
@@ -46,6 +67,8 @@
     <string name="password_note_outlook">Outlook usually requires OAuth sign-in now. An app password may not work.</string>
     <string name="password_note_app">Use an app-specific password from your provider. Your normal password may not work.</string>
     <string name="section_servers">Mail servers</string>
+    <string name="servers_found">Mail servers set up for you</string>
+    <string name="servers_change">Change</string>
     <string name="server_note">Kiri only connects over TLS. Ask your provider if you do not know these settings.</string>
     <string name="imap_host">IMAP host</string>
     <string name="imap_port">IMAP port</string>
@@ -71,8 +94,9 @@
 
     <!-- Home -->
     <string name="tab_inbox">Inbox</string>
+    <string name="tab_starred">Starred</string>
     <string name="tab_folders">Folders</string>
-    <string name="tab_sent">Sent</string>
+    <string name="folder_sent">Sent</string>
     <string name="tab_inbox_unread">Inbox, %1$d unread</string>
     <string name="tab_folders_unsent">Folders, unsent mail in Outbox</string>
     <plurals name="outbox_not_sent">
@@ -90,7 +114,7 @@
     <string name="folder_spam">Spam</string>
     <string name="folder_trash">Trash</string>
     <string name="search_inbox">Search inbox</string>
-    <string name="search_sent">Search sent mail</string>
+    <string name="search_starred">Search starred mail</string>
     <string name="search_folder">Search %1$s</string>
     <string name="search_folders">Search folders</string>
     <string name="clear_search">Clear search</string>
@@ -100,8 +124,10 @@
     <string name="section_earlier">Earlier</string>
     <string name="inbox_empty_title">Your inbox is empty</string>
     <string name="inbox_empty_body">New mail will appear here. Pull down to check again.</string>
+    <string name="starred_empty_title">No starred messages</string>
+    <string name="starred_empty_body">Star a message to find it here quickly.</string>
     <string name="sent_empty_title">No sent messages yet</string>
-    <string name="sent_empty_body">Messages you send from Kiri show up here.</string>
+    <string name="sent_empty_body">Messages you send show up here.</string>
     <string name="outbox_empty_title">Your outbox is empty</string>
     <string name="outbox_empty_body">Messages wait here until they are sent.</string>
     <string name="archive_empty_title">No archived messages</string>
@@ -114,6 +140,13 @@
     <string name="trash_empty_body">Deleted messages stay here until you delete them forever.</string>
     <string name="folder_empty_title">This folder is empty</string>
     <string name="folder_empty_body">Messages in this folder show up here. Pull down to check again.</string>
+    <string name="section_pinned">Pinned</string>
+    <string name="section_mailboxes">Mailboxes</string>
+    <string name="section_own_folders">Your folders</string>
+    <string name="pin">Pin to top</string>
+    <string name="unpin">Unpin</string>
+    <string name="unread_count">%1$d unread</string>
+    <string name="no_folders_title">No matching folders</string>
     <string name="no_results_title">No matching messages</string>
     <string name="no_results_body">Try a different word, or clear the search.</string>
     <string name="sync_failed_title">Could not sync mail</string>
@@ -136,6 +169,10 @@
     <string name="message_loading">Loading message…</string>
     <string name="message_body_error">Could not load this message.</string>
     <string name="message_no_body">This message has no text.</string>
+    <string name="save">Save</string>
+    <string name="open">Open</string>
+    <string name="attachment_saved">Saved to Downloads</string>
+    <string name="attachment_no_app">No app found to open this file.</string>
     <string name="message_too_large">This message is too large to load safely.</string>
     <string name="remote_blocked_note">Remote images are blocked.</string>
     <string name="scripts_blocked_note">Scripts, trackers and forms were removed.</string>
