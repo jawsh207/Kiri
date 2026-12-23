@@ -116,6 +116,15 @@ class MailRepository(
     suspend fun messages(accountId: String, folder: Folder, query: String): List<MessageSummary> =
         withContext(Dispatchers.IO) { db.messages(accountId, folder, query) }
 
+    /** Unread messages saved from the Inbox, for the badge on its tab. */
+    suspend fun inboxUnread(accountId: String): Int =
+        withContext(Dispatchers.IO) { db.unreadCount(accountId, Folder.Inbox) }
+
+    /** Ids of drafts the user tried to send that did not go out. Leaves out one being sent now. */
+    suspend fun unsentDrafts(accountId: String): Set<String> = withContext(Dispatchers.IO) {
+        readUnsentDrafts(accountId).filterTo(mutableSetOf()) { it !in sending }
+    }
+
     private fun folderMetaKey(accountId: String, folder: Folder): String = "folder_${accountId}_${folder.key}"
 
     private fun foldersMetaKey(accountId: String): String = "folders_$accountId"
@@ -550,8 +559,10 @@ class MailRepository(
         if (!sending.add(draftId)) throw MailException(MailErrorKind.Protocol)
         try {
             val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
-            val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
             if (db.localDraft(accountId, draftId) == null) throw MailException(MailErrorKind.Protocol)
+            // Noted before the send, so it also holds if Android stops the app midway.
+            runCatching { markUnsent(accountId, draftId) }
+            val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
             val built = OutgoingMail.build(account, draft)
             val recipients = Addresses.plainList(draft.to + draft.cc + draft.bcc)
             networkCall {
@@ -672,6 +683,17 @@ class MailRepository(
         }
         if (newUid == null) throw MailException(MailErrorKind.Protocol)
         db.setDraftUploaded(accountId, draftId, draft.dateMillis, newUid)
+    }
+
+    private fun unsentDraftsKey(accountId: String): String = "unsent_drafts_$accountId"
+
+    /** A sent or deleted draft has no row any more, so its note drops out here by itself. */
+    private fun readUnsentDrafts(accountId: String): List<String> =
+        db.meta(unsentDraftsKey(accountId)).orEmpty().split('\n')
+            .filter { it.isNotEmpty() && db.localDraft(accountId, it) != null }
+
+    private fun markUnsent(accountId: String, draftId: String) = synchronized(draftQueueLock) {
+        db.setMeta(unsentDraftsKey(accountId), (readUnsentDrafts(accountId) + draftId).distinct().joinToString("\n"))
     }
 
     private fun draftDeletesKey(accountId: String): String = "draft_deletes_$accountId"

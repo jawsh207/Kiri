@@ -65,7 +65,8 @@ fun InitialAvatar(name: String, address: String, size: Dp = 44.dp, onClick: (() 
 /**
  * One message in a folder list. Unread mail is bold and has a small dot. The sender (or, in
  * Sent, the recipients) comes first, then the subject and a preview. Long press or a tap on
- * the sender image starts multi-select; selected rows use the container colour.
+ * the sender image starts multi-select; selected rows use the container colour. [unsent] marks
+ * a draft that could not be sent.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -76,6 +77,7 @@ fun MailRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     selected: Boolean = false,
+    unsent: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     onAvatarClick: (() -> Unit)? = null,
 ) {
@@ -129,6 +131,15 @@ fun MailRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    if (unsent) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            stringResource(R.string.not_sent),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = scheme.error,
+                            maxLines = 1,
+                        )
+                    }
                     if (message.starred) {
                         Spacer(Modifier.width(6.dp))
                         Icon(

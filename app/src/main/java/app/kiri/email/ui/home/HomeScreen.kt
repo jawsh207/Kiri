@@ -8,12 +8,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -35,15 +38,19 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.ShortNavigationBarItem
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -62,7 +69,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -72,6 +82,9 @@ import app.kiri.email.data.Folder
 import app.kiri.email.data.MessageSummary
 import app.kiri.email.ui.KiriUiState
 import app.kiri.email.ui.KiriViewModel
+import app.kiri.email.ui.components.ActionBar
+import app.kiri.email.ui.components.BackTopBar
+import app.kiri.email.ui.components.BarAction
 import app.kiri.email.ui.components.BottomBar
 import app.kiri.email.ui.components.DeleteForeverDialog
 import app.kiri.email.ui.components.EmptyState
@@ -97,8 +110,11 @@ import java.time.ZoneId
  * The main screen: a pinned search pill (turning into a search field when tapped) with a
  * settings button, three bottom tabs (Inbox, Folders, Sent), a New message button, pull to
  * refresh, and the message list under Today, Yesterday and Earlier. Search also filters the
- * folder list. Long press or a tap on a sender image starts multi-select for Archive, Delete
- * and Move.
+ * folder list. An open folder shows its name and a back button instead of the pill. Long press
+ * or a tap on a sender image starts multi-select, which puts Archive, Move and Delete where the
+ * tabs are and stops swiping, so a stray touch cannot drop the selection. The tabs are hidden
+ * during search to leave room for results. Inbox carries its unread count, and Folders a dot
+ * when a message could not be sent.
  *
  * The three tabs sit side by side as pages, as the pads do in Calculator: the content slides
  * with the finger, the bottom bar follows it, the ends stop rather than wrap round, and a tap
@@ -225,23 +241,16 @@ fun HomeScreen(
     }
 
     Scaffold(
+        // With the tabs hidden in search, the list itself has to stay clear of the keyboard.
+        contentWindowInsets = ScaffoldDefaults.contentWindowInsets.union(WindowInsets.ime),
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
                 when {
                     selectionMode -> SelectionTopBar(
                         count = selectedIds.size,
-                        deleteForever = deleteForever,
-                        canArchive = canArchive,
-                        canMove = canMove,
                         busy = busy,
                         onClose = { if (!busy) selectedIds = emptySet() },
-                        onArchive = { viewModel.archiveMessages(action, selectedIds.toList()) },
-                        onDelete = {
-                            if (deleteForever) confirmDelete = true
-                            else viewModel.deleteMessages(action, selectedIds.toList(), confirmedForever = false)
-                        },
-                        onMove = { showMoveDialog = true },
                     )
                     ui.searchActive -> SearchField(
                         value = ui.query,
@@ -249,6 +258,18 @@ fun HomeScreen(
                         onClose = { viewModel.setSearchActive(false) },
                         placeholder = placeholder,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                    !ui.showFolderList && folder.isOther -> BackTopBar(
+                        title = folder.title(),
+                        onBack = viewModel::openFolderList,
+                        actions = {
+                            IconButton(onClick = { viewModel.setSearchActive(true) }) {
+                                Icon(Icons.Rounded.Search, placeholder)
+                            }
+                            IconButton(onClick = onOpenSettings) {
+                                Icon(Icons.Rounded.Settings, stringResource(R.string.settings))
+                            }
+                        },
                     )
                     else -> SearchPill(
                         placeholder = placeholder,
@@ -270,56 +291,107 @@ fun HomeScreen(
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 ) {
-                    Icon(Icons.Rounded.Add, stringResource(R.string.new_message))
+                    Icon(Icons.Rounded.Edit, stringResource(R.string.new_message))
                 }
             }
         },
         bottomBar = {
-            BottomBar {
-                val inboxSelected = shownTab == 0
-                ShortNavigationBarItem(
-                    selected = inboxSelected,
-                    onClick = {
-                        if (inboxSelected && !ui.showFolderList && folder == Folder.Inbox) {
-                            scope.launch { inboxList.animateScrollToItem(0) }
-                        } else {
-                            viewModel.selectFolder(Folder.Inbox)
+            when {
+                selectionMode -> ActionBar(
+                    actions = buildList {
+                        if (canArchive) {
+                            add(BarAction(Icons.Outlined.Archive, stringResource(R.string.archive)) {
+                                viewModel.archiveMessages(action, selectedIds.toList())
+                            })
                         }
-                    },
-                    icon = { Icon(if (inboxSelected) Icons.Filled.Inbox else Icons.Outlined.Inbox, contentDescription = null) },
-                    label = { Text(stringResource(R.string.tab_inbox)) },
-                )
-                val foldersSelected = shownTab == 1
-                ShortNavigationBarItem(
-                    selected = foldersSelected,
-                    onClick = {
-                        if (foldersSelected && ui.showFolderList) {
-                            scope.launch { foldersList.animateScrollToItem(0) }
-                        } else {
-                            viewModel.openFolderList()
+                        if (canMove) {
+                            add(BarAction(Icons.AutoMirrored.Outlined.DriveFileMove, stringResource(R.string.move)) {
+                                showMoveDialog = true
+                            })
                         }
+                        add(BarAction(
+                            Icons.Outlined.Delete,
+                            stringResource(if (deleteForever) R.string.delete_forever else R.string.delete),
+                        ) {
+                            if (deleteForever) confirmDelete = true
+                            else viewModel.deleteMessages(action, selectedIds.toList(), confirmedForever = false)
+                        })
                     },
-                    icon = { Icon(if (foldersSelected) Icons.Filled.Folder else Icons.Outlined.Folder, contentDescription = null) },
-                    label = { Text(stringResource(R.string.tab_folders)) },
+                    enabled = !busy,
                 )
-                val sentSelected = shownTab == 2
-                ShortNavigationBarItem(
-                    selected = sentSelected,
-                    onClick = {
-                        if (sentSelected && !ui.showFolderList && folder == Folder.Sent) {
-                            scope.launch { sentList.animateScrollToItem(0) }
-                        } else {
-                            viewModel.selectFolder(Folder.Sent)
-                        }
-                    },
-                    icon = {
-                        Icon(
-                            if (sentSelected) Icons.AutoMirrored.Filled.Send else Icons.AutoMirrored.Outlined.Send,
-                            contentDescription = null,
-                        )
-                    },
-                    label = { Text(stringResource(R.string.tab_sent)) },
-                )
+                !ui.searchActive -> BottomBar {
+                    val inboxSelected = shownTab == 0
+                    ShortNavigationBarItem(
+                        selected = inboxSelected,
+                        onClick = {
+                            if (inboxSelected && !ui.showFolderList && folder == Folder.Inbox) {
+                                scope.launch { inboxList.animateScrollToItem(0) }
+                            } else {
+                                viewModel.selectFolder(Folder.Inbox)
+                            }
+                        },
+                        icon = {
+                            BadgedBox(
+                                badge = {
+                                    if (ui.inboxUnread > 0) {
+                                        Badge(
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                                        ) { Text(if (ui.inboxUnread > 99) "99+" else ui.inboxUnread.toString()) }
+                                    }
+                                },
+                            ) {
+                                Icon(if (inboxSelected) Icons.Filled.Inbox else Icons.Outlined.Inbox, contentDescription = null)
+                            }
+                        },
+                        label = {
+                            TabLabel(
+                                stringResource(R.string.tab_inbox),
+                                if (ui.inboxUnread > 0) stringResource(R.string.tab_inbox_unread, ui.inboxUnread) else null,
+                            )
+                        },
+                    )
+                    val foldersSelected = shownTab == 1
+                    ShortNavigationBarItem(
+                        selected = foldersSelected,
+                        onClick = {
+                            if (foldersSelected && ui.showFolderList) {
+                                scope.launch { foldersList.animateScrollToItem(0) }
+                            } else {
+                                viewModel.openFolderList()
+                            }
+                        },
+                        icon = {
+                            BadgedBox(badge = { if (ui.unsentDrafts.isNotEmpty()) Badge() }) {
+                                Icon(if (foldersSelected) Icons.Filled.Folder else Icons.Outlined.Folder, contentDescription = null)
+                            }
+                        },
+                        label = {
+                            TabLabel(
+                                stringResource(R.string.tab_folders),
+                                if (ui.unsentDrafts.isNotEmpty()) stringResource(R.string.tab_folders_unsent) else null,
+                            )
+                        },
+                    )
+                    val sentSelected = shownTab == 2
+                    ShortNavigationBarItem(
+                        selected = sentSelected,
+                        onClick = {
+                            if (sentSelected && !ui.showFolderList && folder == Folder.Sent) {
+                                scope.launch { sentList.animateScrollToItem(0) }
+                            } else {
+                                viewModel.selectFolder(Folder.Sent)
+                            }
+                        },
+                        icon = {
+                            Icon(
+                                if (sentSelected) Icons.AutoMirrored.Filled.Send else Icons.AutoMirrored.Outlined.Send,
+                                contentDescription = null,
+                            )
+                        },
+                        label = { Text(stringResource(R.string.tab_sent)) },
+                    )
+                }
             }
         },
     ) { padding ->
@@ -328,6 +400,7 @@ fun HomeScreen(
         HorizontalPager(
             state = pager,
             modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()),
+            userScrollEnabled = !selectionMode,
             key = { it },
         ) { page ->
             when (page) {
@@ -361,6 +434,7 @@ fun HomeScreen(
                 } else {
                     FolderPage(
                         folders = ui.folders,
+                        unsentCount = ui.unsentDrafts.size,
                         query = ui.query,
                         listState = foldersList,
                         syncing = ui.syncing,
@@ -433,6 +507,7 @@ private fun MessageTab(
         loading = if (active) ui.syncing else cached == null || ui.syncing,
         syncing = ui.syncing,
         query = ui.query,
+        unsentDrafts = ui.unsentDrafts,
         error = ui.settings.lastSyncError,
         showError = !ui.searchActive,
         selectedIds = selectedIds,
@@ -485,6 +560,7 @@ private fun MessagePage(
     loading: Boolean,
     syncing: Boolean,
     query: String,
+    unsentDrafts: Set<String>,
     error: String?,
     showError: Boolean,
     selectedIds: Set<String>,
@@ -542,6 +618,7 @@ private fun MessagePage(
                         folder = folder,
                         shape = segmentShape(index, section.messages.size),
                         selected = selected,
+                        unsent = message.id in unsentDrafts,
                         onLongClick = { onSelectedIdsChange(selectedIds + message.id) },
                         onAvatarClick = {
                             onSelectedIdsChange(if (selected) selectedIds - message.id else selectedIds + message.id)
@@ -566,6 +643,7 @@ private fun MessagePage(
 @Composable
 private fun FolderPage(
     folders: List<Folder>,
+    unsentCount: Int,
     query: String,
     listState: LazyListState,
     syncing: Boolean,
@@ -610,6 +688,12 @@ private fun FolderPage(
                     icon = target.icon(),
                     title = target.title(),
                     shape = segmentShape(index, shownFolders.size),
+                    summary = if (target == Folder.Drafts && unsentCount > 0) {
+                        pluralStringResource(R.plurals.drafts_not_sent, unsentCount, unsentCount)
+                    } else {
+                        null
+                    },
+                    summaryColor = MaterialTheme.colorScheme.error,
                     onClick = { onSelectFolder(target) },
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
@@ -618,17 +702,17 @@ private fun FolderPage(
     }
 }
 
+/** A tab's name. [spoken] replaces it for screen readers when the tab has a badge. */
+@Composable
+private fun TabLabel(text: String, spoken: String?) {
+    Text(text, if (spoken != null) Modifier.semantics { contentDescription = spoken } else Modifier)
+}
+
 @Composable
 private fun SelectionTopBar(
     count: Int,
-    deleteForever: Boolean,
-    canArchive: Boolean,
-    canMove: Boolean,
     busy: Boolean,
     onClose: () -> Unit,
-    onArchive: () -> Unit,
-    onDelete: () -> Unit,
-    onMove: () -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
@@ -644,22 +728,6 @@ private fun SelectionTopBar(
             maxLines = 1,
             modifier = Modifier.weight(1f).padding(start = 8.dp),
         )
-        if (canArchive) {
-            IconButton(onClick = onArchive, enabled = !busy) {
-                Icon(Icons.Outlined.Archive, stringResource(R.string.archive))
-            }
-        }
-        IconButton(onClick = onDelete, enabled = !busy) {
-            Icon(
-                Icons.Outlined.Delete,
-                stringResource(if (deleteForever) R.string.delete_forever else R.string.delete),
-            )
-        }
-        if (canMove) {
-            IconButton(onClick = onMove, enabled = !busy) {
-                Icon(Icons.AutoMirrored.Outlined.DriveFileMove, stringResource(R.string.move))
-            }
-        }
     }
 }
 

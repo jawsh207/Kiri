@@ -48,6 +48,8 @@ data class KiriUiState(
     val folders: List<Folder> = listOf(Folder.Outbox, Folder.Drafts),
     val showFolderList: Boolean = false,
     val messages: List<MessageSummary> = emptyList(),
+    val inboxUnread: Int = 0,
+    val unsentDrafts: Set<String> = emptySet(),
     val syncing: Boolean = false,
     val searchActive: Boolean = false,
     val query: String = "",
@@ -277,6 +279,14 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                 current
             }
         }
+        loadBadges(account.id)
+    }
+
+    /** Updates the unread count and the failed sends shown on the bottom tabs. */
+    private suspend fun loadBadges(accountId: String) {
+        val unread = attempt { io { container.repository.inboxUnread(accountId) } }.getOrNull() ?: return
+        val unsent = attempt { io { container.repository.unsentDrafts(accountId) } }.getOrNull() ?: return
+        _ui.update { if (it.account?.id == accountId) it.copy(inboxUnread = unread, unsentDrafts = unsent) else it }
     }
 
     /**
@@ -478,6 +488,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                         account = null,
                         folders = listOf(Folder.Outbox, Folder.Drafts),
                         messages = emptyList(),
+                        inboxUnread = 0,
+                        unsentDrafts = emptySet(),
                         folder = Folder.Inbox,
                         showFolderList = false,
                         query = "",
@@ -496,6 +508,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             _ui.update { state ->
                 state.copy(messages = state.messages.map { if (it.id == id) it.copy(read = true) else it })
             }
+            dataScope.launch { loadBadges(message.summary.accountId) }
             val uid = message.summary.uid
             if (!message.summary.folder.isLocalOnly && uid != null) {
                 dataScope.launch {
