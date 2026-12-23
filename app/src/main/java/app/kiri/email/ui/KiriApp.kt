@@ -33,6 +33,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -52,6 +53,7 @@ import app.kiri.email.KiriApplication
 import app.kiri.email.background.MailNotifier
 import app.kiri.email.R
 import app.kiri.email.data.ComposeSeed
+import app.kiri.email.data.Folder
 import app.kiri.email.mail.HtmlSanitizer
 import app.kiri.email.mail.Mailto
 import app.kiri.email.ui.components.EmptyState
@@ -61,11 +63,11 @@ import app.kiri.email.ui.message.MessageScreen
 import app.kiri.email.ui.settings.LicenseScreen
 import app.kiri.email.ui.settings.SecurityDetailsScreen
 import app.kiri.email.ui.settings.SettingsScreen
+import app.kiri.email.ui.setup.AddAccountScreen
 import app.kiri.email.ui.setup.SetupScreen
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** Every screen above the tabs, kept on a small back stack in the view model. */
@@ -75,29 +77,35 @@ sealed interface Screen {
         is Message -> "message:$id"
         // Two of these can be on screen for a moment, one closing and one opening.
         is Compose -> "compose:${System.identityHashCode(seed)}"
+        // The next account must not start with the address typed for the last one.
+        is AddAccount -> "add:${System.identityHashCode(this)}"
         else -> javaClass.name
     }
 
     data object Home : Screen
     data object Settings : Screen
+    class AddAccount : Screen
     data object License : Screen
     data object SecurityDetails : Screen
     data class Message(val id: String) : Screen
     data class Compose(val seed: ComposeSeed) : Screen
 }
 
-/** Tapping the new-mail notification asks the app to go back to the Inbox tab. */
-object InboxRequest {
-    private val _count = MutableStateFlow(0)
-    val count: StateFlow<Int> = _count.asStateFlow()
+/** A tap on a notification: the account it is about and the folder to show. */
+class NotificationTap(val accountId: String?, val folder: Folder)
 
-    fun trigger() {
-        _count.update { it + 1 }
+/** Holds a tapped notification until the app can act on it, for example until it is unlocked. */
+object NotificationTaps {
+    private val _next = MutableStateFlow<NotificationTap?>(null)
+    val next: StateFlow<NotificationTap?> = _next.asStateFlow()
+
+    fun add(tap: NotificationTap) {
+        _next.value = tap
     }
 
-    /** Clears the request after it is handled, so it runs once. */
-    fun consume() {
-        _count.value = 0
+    /** Clears [tap] after it is handled, so it runs once. */
+    fun consume(tap: NotificationTap) {
+        _next.compareAndSet(tap, null)
     }
 }
 
@@ -156,12 +164,12 @@ private fun KiriContent(viewModel: KiriViewModel = viewModel()) {
             }
         }
         ui.account == null -> SetupScreen(viewModel)
-        else -> SignedInApp(viewModel)
+        else -> SignedInApp(viewModel, accountId = ui.account?.id)
     }
 }
 
 @Composable
-private fun SignedInApp(viewModel: KiriViewModel) {
+private fun SignedInApp(viewModel: KiriViewModel, accountId: String?) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -209,14 +217,13 @@ private fun SignedInApp(viewModel: KiriViewModel) {
         viewModel.onReturn()
         onStopOrDispose { }
     }
-    val inboxRequest by InboxRequest.count.collectAsStateWithLifecycle()
-    LaunchedEffect(inboxRequest) {
-        if (inboxRequest > 0) {
-            viewModel.saveOpenDraft()
-            goHome()
-            viewModel.showInbox()
-            InboxRequest.consume()
-        }
+    val notificationTap by NotificationTaps.next.collectAsStateWithLifecycle()
+    LaunchedEffect(notificationTap) {
+        val tap = notificationTap ?: return@LaunchedEffect
+        viewModel.saveOpenDraft()
+        goHome()
+        viewModel.openFromNotification(tap)
+        NotificationTaps.consume(tap)
     }
 
     val openLink: (String) -> Unit = { url ->
@@ -260,17 +267,28 @@ private fun SignedInApp(viewModel: KiriViewModel) {
         ) { (screen, _) ->
             saved.SaveableStateProvider(screen.key) {
                 when (screen) {
-                    Screen.Home -> HomeScreen(
+                    // Another account gets its own tab, selection and list positions.
+                    Screen.Home -> key(accountId) {
+                        HomeScreen(
+                            viewModel = viewModel,
+                            onOpenMessage = { id -> open(Screen.Message(id)) },
+                            onOpenDraft = { id ->
+                                scope.launch {
+                                    val seed = viewModel.openDraft(id)
+                                    if (seed != null) open(Screen.Compose(seed))
+                                }
+                            },
+                            onCompose = { open(Screen.Compose(ComposeSeed())) },
+                            onOpenSettings = { open(Screen.Settings) },
+                            onAddAccount = { open(Screen.AddAccount()) },
+                        )
+                    }
+                    is Screen.AddAccount -> AddAccountScreen(
                         viewModel = viewModel,
-                        onOpenMessage = { id -> open(Screen.Message(id)) },
-                        onOpenDraft = { id ->
-                            scope.launch {
-                                val seed = viewModel.openDraft(id)
-                                if (seed != null) open(Screen.Compose(seed))
-                            }
+                        onBack = {
+                            viewModel.clearAddAccountError()
+                            goBack()
                         },
-                        onCompose = { open(Screen.Compose(ComposeSeed())) },
-                        onOpenSettings = { open(Screen.Settings) },
                     )
                     Screen.Settings -> SettingsScreen(
                         viewModel = viewModel,

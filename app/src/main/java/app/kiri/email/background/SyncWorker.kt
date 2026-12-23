@@ -21,6 +21,7 @@ import androidx.work.WorkerParameters
 import app.kiri.email.KiriApplication
 import app.kiri.email.MainActivity
 import app.kiri.email.R
+import app.kiri.email.data.Account
 import app.kiri.email.data.AppSettings
 import app.kiri.email.data.KiriDatabase
 import app.kiri.email.data.MailRepository
@@ -32,9 +33,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
 /** The objects the app shares. The database opens only when [repository] is first used. */
@@ -68,49 +71,48 @@ class AppContainer(context: Context) {
  */
 class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
-        val app = applicationContext as? KiriApplication ?: return Result.failure()
-        val container = app.container
-        var syncedAccountId: String? = null
+        val container = (applicationContext as? KiriApplication)?.container ?: return Result.failure()
         return try {
-            val settings = container.settings.settings.first()
-            if (!settings.backgroundSync) return Result.success()
-            // With app lock on, the Keystore key cannot be used until the user unlocks Kiri.
-            if (container.secrets.isLockEnabled() && !container.secrets.isUnlocked()) return Result.success()
-            val account = withContext(Dispatchers.IO) { container.repository.accounts().firstOrNull() }
-                ?: return Result.success()
-            syncedAccountId = account.id
-            val outcome = withContext(Dispatchers.IO) { container.repository.syncInbox(account.id) }
-            // The account may have signed out while this sync was running: do not report or notify then.
-            val stillPresent = withContext(Dispatchers.IO) { container.repository.accounts().any { it.id == account.id } }
-            if (!stillPresent) return Result.success()
-            // Re-read the settings and lock state, since the user may have changed them mid-sync.
-            val latest = container.settings.settings.first()
-            if (!latest.backgroundSync) return Result.success()
-            if (container.secrets.isLockEnabled() && !container.secrets.isUnlocked()) return Result.success()
-            container.settings.setSyncResult(ok = true, error = null)
-            if (outcome.newCount > 0 && latest.notifyNewMail) {
-                MailNotifier.notifyNewMail(applicationContext, outcome.newCount)
-            }
-            Result.success()
+            if (!maySync(container)) return Result.success()
+            val accounts = container.repository.accounts()
+            // Side by side, so an account with a slow or broken server does not hold up the others.
+            val synced = coroutineScope { accounts.map { async { sync(container, it, accounts.size > 1) } }.awaitAll() }
+            if (synced.all { it }) Result.success() else tryAgain()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // Kiri locked while the accounts were read, or the store could not be opened.
+            if (maySync(container)) tryAgain() else Result.success()
+        }
+    }
+
+    private fun tryAgain(): Result = if (runAttemptCount < 2) Result.retry() else Result.failure()
+
+    /** With app lock on, the Keystore key cannot be used until the user unlocks Kiri. */
+    private suspend fun maySync(container: AppContainer): Boolean =
+        container.settings.settings.first().backgroundSync &&
+            !(container.secrets.isLockEnabled() && !container.secrets.isUnlocked())
+
+    /** Syncs one account and notifies if its user asked for that. False when it should be tried again. */
+    private suspend fun sync(container: AppContainer, account: Account, several: Boolean): Boolean {
+        val result = try {
+            kotlin.Result.success(container.repository.syncInbox(account.id))
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            // After sign-out or a mid-sync lock there is nothing to report and nothing to retry.
-            val accountId = syncedAccountId
-            val stop = withContext(Dispatchers.IO) {
-                val secrets = container.secrets
-                if (secrets.isLockEnabled() && !secrets.isUnlocked()) {
-                    true
-                } else if (accountId == null) {
-                    false
-                } else {
-                    runCatching { container.repository.accounts().none { it.id == accountId } }.getOrDefault(false)
-                }
-            }
-            if (stop) return Result.success()
-            container.settings.setSyncResult(ok = false, error = applicationContext.getString(mailErrorRes(error)))
-            if (runAttemptCount < 2) Result.retry() else Result.failure()
+            kotlin.Result.failure(error)
         }
+        // The user may have removed the account, locked Kiri or turned sync off meanwhile. Then
+        // there is nothing to report and nothing to try again.
+        val stillHere = runCatching { container.repository.accounts().any { it.id == account.id } }.getOrDefault(true)
+        if (!stillHere || !maySync(container)) return true
+        val error = result.exceptionOrNull()
+        container.settings.setSyncResult(account.id, error?.let { applicationContext.getString(mailErrorRes(it)) })
+        val newCount = result.getOrNull()?.newCount ?: 0
+        if (newCount > 0 && container.settings.settings.first().of(account.id).notifyNewMail) {
+            MailNotifier.notifyNewMail(applicationContext, account, several, newCount)
+        }
+        return error == null
     }
 }
 
@@ -153,7 +155,7 @@ object MailNotifier {
             context.getString(R.string.notification_channel_name),
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-            description = context.getString(R.string.settings_notify_summary)
+            description = context.getString(R.string.notification_channel_summary)
             setShowBadge(true)
         }
         manager.createNotificationChannel(channel)
@@ -169,40 +171,51 @@ object MailNotifier {
     fun canNotify(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    fun notifyNewMail(context: Context, count: Int) {
+    /**
+     * Tells about new mail. With [several] accounts it names the account, but only by the name the
+     * user chose for it: an address would show on the lock screen.
+     */
+    fun notifyNewMail(context: Context, account: Account, several: Boolean, count: Int) {
         if (count <= 0) return
         val text = if (count == 1) {
             context.getString(R.string.notification_one)
         } else {
             context.getString(R.string.notification_many, count)
         }
-        show(context, NEW_MAIL_CHANNEL, NEW_MAIL_ID, R.string.notification_title, text, MainActivity.ACTION_OPEN_INBOX)
+        val title = title(context, account, several, R.string.notification_title, R.string.notification_title_named)
+        show(context, NEW_MAIL_CHANNEL, NEW_MAIL_ID, account, title, text, MainActivity.ACTION_OPEN_INBOX)
     }
 
     /** The background job gave up on a message, which otherwise only the dot in Folders would tell. */
-    fun notifyNotSent(context: Context) {
+    fun notifyNotSent(context: Context, account: Account, several: Boolean) {
+        val title = title(context, account, several, R.string.notification_not_sent_title, R.string.notification_not_sent_title_named)
         val text = context.getString(R.string.notification_not_sent_body)
-        show(context, NOT_SENT_CHANNEL, NOT_SENT_ID, R.string.notification_not_sent_title, text, Intent.ACTION_MAIN)
+        show(context, NOT_SENT_CHANNEL, NOT_SENT_ID, account, title, text, MainActivity.ACTION_OPEN_OUTBOX)
     }
 
-    /** Kiri is open and shows all of this itself. */
+    private fun title(context: Context, account: Account, several: Boolean, @StringRes plain: Int, @StringRes named: Int): String =
+        if (several && account.label.isNotBlank()) context.getString(named, account.label) else context.getString(plain)
+
+    /** Kiri is open and shows all of this itself, for every account. */
     fun clear(context: Context) {
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        manager.cancel(NEW_MAIL_ID)
-        manager.cancel(NOT_SENT_ID)
+        context.getSystemService(NotificationManager::class.java)?.cancelAll()
     }
 
-    private fun show(context: Context, channel: String, id: Int, @StringRes title: Int, text: String, action: String) {
+    private fun show(context: Context, channel: String, id: Int, account: Account, title: String, text: String, action: String) {
         if (!canNotify(context)) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val intent = Intent(context, MainActivity::class.java).apply {
             this.action = action
+            // Extras alone do not tell two intents apart, so without this every notification
+            // would open the account of the newest one.
+            identifier = account.id
+            putExtra(MainActivity.EXTRA_ACCOUNT, account.id)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val pending = PendingIntent.getActivity(context, id, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(context.getString(title))
+            .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(pending)
@@ -211,6 +224,7 @@ object MailNotifier {
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setOnlyAlertOnce(true)
             .build()
-        manager.notify(id, notification)
+        // The account is the tag, so each account has its own notification.
+        manager.notify(account.id, id, notification)
     }
 }

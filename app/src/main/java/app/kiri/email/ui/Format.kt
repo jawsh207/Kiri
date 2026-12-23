@@ -3,7 +3,7 @@ package app.kiri.email.ui
 import android.content.Context
 import android.text.format.DateFormat as AndroidDateFormat
 import app.kiri.email.R
-import app.kiri.email.data.AppSettings
+import app.kiri.email.data.AccountSettings
 import java.text.DateFormat
 import java.time.Instant
 import java.time.ZoneId
@@ -44,7 +44,7 @@ fun fullTime(millis: Long): String {
 }
 
 /** The Settings "Last sync" line: never, syncing, relative time, or the last error. */
-fun syncStatusText(settings: AppSettings, syncing: Boolean, context: Context, now: Long = System.currentTimeMillis()): String {
+fun syncStatusText(settings: AccountSettings, syncing: Boolean, context: Context, now: Long = System.currentTimeMillis()): String {
     if (syncing) return context.getString(R.string.sync_working)
     val error = settings.lastSyncError
     if (!error.isNullOrBlank()) return context.getString(R.string.sync_failed_short, error)

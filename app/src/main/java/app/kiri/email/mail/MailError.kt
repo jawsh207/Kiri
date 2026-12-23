@@ -33,6 +33,9 @@ enum class MailErrorKind {
 
     /** The server replaced the folder, so saved message numbers no longer fit. */
     FolderChanged,
+
+    /** The mailbox is already one of the accounts in Kiri. */
+    AlreadyAdded,
 }
 
 class MailException(val kind: MailErrorKind) : Exception(kind.name)
@@ -52,6 +55,7 @@ fun mailErrorRes(error: Throwable): Int = when (error) {
         MailErrorKind.MessageRefused -> R.string.error_message_refused
         MailErrorKind.Sending -> R.string.error_sending
         MailErrorKind.FolderChanged -> R.string.error_folder_changed
+        MailErrorKind.AlreadyAdded -> R.string.error_already_added
     }
     else -> R.string.error_generic
 }

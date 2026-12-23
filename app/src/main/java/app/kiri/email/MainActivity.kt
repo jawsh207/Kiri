@@ -6,8 +6,10 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import app.kiri.email.ui.InboxRequest
+import app.kiri.email.data.Folder
 import app.kiri.email.ui.KiriApp
+import app.kiri.email.ui.NotificationTap
+import app.kiri.email.ui.NotificationTaps
 import app.kiri.email.ui.theme.KiriTheme
 
 /**
@@ -21,9 +23,9 @@ class MainActivity : ComponentActivity() {
         window.setHideOverlayWindows(true)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        // Only a fresh launch from the notification opens the Inbox. A rotation must not
+        // Only a fresh launch from a notification opens its account. A rotation must not
         // replay the old intent and throw away the screen the user is on.
-        if (savedInstanceState == null && intent?.action == ACTION_OPEN_INBOX) InboxRequest.trigger()
+        if (savedInstanceState == null) openFromNotification(intent)
         setContent {
             KiriTheme {
                 KiriApp()
@@ -31,14 +33,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** A tap on the new-mail notification while the app is open returns to the Inbox. */
+    /** A tap on a notification while the app is open goes to the account it is about. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.action == ACTION_OPEN_INBOX) InboxRequest.trigger()
+        openFromNotification(intent)
+    }
+
+    private fun openFromNotification(intent: Intent?) {
+        if (intent == null) return
+        val folder = when (intent.action) {
+            ACTION_OPEN_INBOX -> Folder.Inbox
+            ACTION_OPEN_OUTBOX -> Folder.Outbox
+            else -> return
+        }
+        NotificationTaps.add(NotificationTap(intent.getStringExtra(EXTRA_ACCOUNT), folder))
     }
 
     companion object {
         const val ACTION_OPEN_INBOX = "app.kiri.email.OPEN_INBOX"
+        const val ACTION_OPEN_OUTBOX = "app.kiri.email.OPEN_OUTBOX"
+        const val EXTRA_ACCOUNT = "account"
     }
 }

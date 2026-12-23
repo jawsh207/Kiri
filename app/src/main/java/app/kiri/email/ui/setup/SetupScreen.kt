@@ -222,13 +222,13 @@ private fun Appear(order: Int, content: @Composable () -> Unit) {
 }
 
 /**
- * The account form. Common providers fill in their IMAP and SMTP servers from the email domain;
+ * The account form, for the first account and for more of them later. Common providers fill in their IMAP and SMTP servers from the email domain;
  * every server field can be changed. The fields stay hidden while the suggestion is used, and
  * open by themselves for an unknown provider. The button first checks both sign-ins, then saves the
  * account. The password is kept in memory only (not in saved state) until it is wrapped.
  */
 @Composable
-private fun AddAccountScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
+fun AddAccountScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val busy = ui.addingAccount
@@ -320,7 +320,7 @@ private fun AddAccountScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
         )
     }
 
-    // System Back returns to the welcome screen; while checking servers it does nothing.
+    // System Back returns to the screen before; while checking servers it does nothing.
     BackHandler { if (!busy) onBack() }
 
     Scaffold(topBar = { BackTopBar(stringResource(R.string.add_account_title), onBack = { if (!busy) onBack() }) }) { padding ->

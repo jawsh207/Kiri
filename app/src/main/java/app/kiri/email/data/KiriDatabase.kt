@@ -187,10 +187,17 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         db.update("accounts", values, "id = ?", arrayOf(accountId))
     }
 
+    /** Saves the user's own name for an account. An empty [label] removes it. */
+    @Synchronized
+    fun setLabel(accountId: String, label: String) {
+        // The account may just have been removed. Its name must not stay behind.
+        if (label.isEmpty() || account(accountId) == null) removeMeta("label_$accountId") else setMeta("label_$accountId", label)
+    }
+
     @Synchronized
     fun accounts(): List<Account> {
         val out = mutableListOf<Account>()
-        db.rawQuery("SELECT id, email, display_name, imap_host, imap_port, imap_tls, smtp_host, smtp_port, smtp_tls, sent_folder, created_at FROM accounts ORDER BY created_at ASC", null).use { cursor ->
+        db.rawQuery("$ACCOUNT_SELECT ORDER BY created_at ASC", null).use { cursor ->
             while (cursor.moveToNext()) out += cursor.toAccount()
         }
         return out
@@ -198,7 +205,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
 
     @Synchronized
     fun account(id: String): Account? {
-        db.rawQuery("SELECT id, email, display_name, imap_host, imap_port, imap_tls, smtp_host, smtp_port, smtp_tls, sent_folder, created_at FROM accounts WHERE id = ?", arrayOf(id)).use { cursor ->
+        db.rawQuery("$ACCOUNT_SELECT WHERE id = ?", arrayOf(id)).use { cursor ->
             return if (cursor.moveToFirst()) cursor.toAccount() else null
         }
     }
@@ -211,8 +218,8 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             db.delete("accounts", "id = ?", arrayOf(accountId))
             db.delete(
                 "meta",
-                "key = ? OR key = ? OR key LIKE ? OR key LIKE ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ?",
-                arrayOf("baseline_$accountId", "highest_uid_$accountId", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId", "draft_deletes_$accountId", "outbox_failed_$accountId", "unread_$accountId", "pinned_$accountId", "delimiter_$accountId"),
+                "key = ? OR key = ? OR key = ? OR key LIKE ? OR key LIKE ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ?",
+                arrayOf("label_$accountId", "baseline_$accountId", "highest_uid_$accountId", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId", "draft_deletes_$accountId", "outbox_failed_$accountId", "unread_$accountId", "pinned_$accountId", "delimiter_$accountId"),
             )
             db.setTransactionSuccessful()
         } finally {
@@ -232,6 +239,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         smtpTls = TlsMode.valueOf(getString(getColumnIndexOrThrow("smtp_tls"))),
         sentFolder = getString(getColumnIndexOrThrow("sent_folder")),
         createdAt = getLong(getColumnIndexOrThrow("created_at")),
+        label = getString(getColumnIndexOrThrow("label")),
     )
 
     // ---- Inbox sync ----------------------------------------------------------------------
@@ -873,6 +881,11 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
 
     companion object {
         const val LIST_LIMIT = 300
+
+        /** Every column of an account, with the user's own name for it from the meta table. */
+        private const val ACCOUNT_SELECT =
+            "SELECT id, email, display_name, imap_host, imap_port, imap_tls, smtp_host, smtp_port, smtp_tls, sent_folder, created_at, " +
+                "COALESCE((SELECT value FROM meta WHERE meta.key = 'label_' || accounts.id), '') AS label FROM accounts"
 
         /** A flag was set or cleared on this phone and the server does not know yet. */
         const val PENDING_ON = 1

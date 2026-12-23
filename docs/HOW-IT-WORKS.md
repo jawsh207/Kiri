@@ -21,9 +21,10 @@ Google service: no Google sign-in, no Firebase, no push service.
 | Welcome | Explains the two main points and opens the account form | `ui/setup/SetupScreen.kt` |
 | Add account | Email, app password, display name, IMAP and SMTP servers; checks both sign-ins | `ui/setup/SetupScreen.kt` |
 | Inbox, Starred and Folders | Search pill (with settings) and search field, grouped message cards, pull to refresh, New message button, searchable folder list with unread counts and pins, multi-select actions | `ui/home/HomeScreen.kt` |
+| Accounts | Opens from the picture in the search bar; lists the accounts with their unread mail, switches between them, adds one | `ui/home/AccountSheet.kt` |
 | Message | Subject, sender, recipients, date, attachments, cleaned body, Star, Mark as unread, Reply, Reply all, Archive, Move and Delete | `ui/message/MessageScreen.kt` |
-| Compose | To, Cc, Bcc, subject, body; Send; saves by itself | `ui/compose/ComposeScreen.kt` |
-| Settings | Account, sign out, WorkManager sync choices, notifications, last sync, app lock, Security details card, version and license | `ui/settings/SettingsScreen.kt` |
+| Compose | From (with several accounts), To, Cc, Bcc, subject, body; Send; saves by itself | `ui/compose/ComposeScreen.kt` |
+| Settings | Name, servers, notifications, last sync and sign out of the open account; WorkManager sync choices, app lock, Security details card, version and license | `ui/settings/SettingsScreen.kt` |
 | Security details | One card with Encrypted storage, Safe HTML view and Secure connections | `ui/settings/SecurityDetailsScreen.kt` |
 | License | Apache 2.0 license and third-party notices, read from assets | `ui/settings/LicenseScreen.kt` |
 | App lock | Covers the app while the vault is closed and asks for the phone's screen lock or fingerprint | `ui/AppLockScreen.kt` |
@@ -50,7 +51,7 @@ WebView (`MailHtmlView.kt`). Colours and Google Sans Flex are in
 | Saving attachments to Downloads | `data/Downloads.kt` |
 | Attachment names and types | `mail/Attachments.kt` |
 | Note of accepted messages until they are in Sent | `data/SentJournal.kt` |
-| User settings and last sync result (DataStore) | `data/Settings.kt` |
+| User settings, the account opened last, and notifications and last sync of each account (DataStore) | `data/Settings.kt` |
 | IMAP connection and wire helpers | `mail/ImapClient.kt`, `mail/ImapWire.kt` |
 | SMTP connection and message building | `mail/SmtpClient.kt` |
 | MIME reader, encoded words, addresses | `mail/Mime.kt`, `mail/Addresses.kt` |
@@ -72,6 +73,26 @@ app storage. The database passphrase is created the same way. Both are left out 
 backup because `allowBackup` is false and the data extraction rules exclude everything.
 
 OAuth sign-in is not in this version. Use an app password from your provider.
+
+## Several accounts
+
+Kiri shows one account at a time and never mixes their mail. Switching replaces everything on the
+main screen: lists, folders, search and Outbox. Kiri remembers which account was open. The same
+mailbox cannot be added twice.
+
+Each account has its own locks in `data/MailRepository.kt`, and the background jobs work on all
+accounts side by side, so a slow or broken mail server holds up only its own account. Opening Kiri
+syncs the open account first and the Inbox of the others behind it. App lock and the sync schedule are
+shared.
+
+New mail is sent from the open account unless you change **From**. A draft belongs to one mailbox,
+so changing From saves it in the new account and then removes it from the old one, here and on
+the server. For a reply, From cannot be changed. The Outbox of every account is sent, whichever is
+open.
+
+The name you give an account is kept in the encrypted database. Notifications name the account
+only when there are several and only by that name, because they can show on the lock screen.
+Without a name they say only that there is new mail.
 
 ## App lock
 
@@ -119,7 +140,8 @@ Kiri shows what the job found, and syncs again if the last sync was over a minut
 first sync after adding an account only sets a baseline, so old mail does not cause a
 notification. Later syncs notify only when unread mail arrived with a UID above the highest one
 seen before, and you turned notifications on.
-The notification never shows who wrote or what the subject is. Tapping it opens the Inbox.
+Each account has its own notification. It never shows who wrote or what the subject is. Tapping it opens
+the Inbox of that account.
 
 ## Reading mail safely
 
@@ -233,7 +255,7 @@ When a try fails, the reason decides what happens (`data/Outbox.kt`). Without a 
 message waits as long as it takes. If the server answers "try later", Kiri keeps trying for two
 days. For anything else, such as a refused address or password, it stops, marks the message
 **Not sent** and shows a dot on the Folders tab. If that happens in the background, a private
-notification says so. Kiri asks for the notification permission when a message first has to wait. Opening the message shows the reason, with Send
+notification says so; tapping it opens the Outbox of that account. Kiri asks for the notification permission when a message first has to wait. Opening the message shows the reason, with Send
 now, Edit and Delete. Edit moves it back to Drafts, so it cannot go out while you change it. A
 message that is being sent cannot be edited or deleted.
 
@@ -262,14 +284,16 @@ The SQLCipher file `kiri.db` holds three tables:
   `attachments` lists the files of a message.
 - `meta`: the first-sync baseline flag, the highest Inbox UID seen, the last seen UIDVALIDITY for each folder, discovered
   server folder paths, the folder list shown in the Folders tab with its unread counts and pins, queued server draft
-  deletion Message-IDs when the server was unreachable, and the ids of Outbox messages
+  deletion Message-IDs when the server was unreachable, the name you gave each account, and the ids of Outbox messages
   that could not be sent, each with the kind of error.
 
 The database uses `PRAGMA secure_delete = ON` so deleted rows are overwritten, and
 `PRAGMA cipher_memory_security = ON` to reduce secrets in swap. SQLCipher's own logging is
-turned off. DataStore holds only settings and the last sync time/error message.
+turned off. DataStore holds only settings, the random id of the account opened last, and the notification choice and last sync
+time/error message of each account.
 
-Signing out removes the account row, its messages and its saved password. Mail on the server
+Signing out removes the account row, its messages, its settings and its saved password. The other
+accounts are not touched. Mail on the server
 is not touched. The database file itself stays, encrypted, and is reused if you add an account
 again.
 
@@ -294,7 +318,7 @@ Kiri.
 Tests in `app/src/test` run on the computer. They cover MIME parsing, HTML cleaning and link
 checks, address parsing, IMAP wire helpers, message building and dot-stuffing, reply and
 mailto building, provider presets, and search matching (letter case ignored, including
-non-ASCII letters), attachment names and lists, folder order and nesting, and the Outbox rules. `ImapClientTest` and `SmtpClientTest` also run the real
+non-ASCII letters), attachment names and lists, folder order and nesting, the Outbox rules, and what belongs to which account. `ImapClientTest` and `SmtpClientTest` also run the real
 IMAP and SMTP clients against in-process TLS fake servers: implicit TLS and STARTTLS, AUTH
 PLAIN and LOGIN, wrong passwords, untrusted certificates, rejected recipients and chunked
 fetches. They run before every CI build.

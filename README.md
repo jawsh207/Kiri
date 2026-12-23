@@ -26,6 +26,13 @@ The name connects everyday correspondence with clean visual form and calm readin
   providers fill in their servers from the email domain, and the server fields stay hidden unless
   you tap **Change** or the provider is unknown. Kiri
   checks both sign-ins before it saves anything.
+- **Several accounts, kept apart.** The picture in the search bar shows which account is open. Tap
+  it to switch or to add another one. Inbox, Starred, Folders, search and Outbox all belong to the
+  open account; there is no combined inbox. A dot on the picture means that another account has
+  unread mail or a message that could not be sent. New mail is sent from the open account, and
+  **From** in Compose changes that. Replies stay with the account that got the mail. Every account
+  has its own name (such as Work), notifications and last sync in Settings, and signing out of
+  one leaves the others alone.
 - **Inbox, Starred and Folders.** The newest 200 headers in each server folder sync with the
   server, and so does older starred mail. Starred lists starred mail from the Inbox, Archive and
   other folders Kiri has synced. Folders has two parts: **Mailboxes** (Sent, Drafts, Outbox while
@@ -72,9 +79,10 @@ The name connects everyday correspondence with clean visual form and calm readin
 - **Pull to refresh.** Refreshes the current folder when you pull down.
 - **Background sync.** WorkManager asks Android's JobScheduler to sync about every 15 minutes
   on the network type you choose. Notifications are optional, off by default, and never show
-  the sender, subject or body.
-- **Settings.** Account details, sign out, background sync, unmetered networks only, new-mail
-  notifications, last sync time, app lock, a **Security details** card that opens Encrypted
+  the sender, subject or body. With several accounts they say which one has mail, but only by the
+  name you gave it, never by its address.
+- **Settings.** For the open account: its name, servers, new-mail notifications, last sync and
+  sign out. For all accounts: background sync, unmetered networks only, app lock, a **Security details** card that opens Encrypted
   storage, Safe HTML view and Secure connections, and the license (tap the About card).
 - **App lock.** Off by default. Turn it on in Settings to ask for the phone's screen lock or
   fingerprint each time Kiri opens and unlocks saved mail. When Kiri locks, it closes the
@@ -88,7 +96,6 @@ The name connects everyday correspondence with clean visual form and calm readin
 - **Sending attachments** is not possible yet. Encrypted (S/MIME, PGP) parts show a short
   notice instead of the body.
 - **Drafts from other mail apps** show in the Drafts folder but are read-only here.
-- **One account.**
 - **No UnifiedPush.** This is on purpose: background sync is WorkManager only.
 
 ## Security design

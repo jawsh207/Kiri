@@ -8,11 +8,13 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
@@ -26,6 +28,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -44,6 +47,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kiri.email.R
+import app.kiri.email.data.MailRepository
 import app.kiri.email.ui.KiriViewModel
 import app.kiri.email.ui.authenticateWithDeviceLock
 import app.kiri.email.ui.components.BackTopBar
@@ -57,8 +61,9 @@ import app.kiri.email.ui.syncStatusText
 import kotlinx.coroutines.launch
 
 /**
- * Settings in grouped cards, in the same style as Notes' Settings: the mailbox and sign out,
- * background sync choices (WorkManager), the last sync, app lock, a row that opens the security
+ * Settings in grouped cards, in the same style as Notes' Settings: the open account with its
+ * name, notifications, last sync and sign out, then what all accounts share: background sync
+ * choices (WorkManager), app lock, a row that opens the security
  * details, and the app version. Turning on notifications asks for Android's notification
  * permission.
  */
@@ -72,8 +77,11 @@ fun SettingsScreen(
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val account = ui.account ?: return
     val settings = ui.settings
+    // The choices of the open account. The rest of this screen is shared by all accounts.
+    val own = ui.accountSettings
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var editName by remember { mutableStateOf(false) }
     var confirmSignOut by remember { mutableStateOf(false) }
     var notifyDenied by remember { mutableStateOf(false) }
     var confirmDisableLock by remember { mutableStateOf(false) }
@@ -216,11 +224,22 @@ fun SettingsScreen(
         )
     }
 
+    if (editName) {
+        AccountNameDialog(
+            name = account.label,
+            onDismiss = { editName = false },
+            onSave = {
+                editName = false
+                viewModel.setAccountLabel(it)
+            },
+        )
+    }
+
     if (confirmSignOut) {
         AlertDialog(
             onDismissRequest = { confirmSignOut = false },
             title = { Text(stringResource(R.string.sign_out_title)) },
-            text = { Text(stringResource(R.string.sign_out_body)) },
+            text = { Text(stringResource(R.string.sign_out_body, account.email)) },
             confirmButton = {
                 TextButton(onClick = { confirmSignOut = false; viewModel.signOut() }) {
                     Text(stringResource(R.string.settings_sign_out), color = MaterialTheme.colorScheme.error)
@@ -244,7 +263,17 @@ fun SettingsScreen(
                     icon = Icons.Outlined.Person,
                     title = account.displayName,
                     summary = account.email,
-                    shape = segmentShape(0, 3),
+                    shape = segmentShape(0, 6),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+            item {
+                ListRow(
+                    icon = Icons.AutoMirrored.Outlined.Label,
+                    title = stringResource(R.string.account_name_title),
+                    summary = account.label.ifBlank { stringResource(R.string.account_name_none) },
+                    shape = segmentShape(1, 6),
+                    onClick = { editName = true },
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
@@ -257,7 +286,40 @@ fun SettingsScreen(
                         "${account.imapHost}:${account.imapPort} ${account.imapTls.label}",
                         "${account.smtpHost}:${account.smtpPort} ${account.smtpTls.label}",
                     ),
-                    shape = segmentShape(1, 3),
+                    shape = segmentShape(2, 6),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+            item {
+                ListRow(
+                    icon = Icons.Outlined.Notifications,
+                    title = stringResource(R.string.settings_notify_title),
+                    summary = stringResource(
+                        if (notifyDenied || (own.notifyNewMail && !notifyAllowed)) {
+                            R.string.settings_notify_blocked
+                        } else {
+                            R.string.settings_notify_summary
+                        },
+                    ),
+                    summaryColor = if (notifyDenied || (own.notifyNewMail && !notifyAllowed)) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        null
+                    },
+                    shape = segmentShape(3, 6),
+                    onClick = { onNotifyChange(!own.notifyNewMail) },
+                    trailing = {
+                        Switch(checked = own.notifyNewMail, onCheckedChange = onNotifyChange)
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+            item {
+                ListRow(
+                    icon = Icons.Outlined.Sync,
+                    title = stringResource(R.string.sync_last_title),
+                    summary = syncStatusText(own, ui.syncing, context),
+                    shape = segmentShape(4, 6),
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
@@ -267,7 +329,7 @@ fun SettingsScreen(
                     title = stringResource(R.string.settings_sign_out),
                     summary = stringResource(R.string.settings_sign_out_summary),
                     summaryColor = MaterialTheme.colorScheme.error,
-                    shape = segmentShape(2, 3),
+                    shape = segmentShape(5, 6),
                     onClick = { confirmSignOut = true },
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
@@ -279,7 +341,7 @@ fun SettingsScreen(
                     icon = Icons.Outlined.Sync,
                     title = stringResource(R.string.settings_background_title),
                     summary = stringResource(R.string.settings_background_summary),
-                    shape = segmentShape(0, 4),
+                    shape = segmentShape(0, 2),
                     onClick = { viewModel.setBackgroundSync(!settings.backgroundSync) },
                     trailing = {
                         Switch(checked = settings.backgroundSync, onCheckedChange = viewModel::setBackgroundSync)
@@ -292,7 +354,7 @@ fun SettingsScreen(
                     icon = Icons.Outlined.Wifi,
                     title = stringResource(R.string.settings_wifi_title),
                     summary = stringResource(R.string.settings_wifi_summary),
-                    shape = segmentShape(1, 4),
+                    shape = segmentShape(1, 2),
                     onClick = if (settings.backgroundSync) ({ viewModel.setWifiOnly(!settings.wifiOnly) }) else null,
                     trailing = {
                         Switch(
@@ -301,39 +363,6 @@ fun SettingsScreen(
                             enabled = settings.backgroundSync,
                         )
                     },
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
-            }
-            item {
-                ListRow(
-                    icon = Icons.Outlined.Notifications,
-                    title = stringResource(R.string.settings_notify_title),
-                    summary = stringResource(
-                        if (notifyDenied || (settings.notifyNewMail && !notifyAllowed)) {
-                            R.string.settings_notify_blocked
-                        } else {
-                            R.string.settings_notify_summary
-                        },
-                    ),
-                    summaryColor = if (notifyDenied || (settings.notifyNewMail && !notifyAllowed)) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        null
-                    },
-                    shape = segmentShape(2, 4),
-                    onClick = { onNotifyChange(!settings.notifyNewMail) },
-                    trailing = {
-                        Switch(checked = settings.notifyNewMail, onCheckedChange = onNotifyChange)
-                    },
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
-            }
-            item {
-                ListRow(
-                    icon = Icons.Outlined.Sync,
-                    title = stringResource(R.string.sync_last_title),
-                    summary = syncStatusText(settings, ui.syncing, context),
-                    shape = segmentShape(3, 4),
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
@@ -384,3 +413,25 @@ fun SettingsScreen(
     }
 }
 
+/** Asks for the user's own name for the account. An empty name removes it. */
+@Composable
+private fun AccountNameDialog(name: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var text by remember { mutableStateOf(name) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.account_name_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(stringResource(R.string.account_name_note))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it.replace('\n', ' ').take(MailRepository.MAX_LABEL) },
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.account_name_title)) },
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(text) }) { Text(stringResource(R.string.save)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
+}

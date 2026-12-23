@@ -81,6 +81,7 @@
     <string name="server_suggested">Use suggested settings</string>
     <string name="error_email">Enter a valid email address.</string>
     <string name="error_password">Enter your password.</string>
+    <string name="error_already_added">This account is already in Kiri.</string>
     <string name="error_server">Enter both server names and valid ports.</string>
     <string name="error_credentials">Could not sign in. Check the email address, password and server settings.</string>
     <string name="error_network">Could not reach the mail server. Check your connection and server settings.</string>
@@ -184,6 +185,7 @@
     <!-- Compose -->
     <string name="compose_title">New message</string>
     <string name="draft_title">Draft</string>
+    <string name="field_from">From</string>
     <string name="field_to">To</string>
     <string name="field_cc">Cc</string>
     <string name="field_bcc">Bcc</string>
@@ -193,15 +195,28 @@
     <string name="error_recipients">Enter at least one valid email address in To, Cc or Bcc.</string>
     <string name="error_address">Check the email addresses. Separate them with commas.</string>
 
+    <!-- Accounts -->
+    <string name="accounts_title">Accounts</string>
+    <string name="accounts_open">Accounts. Now in %1$s</string>
+    <string name="accounts_open_news">Accounts. Now in %1$s. Another account needs a look</string>
+    <string name="account_current">Open now</string>
+    <plurals name="account_unread">
+        <item quantity="one">%1$d unread</item>
+        <item quantity="other">%1$d unread</item>
+    </plurals>
+
     <!-- Settings -->
     <string name="settings_title">Settings</string>
-    <string name="section_mailbox">Mailbox</string>
+    <string name="section_mailbox">This account</string>
+    <string name="account_name_title">Account name</string>
+    <string name="account_name_none">Not set. Give this account a name, such as Work or Home.</string>
+    <string name="account_name_note">Shown when you switch accounts. With more than one account, notifications show it too, also on the lock screen.</string>
     <string name="servers_title">Mail servers</string>
     <string name="account_servers">IMAP %1$s · SMTP %2$s</string>
     <string name="settings_sign_out">Sign out</string>
-    <string name="settings_sign_out_summary">Remove this account and all mail saved on this phone.</string>
+    <string name="settings_sign_out_summary">Remove this account and its mail from this phone.</string>
     <string name="sign_out_title">Sign out?</string>
-    <string name="sign_out_body">The account and all mail saved on this phone will be removed. Mail on the server stays.</string>
+    <string name="sign_out_body">%1$s and its mail will be removed from this phone. Mail on the server stays.</string>
     <string name="sign_out_failed_title">Could not sign out</string>
     <string name="section_sync">Background sync</string>
     <string name="settings_background_title">Sync in the background</string>
@@ -209,7 +224,7 @@
     <string name="settings_wifi_title">Only on unmetered networks</string>
     <string name="settings_wifi_summary">Wait for Wi-Fi or another connection without a usage limit.</string>
     <string name="settings_notify_title">Notify for new mail</string>
-    <string name="settings_notify_summary">Shows a private notification with no sender or subject.</string>
+    <string name="settings_notify_summary">Shows a private notification for this account, with no sender or subject.</string>
     <string name="settings_notify_blocked">Notifications are blocked in system settings.</string>
     <string name="sync_last_title">Last sync</string>
     <string name="sync_never">Not yet</string>
@@ -260,9 +275,12 @@
 
     <!-- Notifications -->
     <string name="notification_channel_name">New mail</string>
+    <string name="notification_channel_summary">Private notifications with no sender or subject.</string>
     <string name="notification_title">New mail</string>
+    <string name="notification_title_named">New mail in %1$s</string>
     <string name="notification_not_sent_channel">Mail not sent</string>
     <string name="notification_not_sent_title">Message not sent</string>
+    <string name="notification_not_sent_title_named">Message not sent from %1$s</string>
     <string name="notification_not_sent_body">Open the Outbox in Kiri to see why.</string>
     <string name="notification_one">You have a new message.</string>
     <string name="notification_many">You have %1$d new messages.</string>
