@@ -7,6 +7,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.kiri.email.KiriApplication
@@ -43,13 +44,18 @@ class OutboxWorker(appContext: Context, params: WorkerParameters) : CoroutineWor
 object OutboxScheduler {
     private const val WORK_NAME = "kiri-outbox"
 
-    /** Asks for a run soon. The short delay leaves the first try to the open app. */
-    fun schedule(context: Context) {
-        val request = OneTimeWorkRequestBuilder<OutboxWorker>()
+    /**
+     * Asks for a run as soon as there is a connection. While the app makes its first try
+     * ([appIsSending]), the job is only a safety net for when the app is stopped, so it waits.
+     */
+    fun schedule(context: Context, appIsSending: Boolean) {
+        val builder = OneTimeWorkRequestBuilder<OutboxWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .setInitialDelay(1, TimeUnit.MINUTES)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
-            .build()
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+        // Android may hold back an ordinary job for minutes after the phone reconnects.
+        if (appIsSending) builder.setInitialDelay(1, TimeUnit.MINUTES)
+        else builder.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+        val request = builder.build()
         // Replacing also forgets the long pause that earlier failures built up.
         WorkManager.getInstance(context.applicationContext)
             .enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.REPLACE, request)

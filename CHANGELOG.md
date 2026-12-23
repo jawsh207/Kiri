@@ -20,8 +20,8 @@ First working version. Needs Android 16 or later.
 - Search cached mail, pull to refresh, and sync in the background with WorkManager only
   (no UnifiedPush, no FCM). Search ignores letter case for all letters, including letters
   outside plain English.
-- Archive, delete and move keep running through rotation. On the Home screen the selection
-  and its disabled action buttons stay visible until the action ends. Move opens only when
+- Archive, delete and move show at once and finish in the background, also through rotation. If
+  the server refuses, the mail comes back with a notice. Move opens only when
   there is a folder to move to, and it closes when a target is picked.
 - The Inbox tab shows the unread count. The Folders tab shows a dot when a message in the
   Outbox could not be sent.

@@ -1,6 +1,8 @@
 package app.kiri.email.ui
 
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.Network
 import android.util.Log
 import android.net.Uri
 import androidx.annotation.PluralsRes
@@ -32,9 +34,11 @@ import app.kiri.email.mail.Reply
 import app.kiri.email.mail.mailErrorRes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -90,24 +94,14 @@ class ComposeUiState(seed: ComposeSeed) {
     val draftKey: String = seed.draftId ?: java.util.UUID.randomUUID().toString()
 }
 
-/**
- * State of one archive, delete or move action. It lives in the view model, so rotation keeps
- * the action running and the screen can show its result after it is recreated.
- */
-class MailActionState {
-    val busy = mutableStateOf(false)
-    val done = mutableStateOf(false)
-    val error = mutableStateOf<String?>(null)
-
-    internal fun reset() {
-        busy.value = false
-        done.value = false
-        error.value = null
-    }
+/** One archive, delete or move that is on its way to the server. */
+class MailMove(val ids: List<String>, val result: Deferred<Result<List<MovedMail>>>) {
+    /** Set when the user taps Undo, which can be before the server is done. */
+    var undone = false
 }
 
 /** A short message at the bottom of the screen. With [undo] it offers to move that mail back. */
-data class Notice(val text: String, val undo: List<MovedMail> = emptyList())
+data class Notice(val text: String, val undo: MailMove? = null)
 
 /** Where saving one attachment stands. [uri] is set once the file is in Downloads. */
 data class AttachmentSave(val uri: Uri? = null)
@@ -147,8 +141,17 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     val screens = mutableStateListOf<Screen>(Screen.Home)
     private var composeState: ComposeUiState? = null
     private var composeSeed: ComposeSeed? = null
-    private val homeAction = MailActionState()
-    private var messageAction: Pair<String, MailActionState>? = null
+
+    /** Mail that is leaving its folder. It is off the lists at once, before the server is done. */
+    private var hidden = emptySet<String>()
+    private val connectivity = application.getSystemService(ConnectivityManager::class.java)
+
+    /** Sends the Outbox when the phone comes back online while Kiri is open. */
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            viewModelScope.launch { flushOutbox(tell = true) }
+        }
+    }
 
     fun composeUiState(seed: ComposeSeed): ComposeUiState {
         val current = composeState
@@ -166,35 +169,15 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         composeSeed = null
     }
 
-    fun homeActionState(): MailActionState = homeAction
-
-    fun messageActionState(messageId: String): MailActionState {
-        val current = messageAction
-        if (current != null && current.first == messageId) return current.second
-        return MailActionState().also { messageAction = messageId to it }
-    }
-
-    /** Drops the one-message action state after the message screen has handled its result. */
-    fun clearMessageAction(messageId: String) {
-        if (messageAction?.first == messageId) messageAction = null
-    }
-
-    /** Drops any one-message action state when the message screen leaves the back stack. */
-    fun clearMessageAction() {
-        messageAction = null
-    }
-
-    private fun resetActionStates() {
-        homeAction.reset()
-        messageAction = null
-    }
-
     override fun onCleared() {
+        runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
         dataScope.cancel()
         super.onCleared()
     }
 
     init {
+        // Without this the background job still sends the Outbox, only later.
+        runCatching { connectivity.registerDefaultNetworkCallback(networkCallback) }
         // Settings arrive as they change. WorkManager is updated only when a sync choice changes.
         viewModelScope.launch {
             container.settings.settings.collect { settings ->
@@ -238,7 +221,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         screens.clear()
         screens.add(Screen.Home)
         clearComposeUiState()
-        resetActionStates()
+        hidden = emptySet()
         _notice.value = null
         attachmentSaves.clear()
         _ui.value = KiriUiState(booting = true, appLock = true, settings = _ui.value.settings)
@@ -306,7 +289,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         }
         _ui.update { current ->
             if (current.account?.id == account.id && current.folder == folder && current.query == query) {
-                current.copy(messages = list)
+                current.copy(messages = list.filter { it.id !in hidden })
             } else {
                 current
             }
@@ -484,7 +467,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                 screens.clear()
                 screens.add(Screen.Home)
                 clearComposeUiState()
-                resetActionStates()
+                hidden = emptySet()
                 SyncScheduler.schedule(app, _ui.value.settings)
                 loadMessages()
                 followOutbox()
@@ -534,14 +517,14 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                     ?: app.getString(R.string.error_generic)
                 _ui.update { it.copy(syncing = false, signOutError = reason) }
                 SyncScheduler.schedule(app, _ui.value.settings)
-                OutboxScheduler.schedule(app)
+                OutboxScheduler.schedule(app, appIsSending = false)
                 return@launch
             }
             attempt { container.settings.clearSyncResult() }
             screens.clear()
             screens.add(Screen.Home)
             clearComposeUiState()
-            resetActionStates()
+            hidden = emptySet()
             _ui.update { state ->
                 if (state.account?.id != account.id) {
                     state
@@ -661,16 +644,19 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         dataScope.launch {
             val status = attempt { io { container.repository.outboxStatus(account.id) } }.getOrNull() ?: return@launch
             if (status.waiting == 0) return@launch
-            OutboxScheduler.schedule(app)
+            OutboxScheduler.schedule(app, appIsSending = true)
             if (tell) _notice.value = Notice(app.getString(R.string.sending))
-            val result = attempt { container.repository.sendOutbox(account.id) }.getOrNull()
+            val result = attempt {
+                container.repository.sendOutbox(account.id) { if (tell) showNotice(app.getString(R.string.message_sent)) }
+            }.getOrNull()
             // Set up again, because an earlier send that ended just now may have dropped the job.
-            if (result == null || result.waiting) OutboxScheduler.schedule(app) else OutboxScheduler.cancel(app)
+            if (result == null || result.waiting) OutboxScheduler.schedule(app, appIsSending = false) else OutboxScheduler.cancel(app)
             if (!tell) return@launch
             _notice.value = when {
                 result == null || result.waiting -> R.string.message_waiting
                 result.failed != null -> R.string.message_not_sent
-                result.sent > 0 -> R.string.message_sent
+                // Already shown when the server took the message.
+                result.sent > 0 -> return@launch
                 else -> null
             }?.let { Notice(app.getString(it)) }
         }
@@ -703,13 +689,19 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Moves mail back after Archive, Move or Delete. */
-    fun undo(moves: List<MovedMail>) {
+    fun undo(move: MailMove) {
         val account = _ui.value.account ?: return
+        move.undone = true
+        hidden = hidden - move.ids.toSet()
         dataScope.launch {
-            _notice.value = Notice(app.getString(R.string.undo_working))
+            // Shows the mail again at once. Until the move is done, its rows are still there.
+            loadMessages()
+            val moves = move.result.await().getOrNull() ?: return@launch
+            attempt { container.repository.restoreMoved(moves) }
+            loadMessages()
             val result = attempt { container.repository.undoMoves(account.id, moves) }
             loadMessages()
-            _notice.value = Notice(app.getString(if (result.isSuccess) R.string.undo_done else R.string.undo_failed))
+            showNotice(app.getString(if (result.isSuccess) R.string.undo_done else R.string.undo_failed))
         }
     }
 
@@ -789,8 +781,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         dataScope.launch { attempt { io { container.repository.flushDraftDeletes(accountId) } } }
     }
 
-    /** Archives messages and removes them from the current list. */
-    fun archiveMessages(state: MailActionState, ids: List<String>) = runAction(state, ids.size, R.plurals.archived) { accountId ->
+    /** Archives messages. */
+    fun archiveMessages(ids: List<String>) = startMove(ids, R.plurals.archived, canUndo = true) { accountId ->
         container.repository.archiveMessages(accountId, ids)
     }
 
@@ -798,44 +790,34 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
      * Deletes messages. Server mail goes to Trash. Mail in Trash, or on a server without a Trash
      * folder, is removed for good, and only when the user confirmed that with [confirmedForever].
      */
-    fun deleteMessages(state: MailActionState, ids: List<String>, confirmedForever: Boolean) = runAction(state, ids.size, R.plurals.deleted) { accountId ->
+    fun deleteMessages(ids: List<String>, confirmedForever: Boolean) = startMove(ids, R.plurals.deleted, canUndo = !confirmedForever) { accountId ->
         container.repository.deleteMessages(accountId, ids, confirmedForever)
     }
 
     /** Moves messages to another server folder. */
-    fun moveMessages(state: MailActionState, ids: List<String>, target: Folder) = runAction(state, ids.size, R.plurals.moved) { accountId ->
+    fun moveMessages(ids: List<String>, target: Folder) = startMove(ids, R.plurals.moved, canUndo = true) { accountId ->
         container.repository.moveMessages(accountId, ids, target)
     }
 
     /**
-     * Runs archive, delete or move in the retained scope, so rotation cannot stop it. The
-     * screen shows [MailActionState.done] or [MailActionState.error] when the action ends. A
-     * notice offers Undo when every one of the [count] messages can be moved back.
+     * Takes mail off the lists at once and does the work on the server behind it, in the retained
+     * scope so rotation cannot stop it. If the server refuses, the mail comes back with a notice.
      */
-    private fun runAction(state: MailActionState, count: Int, @PluralsRes text: Int, block: suspend (String) -> List<MovedMail>) {
-        if (state.busy.value || state.done.value) return
-        val account = _ui.value.account
-        if (account == null) {
-            state.error.value = app.getString(mailErrorRes(MailException(MailErrorKind.NotConfigured)))
-            return
-        }
-        state.busy.value = true
-        state.error.value = null
+    private fun startMove(ids: List<String>, @PluralsRes text: Int, canUndo: Boolean, block: suspend (String) -> List<MovedMail>) {
+        val account = _ui.value.account ?: return
+        hidden = hidden + ids
+        _ui.update { state -> state.copy(messages = state.messages.filter { it.id !in hidden }) }
         dataScope.launch {
-            try {
-                val moves = io { block(account.id) }
+            val undoable = canUndo && attempt { container.repository.canMoveBack(ids) }.getOrDefault(false)
+            val move = MailMove(ids, async { attempt { io { block(account.id) } } })
+            _notice.value = Notice(app.resources.getQuantityString(text, ids.size, ids.size), move.takeIf { undoable })
+            val error = move.result.await().exceptionOrNull()
+            // After Undo, the undo itself shows the list again.
+            if (!move.undone || error != null) {
+                hidden = hidden - ids.toSet()
                 loadMessages()
-                _notice.value = Notice(app.resources.getQuantityString(text, count, count), moves.takeIf { it.size == count }.orEmpty())
-                state.busy.value = false
-                state.done.value = true
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                // A failed action can still have changed some local rows; show the real list.
-                loadMessages()
-                state.busy.value = false
-                state.error.value = app.getString(mailErrorRes(error))
             }
+            if (error != null) showNotice(app.getString(R.string.move_failed, app.getString(mailErrorRes(error))))
         }
     }
 

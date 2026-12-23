@@ -2,7 +2,6 @@ package app.kiri.email.ui.message
 
 import android.content.Intent
 import android.text.format.Formatter
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,8 +40,6 @@ import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -110,12 +107,7 @@ fun MessageScreen(
     onOpenLink: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val snackbar = remember { SnackbarHostState() }
     val ui by viewModel.ui.collectAsStateWithLifecycle()
-    val action = remember(messageId) { viewModel.messageActionState(messageId) }
-    val busy by action.busy
-    val actionDone by action.done
-    val actionError by action.error
     var state by remember(messageId) { mutableStateOf<LoadState>(LoadState.Loading) }
     var attempt by remember(messageId) { mutableIntStateOf(0) }
     // What the star was set to here. The loaded message keeps the value it had when it opened.
@@ -136,27 +128,11 @@ fun MessageScreen(
     }
     val ready = state as? LoadState.Ready
 
-    // The action runs in the view model, so rotation keeps it going. Show its result here.
-    LaunchedEffect(actionDone) {
-        if (actionDone) {
-            viewModel.clearMessageAction(messageId)
-            onBack()
-        }
-    }
-    LaunchedEffect(actionError) {
-        val message = actionError ?: return@LaunchedEffect
-        snackbar.showSnackbar(message)
-        action.error.value = null
-    }
-    // While an archive, delete or move runs, keep this screen open so it can show the result.
-    BackHandler(enabled = busy) { }
-
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             BackTopBar(
                 title = stringResource(R.string.message_title),
-                onBack = { if (!busy) onBack() },
+                onBack = onBack,
                 actions = {
                     val summary = ready?.message?.summary
                     // Only mail on the server has these flags.
@@ -167,7 +143,6 @@ fun MessageScreen(
                                 starChoice = !starred
                                 viewModel.setFlag(listOf(messageId), MailFlag.Starred, !starred)
                             },
-                            enabled = !busy,
                         ) {
                             Icon(
                                 if (starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
@@ -180,7 +155,6 @@ fun MessageScreen(
                                 viewModel.setFlag(listOf(messageId), MailFlag.Read, false)
                                 onBack()
                             },
-                            enabled = !busy,
                         ) {
                             Icon(Icons.Outlined.MarkEmailUnread, stringResource(R.string.mark_unread))
                         }
@@ -198,14 +172,18 @@ fun MessageScreen(
                         onReply = { all -> onReply(viewModel.replySeed(ready.message, all)) },
                         onSendNow = { viewModel.retryQueued(messageId) },
                         onEditQueued = { onEditQueued(messageId) },
-                        onArchive = { viewModel.archiveMessages(action, listOf(messageId)) },
+                        onArchive = { viewModel.archiveMessages(listOf(messageId)); onBack() },
                         onMove = { showMoveDialog = true },
                         onDelete = {
-                            if (deletesForever(ready.message.summary, ui.folders)) confirmDelete = true
-                            else viewModel.deleteMessages(action, listOf(messageId), confirmedForever = false)
+                            if (deletesForever(ready.message.summary, ui.folders)) {
+                                confirmDelete = true
+                            } else {
+                                viewModel.deleteMessages(listOf(messageId), confirmedForever = false)
+                                onBack()
+                            }
                         },
                     ),
-                    enabled = !busy && messageId !in ui.outbox.sending,
+                    enabled = messageId !in ui.outbox.sending,
                 )
             }
         },
@@ -253,7 +231,8 @@ fun MessageScreen(
             onDismiss = { confirmDelete = false },
             onConfirm = {
                 confirmDelete = false
-                viewModel.deleteMessages(action, listOf(messageId), confirmedForever = true)
+                viewModel.deleteMessages(listOf(messageId), confirmedForever = true)
+                onBack()
             },
         )
     }
@@ -265,7 +244,8 @@ fun MessageScreen(
             onDismiss = { showMoveDialog = false },
             onMove = { target ->
                 showMoveDialog = false
-                viewModel.moveMessages(action, listOf(messageId), target)
+                viewModel.moveMessages(listOf(messageId), target)
+                onBack()
             },
         )
     }

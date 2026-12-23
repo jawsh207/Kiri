@@ -56,8 +56,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.ShortNavigationBarItem
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -139,12 +137,7 @@ fun HomeScreen(
 ) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    val snackbar = remember { SnackbarHostState() }
     val folder = ui.folder
-    val action = remember { viewModel.homeActionState() }
-    val busy by action.busy
-    val actionDone by action.done
-    val actionError by action.error
     var selectedIds by rememberSaveable(
         stateSaver = listSaver(save = { it.toList() }, restore = { it.toSet() }),
     ) { mutableStateOf(emptySet<String>()) }
@@ -183,7 +176,7 @@ fun HomeScreen(
         if (pager.targetPage != tabIndex) pager.animateScrollToPage(tabIndex)
     }
     // Clearing the selection is keyed to the list itself, so a rotation that recreates the
-    // screen keeps the selected rows and the disabled action buttons while an action runs.
+    // screen keeps the selected rows.
     val listKey = if (ui.showFolderList) "folders" else folder.key
     var selectedIn by rememberSaveable { mutableStateOf(listKey) }
     LaunchedEffect(listKey) {
@@ -217,11 +210,8 @@ fun HomeScreen(
         if (!ui.showFolderList && folder.isOther) viewModel.openFolderList() else viewModel.selectFolder(Folder.Inbox)
     }
     BackHandler(enabled = selectionMode) {
-        // While an action runs, keep the selection and the disabled buttons on screen.
-        if (!busy) {
-            selectedIds = emptySet()
-            showMoveDialog = false
-        }
+        selectedIds = emptySet()
+        showMoveDialog = false
     }
     val placeholder = when {
         ui.showFolderList -> stringResource(R.string.search_folders)
@@ -235,31 +225,22 @@ fun HomeScreen(
     val deleteForever = selectedSummaries.any { deletesForever(it, ui.folders) }
     val canArchive = canServerMove && folder != Folder.Archive && ui.folders.any { it == Folder.Archive }
 
-    // The action runs in the view model, so rotation keeps it going. Show its result here.
-    LaunchedEffect(actionDone) {
-        if (actionDone) {
-            selectedIds = emptySet()
-            showMoveDialog = false
-            action.done.value = false
-        }
-    }
-    LaunchedEffect(actionError) {
-        val message = actionError ?: return@LaunchedEffect
-        snackbar.showSnackbar(message)
-        action.error.value = null
+    // Mail leaves the list at once, so nothing is left to keep selected.
+    fun clearSelection() {
+        selectedIds = emptySet()
+        showMoveDialog = false
+        confirmDelete = false
     }
 
     Scaffold(
         // With the tabs hidden in search, the list itself has to stay clear of the keyboard.
         contentWindowInsets = ScaffoldDefaults.contentWindowInsets.union(WindowInsets.ime),
-        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
                 when {
                     selectionMode -> SelectionTopBar(
                         count = selectedIds.size,
-                        busy = busy,
-                        onClose = { if (!busy) selectedIds = emptySet() },
+                        onClose = { clearSelection() },
                     )
                     ui.searchActive -> SearchField(
                         value = ui.query,
@@ -310,7 +291,8 @@ fun HomeScreen(
                     actions = buildList {
                         if (canArchive) {
                             add(BarAction(Icons.Outlined.Archive, stringResource(R.string.archive)) {
-                                viewModel.archiveMessages(action, selectedIds.toList())
+                                viewModel.archiveMessages(selectedIds.toList())
+                                clearSelection()
                             })
                         }
                         if (canMove) {
@@ -341,11 +323,15 @@ fun HomeScreen(
                             Icons.Outlined.Delete,
                             stringResource(R.string.delete),
                         ) {
-                            if (deleteForever) confirmDelete = true
-                            else viewModel.deleteMessages(action, selectedIds.toList(), confirmedForever = false)
+                            if (deleteForever) {
+                                confirmDelete = true
+                            } else {
+                                viewModel.deleteMessages(selectedIds.toList(), confirmedForever = false)
+                                clearSelection()
+                            }
                         })
                     },
-                    enabled = !busy,
+                    enabled = true,
                 )
                 !ui.searchActive -> BottomBar {
                     val inboxSelected = shownTab == 0
@@ -493,8 +479,8 @@ fun HomeScreen(
             hasTrash = ui.folders.any { it == Folder.Trash },
             onDismiss = { confirmDelete = false },
             onConfirm = {
-                confirmDelete = false
-                viewModel.deleteMessages(action, selectedIds.toList(), confirmedForever = true)
+                viewModel.deleteMessages(selectedIds.toList(), confirmedForever = true)
+                clearSelection()
             },
         )
     }
@@ -505,8 +491,8 @@ fun HomeScreen(
             folders = ui.folders,
             onDismiss = { showMoveDialog = false },
             onMove = { target ->
-                showMoveDialog = false
-                viewModel.moveMessages(action, selectedIds.toList(), target)
+                viewModel.moveMessages(selectedIds.toList(), target)
+                clearSelection()
             },
         )
     }
@@ -825,7 +811,6 @@ private fun TabLabel(text: String, spoken: String?) {
 @Composable
 private fun SelectionTopBar(
     count: Int,
-    busy: Boolean,
     onClose: () -> Unit,
 ) {
     Row(
@@ -833,7 +818,7 @@ private fun SelectionTopBar(
             .height(64.dp).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onClose, enabled = !busy) {
+        IconButton(onClick = onClose) {
             Icon(Icons.Rounded.Close, stringResource(R.string.clear_selection))
         }
         Text(

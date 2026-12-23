@@ -164,9 +164,13 @@ languages are recognised when the server sends no special-use flags. If the serv
 folder since the last sync (a new UIDVALIDITY), actions on it stop and ask for a refresh, because
 saved UIDs could belong to other messages.
 
-Undo is offered for a few seconds after Archive, Move and Delete. It really moves the mail back:
-a move gives a message a new number on the server, so Kiri finds it by its Message-ID, moves it and
-syncs the old folder. Mail that was removed for good, drafts and mail without a Message-ID have no
+Archive, Move and Delete take mail off the list at once and do the work on the server behind it. If
+the server refuses, the mail comes back with a notice. If Android stops Kiri first, the next sync
+shows the mail where the server has it.
+
+Undo is offered for a few seconds afterwards. The mail is back on the list at once and is then
+really moved back: a move gives a message a new number on the server, so Kiri finds it by its
+Message-ID, moves it and takes over the new number. Mail that was removed for good, drafts and mail without a Message-ID have no
 Undo.
 
 Star, unstar, read and unread change the phone first and leave a note (`star_pending`,
@@ -179,9 +183,8 @@ another folder shows once.
 After an action succeeds, the affected local rows are removed and the list reloads; the target
 folder loads its new rows on its next sync. Delete falls back to permanent removal when the
 server has no Trash mailbox. Archive and Move are hidden when the target folder is missing;
-Move is also hidden when there is no other folder to move to. Archive, delete and move keep
-running through rotation, and the Home selection and its disabled action buttons stay
-visible until the action ends. While messages are selected, the action buttons take the place
+Move is also hidden when there is no other folder to move to. They keep
+running through rotation. While messages are selected, the action buttons take the place
 of the bottom tabs and swiping between tabs is off, so a stray touch cannot drop the selection.
 
 ## Sending mail
@@ -217,7 +220,8 @@ work on the phone.
 Send saves the message and moves it from Drafts to the Outbox, which closes the compose screen.
 Its copy in the server Drafts folder is removed. The app starts sending at once and also sets up
 a one-time WorkManager job named `kiri-outbox`, so a message still goes out when the app is
-closed or the phone is offline. That job uses any connection and does not follow the background
+closed or the phone is offline. While Kiri is open, it also sends as soon as the phone is back
+online. That job uses any connection and does not follow the background
 sync settings, because you asked for the message to be sent. With app lock on, the job cannot
 read the mail or the password, so the message waits until you unlock Kiri.
 

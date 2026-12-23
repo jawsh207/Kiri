@@ -629,8 +629,9 @@ class MailRepository(
                         }
                     }
                 }
+                val moved = if (trashPath.isNullOrBlank()) emptyList() else movedMail(server.filter { it.folder != Folder.Trash }, Folder.Trash)
                 db.deleteMessages(accountId, (server + sentHere).map { it.id })
-                if (trashPath.isNullOrBlank()) emptyList() else movedMail(server.filter { it.folder != Folder.Trash }, Folder.Trash)
+                moved
             }
         }
     }
@@ -653,45 +654,72 @@ class MailRepository(
                 }
             }
         }
+        val moved = movedMail(messages, target)
         db.deleteMessages(accountId, messages.map { it.id })
-        return movedMail(messages, target)
+        return moved
     }
 
     /** Mail without a Message-ID cannot be found again after a move, so it has no undo. */
     private fun movedMail(messages: List<MessageSummary>, target: Folder): List<MovedMail> =
-        messages.filter { it.messageId.isNotBlank() }.map { MovedMail(it.messageId, it.folder, target) }
+        messages.filter { it.messageId.isNotBlank() }
+            .mapNotNull { message -> db.savedRow(message.id)?.let { MovedMail(message.messageId, message.folder, target, it) } }
+
+    /** True when [undoMoves] could bring back every message in [ids] after a move. */
+    suspend fun canMoveBack(ids: List<String>): Boolean = withContext(Dispatchers.IO) {
+        ids.all { id ->
+            val message = db.summary(id)
+            message != null && message.uid != null && !message.folder.isLocalOnly && message.messageId.isNotBlank()
+        }
+    }
+
+    /** Puts moved mail back in the lists before the server is asked. [undoMoves] must follow. */
+    suspend fun restoreMoved(moves: List<MovedMail>) = withContext(Dispatchers.IO) {
+        for (move in moves) db.restoreRow(move.row)
+    }
 
     /**
-     * Moves mail back to where it was. A move gives a message a new number on the server, so it is
-     * found by its Message-ID, newest first. Then the old folders sync, which lists it again.
+     * Moves mail back to where it was, after [restoreMoved]. A move gives a message a new number on
+     * the server, so it is found by its Message-ID, newest first, and the restored row takes the
+     * new number. If the server refuses, the rows are removed again.
      */
     suspend fun undoMoves(accountId: String, moves: List<MovedMail>) = withContext(Dispatchers.IO) {
         folderMutex.withLock {
-            val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
-            val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
-            networkCall {
-                ImapClient(account, password).use { imap ->
-                    imap.connect()
-                    for ((to, group) in moves.groupBy { it.to }) {
-                        // The folder is only searched here, so saved message numbers do not matter.
-                        imap.select(cachedPath(accountId, to) ?: throw MailException(MailErrorKind.Protocol))
-                        for ((from, items) in group.groupBy { it.from }) {
-                            val path = cachedPath(accountId, from) ?: throw MailException(MailErrorKind.Protocol)
-                            val uids = items.map {
-                                imap.searchHeader("Message-ID", it.messageId).maxOrNull() ?: throw MailException(MailErrorKind.Protocol)
-                            }
-                            imap.move(uids, path)
-                        }
+            try {
+                val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
+                val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
+                networkCall {
+                    ImapClient(account, password).use { imap ->
+                        imap.connect()
+                        for ((route, items) in moves.groupBy { it.to to it.from }) moveBack(imap, accountId, route.first, route.second, items)
                     }
                 }
-            }
-            for (from in moves.map { it.from }.distinct()) {
-                // As for any Inbox sync here, this notes the newest number, so that mail put back is
-                // not announced as new later.
-                syncFolderInternal(accountId, from, notify = from == Folder.Inbox)
+            } catch (error: Throwable) {
+                runCatching { db.deleteMessages(accountId, moves.map { it.row.id }) }
+                throw error
             }
         }
     }
+
+    private fun moveBack(imap: ImapClient, accountId: String, to: Folder, from: Folder, items: List<MovedMail>) {
+        val target = cachedPath(accountId, to) ?: throw MailException(MailErrorKind.Protocol)
+        val source = cachedPath(accountId, from) ?: throw MailException(MailErrorKind.Protocol)
+        // Both folders are only searched here, so saved message numbers do not matter.
+        imap.select(target)
+        imap.move(items.map { newestCopy(imap, it.messageId) ?: throw MailException(MailErrorKind.Protocol) }, source)
+        imap.select(source)
+        for (item in items) {
+            // Not found yet on a slow server: the next sync lists it with its new number.
+            val uid = newestCopy(imap, item.messageId) ?: continue
+            db.restoreRow(item.row, messageId(accountId, from, uid), uid)
+            if (from == Folder.Inbox) {
+                // Mail that is put back must not be announced as new.
+                val key = "highest_uid_$accountId"
+                db.setMeta(key, maxOf(db.meta(key)?.toLongOrNull() ?: 0L, uid).toString())
+            }
+        }
+    }
+
+    private fun newestCopy(imap: ImapClient, messageId: String): Long? = imap.searchHeader("Message-ID", messageId).maxOrNull()
 
     /**
      * Saves the message and puts it in the Outbox, where [sendOutbox] picks it up. The server's
@@ -739,8 +767,9 @@ class MailRepository(
     /**
      * Sends every message in the Outbox that has not failed for good, one at a time. The app and
      * [app.kiri.email.background.OutboxWorker] can both call this; the lock makes them take turns.
+     * [onSent] runs as soon as the server has a message, before the copy for its Sent folder.
      */
-    suspend fun sendOutbox(accountId: String): OutboxResult = withContext(Dispatchers.IO) {
+    suspend fun sendOutbox(accountId: String, onSent: () -> Unit = {}): OutboxResult = withContext(Dispatchers.IO) {
         outboxMutex.withLock {
             // Messages the server already has must leave the Outbox first, or they would go twice.
             finishSends(accountId)
@@ -751,7 +780,7 @@ class MailRepository(
                 if (id in readFailures(accountId) || !sending.add(id)) continue
                 outboxChanged()
                 try {
-                    if (sendQueued(accountId, id)) sent++
+                    if (sendQueued(accountId, id, onSent)) sent++
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -781,7 +810,7 @@ class MailRepository(
      * noted in [journal] first and [finishSends] can complete it later. This does not suspend, so
      * cancelling cannot split it.
      */
-    private fun sendQueued(accountId: String, id: String): Boolean {
+    private fun sendQueued(accountId: String, id: String, onSent: () -> Unit): Boolean {
         val account = db.account(accountId) ?: return false
         val message = db.localDraft(accountId, id, Folder.Outbox) ?: return false
         val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
@@ -808,6 +837,7 @@ class MailRepository(
         // Fails when Kiri has locked meanwhile. The next unlock finishes it.
         runCatching { finishSends(accountId) }
         outboxChanged()
+        onSent()
         runCatching {
             ImapClient(account, password).use { imap ->
                 imap.connect()
