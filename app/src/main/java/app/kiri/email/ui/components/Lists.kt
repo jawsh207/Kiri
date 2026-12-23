@@ -119,7 +119,7 @@ class BarAction(val icon: ImageVector, val label: String, val onClick: () -> Uni
 
 /** Buttons that take the place of [BottomBar] while messages are selected, at the same size. */
 @Composable
-fun ActionBar(actions: List<BarAction>, enabled: Boolean, modifier: Modifier = Modifier) {
+fun ActionBar(actions: List<BarAction>, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val scheme = MaterialTheme.colorScheme
     val color = if (enabled) scheme.onSurfaceVariant else scheme.onSurface.copy(alpha = 0.38f)
     Surface(color = scheme.surfaceContainer, modifier = modifier.fillMaxWidth()) {

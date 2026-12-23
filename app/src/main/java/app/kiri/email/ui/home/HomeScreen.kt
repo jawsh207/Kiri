@@ -120,10 +120,10 @@ import java.time.ZoneId
  * settings button, three bottom tabs (Inbox, Starred, Folders), a New message button, pull to
  * refresh, and the message list under Today, Yesterday and Earlier. Search also filters the
  * folder list. An open folder shows its name and a back button instead of the pill. Long press
- * or a tap on a sender image starts multi-select, which puts Archive, Move, Star, Unread and Delete where the
- * tabs are and stops swiping, so a stray touch cannot drop the selection. The tabs are hidden
- * during search to leave room for results. Inbox carries its unread count, and Folders a dot
- * when a message in the Outbox could not be sent.
+ * or a tap on a sender image starts multi-select, which puts Archive, Move, Star, Unread and
+ * Delete where the tabs are and stops swiping, so a stray touch cannot drop the selection. The
+ * tabs are hidden during search to leave room for results. Inbox carries its unread count, and
+ * Folders a dot when a message in the Outbox could not be sent.
  *
  * The three tabs sit side by side as pages, as the pads do in Calculator: the content slides
  * with the finger, the bottom bar follows it, the ends stop rather than wrap round, and a tap
@@ -191,8 +191,8 @@ fun HomeScreen(
         // The Folders tab holds two lists in one page: the folder list and one folder's messages.
         if (ui.showFolderList || folder.isOther) foldersList.scrollToItem(0)
     }
-    LaunchedEffect(ui.folder, ui.showFolderList, ui.query, ui.messages) {
-        if (ui.showFolderList || ui.query.isNotBlank()) return@LaunchedEffect
+    LaunchedEffect(ui.folder, ui.showFolderList, ui.query, ui.messages, ui.listReady) {
+        if (ui.showFolderList || ui.query.isNotBlank() || !ui.listReady) return@LaunchedEffect
         when (ui.folder) {
             Folder.Inbox -> inboxCache = ui.messages
             Folder.Starred -> starredCache = ui.messages
@@ -223,9 +223,11 @@ fun HomeScreen(
     }
     val selectedSummaries = ui.messages.filter { it.id in selectedIds }
     val canServerMove = selectedSummaries.isNotEmpty() && selectedSummaries.all { it.uid != null && !it.folder.isLocalOnly }
-    val canMove = canServerMove && moveTargets(folder, ui.folders).isNotEmpty()
+    // Starred mixes folders, so go by where the mail is and not by the list that is open.
+    val selectedFolders = selectedSummaries.map { it.folder }.distinct()
+    val canMove = canServerMove && moveTargets(selectedFolders.singleOrNull(), ui.folders).isNotEmpty()
     val deleteForever = selectedSummaries.any { deletesForever(it, ui.folders) }
-    val canArchive = canServerMove && folder != Folder.Archive && ui.folders.any { it == Folder.Archive }
+    val canArchive = canServerMove && Folder.Archive !in selectedFolders && Folder.Archive in ui.folders
 
     // Mail leaves the list at once, so nothing is left to keep selected.
     fun clearSelection() {
@@ -333,7 +335,6 @@ fun HomeScreen(
                             }
                         })
                     },
-                    enabled = true,
                 )
                 !ui.searchActive -> BottomBar {
                     val inboxSelected = shownTab == 0
@@ -489,7 +490,7 @@ fun HomeScreen(
 
     if (showMoveDialog) {
         MoveTargetDialog(
-            currentFolder = folder,
+            currentFolder = selectedFolders.singleOrNull(),
             folders = ui.folders,
             onDismiss = { showMoveDialog = false },
             onMove = { target ->
@@ -516,7 +517,9 @@ private fun MessageTab(
 ) {
     MessagePage(
         folder = pageFolder,
-        messages = if (active) ui.messages else cached.orEmpty(),
+        // Until the list is read, the rows seen last time stand in for it.
+        messages = if (active && ui.listReady) ui.messages else cached.orEmpty(),
+        ready = !active || ui.listReady,
         listState = listState,
         loading = if (active) ui.syncing else cached == null || ui.syncing,
         syncing = ui.syncing,
@@ -580,6 +583,7 @@ private fun ListPage(
 private fun MessagePage(
     folder: Folder,
     messages: List<MessageSummary>,
+    ready: Boolean,
     listState: LazyListState,
     loading: Boolean,
     syncing: Boolean,
@@ -600,7 +604,7 @@ private fun MessagePage(
     ListPage(
         listState = listState,
         // An empty list has its own loading shape in the middle, so the one at the top stays away.
-        syncing = syncing && !(loading && messages.isEmpty()),
+        syncing = syncing && messages.isNotEmpty(),
         error = error,
         showError = showError,
         onRefresh = onRefresh,
@@ -610,6 +614,8 @@ private fun MessagePage(
         if (messages.isEmpty()) {
             item(key = "empty") {
                 when {
+                    // Reading the list takes a moment too short to show anything for.
+                    !ready -> Unit
                     loading -> Box(Modifier.fillMaxWidth().padding(top = 72.dp), contentAlignment = Alignment.TopCenter) {
                         LoadingIndicator()
                     }

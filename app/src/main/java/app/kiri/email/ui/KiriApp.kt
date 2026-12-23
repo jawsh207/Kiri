@@ -160,6 +160,10 @@ private fun SignedInApp(viewModel: KiriViewModel) {
             }
         }
     }
+    // A quick second tap must not open the same kind of screen twice.
+    fun open(screen: Screen) {
+        if (stack.lastOrNull()?.javaClass != screen.javaClass) stack.add(screen)
+    }
     BackHandler(enabled = stack.size > 1) { goBack() }
     // A new notice cancels the one on screen, so "Sending…" gives way to the result at once.
     val notice by viewModel.notice.collectAsStateWithLifecycle()
@@ -188,7 +192,7 @@ private fun SignedInApp(viewModel: KiriViewModel) {
         when {
             url.startsWith("mailto:", ignoreCase = true) -> {
                 val seed = Mailto.parse(url)
-                if (seed != null) stack.add(Screen.Compose(seed))
+                if (seed != null) open(Screen.Compose(seed))
             }
             url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true) -> {
                 if (HtmlSanitizer.isSafeLink(url)) {
@@ -226,21 +230,21 @@ private fun SignedInApp(viewModel: KiriViewModel) {
             when (screen) {
                 Screen.Home -> HomeScreen(
                     viewModel = viewModel,
-                    onOpenMessage = { id -> stack.add(Screen.Message(id)) },
+                    onOpenMessage = { id -> open(Screen.Message(id)) },
                     onOpenDraft = { id ->
                         scope.launch {
                             val seed = viewModel.openDraft(id)
-                            if (seed != null) stack.add(Screen.Compose(seed))
+                            if (seed != null) open(Screen.Compose(seed))
                         }
                     },
-                    onCompose = { stack.add(Screen.Compose(ComposeSeed())) },
-                    onOpenSettings = { stack.add(Screen.Settings) },
+                    onCompose = { open(Screen.Compose(ComposeSeed())) },
+                    onOpenSettings = { open(Screen.Settings) },
                 )
                 Screen.Settings -> SettingsScreen(
                     viewModel = viewModel,
                     onBack = goBack,
-                    onOpenLicense = { stack.add(Screen.License) },
-                    onOpenSecurity = { stack.add(Screen.SecurityDetails) },
+                    onOpenLicense = { open(Screen.License) },
+                    onOpenSecurity = { open(Screen.SecurityDetails) },
                 )
                 Screen.License -> LicenseScreen(onBack = goBack)
                 Screen.SecurityDetails -> SecurityDetailsScreen(onBack = goBack)
@@ -248,13 +252,13 @@ private fun SignedInApp(viewModel: KiriViewModel) {
                     viewModel = viewModel,
                     messageId = screen.id,
                     onBack = goBack,
-                    onReply = { seed -> stack.add(Screen.Compose(seed)) },
+                    onReply = { seed -> open(Screen.Compose(seed)) },
                     onEditQueued = { id ->
                         scope.launch {
                             val seed = viewModel.editQueued(id) ?: return@launch
                             // The message left the Outbox, so the compose screen takes this one's place.
                             if ((stack.lastOrNull() as? Screen.Message)?.id == id) goBack()
-                            stack.add(Screen.Compose(seed))
+                            open(Screen.Compose(seed))
                         }
                     },
                     onOpenLink = openLink,

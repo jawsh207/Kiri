@@ -11,7 +11,7 @@ First working version. Needs Android 16 or later.
 - Inbox sync with the newest 200 headers, flags, offline bodies for recent small mail, and
   on-demand loading for older mail.
 - Read messages in a locked WebView with HTML styles kept. Trackers, scripts, frames and
-  forms are removed; remote images stay blocked until the user taps **Show remote images**
+  forms are removed, but text inside a form is kept; remote images stay blocked until the user taps **Show remote images**
   near the sender card, then load over HTTPS; links must use http, https or mailto.
 - Write, reply and reply all over SMTP TLS, with a copy in Sent and a best-effort append to the
   server's Sent mailbox.

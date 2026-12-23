@@ -74,9 +74,9 @@ fun ComposeScreen(
     var subject by compose.subject
     var body by compose.body
     var showCcBcc by compose.showCcBcc
-    var sending by compose.sending
+    val sending by compose.sending
     var error by compose.error
-    var leaving by compose.leaving
+    val leaving by compose.leaving
     val sent by compose.sent
     val closed by compose.closed
     // One stable key for this draft, so autosave, Back and Send always update the same row.
@@ -242,14 +242,6 @@ fun ComposeScreen(
                             .semantics { contentDescription = bodyLabel },
                     )
                 }
-            }
-            if (sending) {
-                Text(
-                    stringResource(R.string.sending),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 16.dp).align(Alignment.CenterHorizontally),
-                )
             }
             Spacer(Modifier.height(32.dp))
         }

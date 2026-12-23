@@ -9,6 +9,13 @@ import org.junit.Test
 
 class HtmlSanitizerTest {
     @Test
+    fun textInsideAFormIsKept() {
+        val html = HtmlSanitizer.sanitize("<form action='https://x.example/'><p>Your code is 123</p><input name='a'><button>Go</button></form>").html
+        assertTrue(html.contains("Your code is 123"))
+        assertFalse(html.contains("<form") || html.contains("<input") || html.contains("<button"))
+    }
+
+    @Test
     fun keepsFormattingStylesAndSafeLinks() {
         val clean = HtmlSanitizer.sanitize(
             """<div class="footer" style="font-size:11px;color:#666666"><p>Hello <b>bold</b> <a href="https://example.com/page">ok</a> <a href="mailto:me@example.com">mail</a></p><table><tr><td>One</td><td>Two</td></tr></table></div>""",
