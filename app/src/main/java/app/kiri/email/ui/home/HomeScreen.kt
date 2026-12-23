@@ -587,7 +587,8 @@ private fun MessagePage(
     val selectionMode = selectedIds.isNotEmpty()
     ListPage(
         listState = listState,
-        syncing = syncing,
+        // An empty list has its own loading shape in the middle, so the one at the top stays away.
+        syncing = syncing && !(loading && messages.isEmpty()),
         error = error,
         showError = showError,
         onRefresh = onRefresh,
