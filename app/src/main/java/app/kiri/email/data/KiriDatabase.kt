@@ -3,6 +3,7 @@ package app.kiri.email.data
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
+import android.database.DatabaseUtils
 import net.zetetic.database.Logger
 import net.zetetic.database.NoopTarget
 import net.zetetic.database.sqlcipher.SQLiteConnection
@@ -58,6 +59,9 @@ data class LocalDraftRecord(
     val serverUid: Long?,
     val dirty: Boolean,
 )
+
+/** A whole message row kept in memory, so a removed message can be put back as it was. */
+class SavedRow(val id: String, val values: ContentValues)
 
 private const val DRAFT_COLUMNS =
     "id, to_addrs, cc_addrs, bcc_addrs, subject, body_text, in_reply_to, refs, message_id, date_millis, draft_uid, draft_dirty"
@@ -311,6 +315,33 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         db.beginTransaction()
         try {
             for (id in ids) db.delete("messages", "account_id = ? AND id = ?", arrayOf(accountId, id))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    fun savedRow(id: String): SavedRow? {
+        db.rawQuery("SELECT * FROM messages WHERE id = ?", arrayOf(id)).use { cursor ->
+            if (!cursor.moveToFirst()) return null
+            return SavedRow(id, ContentValues().also { DatabaseUtils.cursorRowToContentValues(cursor, it) })
+        }
+    }
+
+    /**
+     * Puts a removed message back. With [newId] and [newUid] it takes the number that the server
+     * gave it after moving it back, and replaces the row that stood in for it.
+     */
+    @Synchronized
+    fun restoreRow(row: SavedRow, newId: String = row.id, newUid: Long? = null) {
+        val values = ContentValues(row.values)
+        values.put("id", newId)
+        if (newUid != null) values.put("uid", newUid)
+        db.beginTransaction()
+        try {
+            db.delete("messages", "id = ?", arrayOf(row.id))
+            db.insertWithOnConflict("messages", null, values, SQLiteDatabase.CONFLICT_REPLACE)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()

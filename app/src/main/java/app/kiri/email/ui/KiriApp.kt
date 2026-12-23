@@ -156,7 +156,6 @@ private fun SignedInApp(viewModel: KiriViewModel) {
             val removed = stack.removeAt(stack.lastIndex)
             when (removed) {
                 is Screen.Compose -> viewModel.clearComposeUiState()
-                is Screen.Message -> viewModel.clearMessageAction(removed.id)
                 else -> Unit
             }
         }
@@ -168,11 +167,11 @@ private fun SignedInApp(viewModel: KiriViewModel) {
         val shown = notice ?: return@LaunchedEffect
         val result = snackbar.showSnackbar(
             message = shown.text,
-            actionLabel = if (shown.undo.isEmpty()) null else context.getString(R.string.undo),
-            duration = if (shown.undo.isEmpty()) SnackbarDuration.Short else SnackbarDuration.Long,
+            actionLabel = if (shown.undo == null) null else context.getString(R.string.undo),
+            duration = if (shown.undo == null) SnackbarDuration.Short else SnackbarDuration.Long,
         )
         viewModel.clearNotice(shown)
-        if (result == SnackbarResult.ActionPerformed) viewModel.undo(shown.undo)
+        if (result == SnackbarResult.ActionPerformed && shown.undo != null) viewModel.undo(shown.undo)
     }
     val inboxRequest by InboxRequest.count.collectAsStateWithLifecycle()
     LaunchedEffect(inboxRequest) {
@@ -180,7 +179,6 @@ private fun SignedInApp(viewModel: KiriViewModel) {
             stack.clear()
             stack.add(Screen.Home)
             viewModel.clearComposeUiState()
-            viewModel.clearMessageAction()
             viewModel.showInbox()
             InboxRequest.consume()
         }
@@ -269,8 +267,7 @@ private fun SignedInApp(viewModel: KiriViewModel) {
                         stack.clear()
                         stack.add(Screen.Home)
                         viewModel.clearComposeUiState()
-                        viewModel.clearMessageAction()
-                    },
+                                },
                 )
             }
         }

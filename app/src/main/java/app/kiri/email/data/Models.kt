@@ -109,8 +109,8 @@ data class FullMessage(
     val attachments: List<Attachment> = emptyList(),
 )
 
-/** A message that was moved to another server folder, with what is needed to move it back. */
-data class MovedMail(val messageId: String, val from: Folder, val to: Folder)
+/** A message that was moved to another server folder. [row] brings it back on screen at once. */
+data class MovedMail(val messageId: String, val from: Folder, val to: Folder, val row: SavedRow)
 
 /** What the compose screen starts with. */
 data class ComposeSeed(
