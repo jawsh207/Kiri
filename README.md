@@ -26,8 +26,9 @@ The name connects everyday correspondence with clean visual form and calm readin
   providers fill in their servers from the email domain, and the server fields stay hidden unless
   you tap **Change** or the provider is unknown. Kiri
   checks both sign-ins before it saves anything.
-- **Several accounts, kept apart.** The picture in the search bar shows which account is open. Tap
-  it to switch or to add another one. Inbox, Starred, Folders, search and Outbox all belong to the
+- **Several accounts, kept apart.** Add another account in Settings. With more than one, the
+  settings button in the search bar becomes a picture of the open account. Tap it to switch, to
+  add another one or to open Settings. Inbox, Starred, Folders, search and Outbox all belong to the
   open account; there is no combined inbox. A dot on the picture means that another account has
   unread mail, a message that could not be sent, or a password that its server refused. New mail is sent from the open account, and
   **From** in Compose changes that. Replies stay with the account that got the mail. Every account

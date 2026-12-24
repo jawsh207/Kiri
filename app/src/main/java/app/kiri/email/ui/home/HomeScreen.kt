@@ -253,7 +253,19 @@ fun HomeScreen(
         onOpenSettings()
     })
     val account = ui.account
-    if (showAccounts && account != null) {
+    val several = ui.accounts.size > 1
+    // With one account there is nothing to switch, so the button goes straight to Settings. With
+    // more, Settings is in the account list.
+    val accountOrSettings: @Composable () -> Unit = {
+        if (several && account != null) {
+            AccountButton(account, ui.newsElsewhere) { showAccounts = true }
+        } else {
+            IconButton(onClick = onOpenSettings) {
+                Icon(Icons.Rounded.Settings, stringResource(R.string.settings))
+            }
+        }
+    }
+    if (showAccounts && several && account != null) {
         AccountSheet(
             accounts = ui.accounts,
             current = account,
@@ -266,6 +278,10 @@ fun HomeScreen(
             onAdd = {
                 showAccounts = false
                 onAddAccount()
+            },
+            onSettings = {
+                showAccounts = false
+                onOpenSettings()
             },
             onDismiss = { showAccounts = false },
         )
@@ -295,9 +311,7 @@ fun HomeScreen(
                             IconButton(onClick = { viewModel.setSearchActive(true) }) {
                                 Icon(Icons.Rounded.Search, placeholder)
                             }
-                            IconButton(onClick = onOpenSettings) {
-                                Icon(Icons.Rounded.Settings, stringResource(R.string.settings))
-                            }
+                            accountOrSettings()
                         },
                     )
                     else -> SearchPill(
@@ -305,10 +319,7 @@ fun HomeScreen(
                         onClick = { viewModel.setSearchActive(true) },
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         trailing = {
-                            IconButton(onClick = onOpenSettings) {
-                                Icon(Icons.Rounded.Settings, stringResource(R.string.settings))
-                            }
-                            ui.account?.let { AccountButton(it, ui.newsElsewhere) { showAccounts = true } }
+                            accountOrSettings()
                         },
                     )
                 }

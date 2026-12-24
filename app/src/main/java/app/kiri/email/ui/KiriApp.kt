@@ -196,6 +196,11 @@ private fun SignedInApp(viewModel: KiriViewModel, accountId: String?) {
     fun open(screen: Screen) {
         if (stack.lastOrNull()?.javaClass != screen.javaClass) stack.add(screen)
     }
+    val openAddAccount: () -> Unit = {
+        // The form may have been left with an error the last time.
+        viewModel.clearAddAccountError()
+        open(Screen.AddAccount())
+    }
     BackHandler(enabled = stack.size > 1) { goBack() }
     val askToNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     // A new notice cancels the one on screen, so "Sending…" gives way to the result at once.
@@ -280,17 +285,14 @@ private fun SignedInApp(viewModel: KiriViewModel, accountId: String?) {
                             },
                             onCompose = { open(Screen.Compose(ComposeSeed())) },
                             onOpenSettings = { open(Screen.Settings) },
-                            onAddAccount = {
-                                // The form may have been left with an error the last time.
-                                viewModel.clearAddAccountError()
-                                open(Screen.AddAccount())
-                            },
+                            onAddAccount = openAddAccount,
                         )
                     }
                     is Screen.AddAccount -> AddAccountScreen(viewModel, onBack = goBack)
                     Screen.Settings -> SettingsScreen(
                         viewModel = viewModel,
                         onBack = goBack,
+                        onAddAccount = openAddAccount,
                         onOpenLicense = { open(Screen.License) },
                         onOpenSecurity = { open(Screen.SecurityDetails) },
                     )
