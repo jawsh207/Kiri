@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Badge
@@ -45,7 +47,7 @@ import app.kiri.email.ui.components.SectionHeader
 import app.kiri.email.ui.components.segmentShape
 
 /**
- * The picture of the open account at the end of the search bar. A dot says that another account
+ * The picture of the open account at the end of the search bar, once there is more than one. A dot says that another account
  * has unread mail, a message that could not be sent or a refused sign-in, because nothing else on screen would.
  */
 @Composable
@@ -59,7 +61,7 @@ fun AccountButton(account: Account, newsElsewhere: Boolean, onClick: () -> Unit)
     }
 }
 
-/** Lists the accounts to switch between, with what waits in each, and offers to add one. */
+/** Lists the accounts to switch between, with what waits in each, and leads to a new account and Settings. */
 @Composable
 fun AccountSheet(
     accounts: List<Account>,
@@ -68,6 +70,7 @@ fun AccountSheet(
     settings: AppSettings,
     onSelect: (Account) -> Unit,
     onAdd: () -> Unit,
+    onSettings: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -92,6 +95,13 @@ fun AccountSheet(
                 title = stringResource(R.string.add_account_title),
                 shape = segmentShape(accounts.size, accounts.size + 1),
                 onClick = onAdd,
+            )
+            Spacer(Modifier.height(12.dp))
+            ListRow(
+                icon = Icons.Outlined.Settings,
+                title = stringResource(R.string.settings),
+                shape = segmentShape(0, 1),
+                onClick = onSettings,
             )
         }
     }

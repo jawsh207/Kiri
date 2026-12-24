@@ -20,11 +20,11 @@ Google service: no Google sign-in, no Firebase, no push service.
 | --- | --- | --- |
 | Welcome | Explains the two main points and opens the account form | `ui/setup/SetupScreen.kt` |
 | Add account | Email, app password, display name, IMAP and SMTP servers; checks both sign-ins | `ui/setup/SetupScreen.kt` |
-| Inbox, Starred and Folders | Search pill (with settings) and search field, grouped message cards, pull to refresh, New message button, searchable folder list with unread counts and pins, multi-select actions | `ui/home/HomeScreen.kt` |
-| Accounts | Opens from the picture in the search bar; lists the accounts with their unread mail, switches between them, adds one | `ui/home/AccountSheet.kt` |
+| Inbox, Starred and Folders | Search pill (with the settings button, or the account picture once there are several accounts) and search field, grouped message cards, pull to refresh, New message button, searchable folder list with unread counts and pins, multi-select actions | `ui/home/HomeScreen.kt` |
+| Accounts | With more than one account, opens from the picture in the search bar; lists the accounts with their unread mail, switches between them, adds one, opens Settings | `ui/home/AccountSheet.kt` |
 | Message | Subject, sender, recipients, date, attachments, cleaned body, Star, Mark as unread, Reply, Reply all, Archive, Move and Delete | `ui/message/MessageScreen.kt` |
 | Compose | From (with several accounts), To, Cc, Bcc, subject, body; Send; saves by itself | `ui/compose/ComposeScreen.kt` |
-| Settings | Name, password, servers, notifications, last sync and sign out of the open account; WorkManager sync choices, app lock, Security details card, version and license | `ui/settings/SettingsScreen.kt` |
+| Settings | Name, password, servers, notifications, last sync and sign out of the open account; Add account; WorkManager sync choices, app lock, Security details card, version and license | `ui/settings/SettingsScreen.kt` |
 | Security details | One card with Encrypted storage, Safe HTML view and Secure connections | `ui/settings/SecurityDetailsScreen.kt` |
 | License | Apache 2.0 license and third-party notices, read from assets | `ui/settings/LicenseScreen.kt` |
 | App lock | Covers the app while the vault is closed and asks for the phone's screen lock or fingerprint | `ui/AppLockScreen.kt` |

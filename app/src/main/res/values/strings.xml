@@ -56,6 +56,7 @@
 
     <!-- Add account -->
     <string name="add_account_title">Add account</string>
+    <string name="add_account_summary">Each account keeps its own mail, folders and notifications.</string>
     <string name="section_account">Your account</string>
     <string name="field_display_name">Display name (optional)</string>
     <string name="field_email">Email address</string>

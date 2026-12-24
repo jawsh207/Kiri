@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -71,7 +72,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Settings in grouped cards, in the same style as Notes' Settings: the open account with its
- * name, password, notifications, last sync and sign out, then what all accounts share: background sync
+ * name, password, notifications, last sync and sign out, a way to add another account, then what all accounts share: background sync
  * choices (WorkManager), app lock, a row that opens the security
  * details, and the app version. Turning on notifications asks for Android's notification
  * permission.
@@ -80,6 +81,7 @@ import kotlinx.coroutines.launch
 fun SettingsScreen(
     viewModel: KiriViewModel,
     onBack: () -> Unit,
+    onAddAccount: () -> Unit,
     onOpenLicense: () -> Unit,
     onOpenSecurity: () -> Unit,
 ) {
@@ -357,6 +359,18 @@ fun SettingsScreen(
                     shape = segmentShape(6, 7),
                     onClick = { confirmSignOut = true },
                     modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+
+            // With one account the search bar leads here and not to the account list.
+            item {
+                ListRow(
+                    icon = Icons.Rounded.Add,
+                    title = stringResource(R.string.add_account_title),
+                    summary = stringResource(R.string.add_account_summary),
+                    shape = segmentShape(0, 1),
+                    onClick = onAddAccount,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
                 )
             }
 
