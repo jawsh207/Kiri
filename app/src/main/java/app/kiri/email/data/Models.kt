@@ -99,7 +99,6 @@ data class MessageSummary(
     val starred: Boolean,
     val hasBody: Boolean,
     val messageId: String,
-    val inReplyTo: String,
     val references: String,
     val sizeBytes: Long,
     val replyTo: String = "",

@@ -29,7 +29,7 @@ The name connects everyday correspondence with clean visual form and calm readin
 - **Several accounts, kept apart.** The picture in the search bar shows which account is open. Tap
   it to switch or to add another one. Inbox, Starred, Folders, search and Outbox all belong to the
   open account; there is no combined inbox. A dot on the picture means that another account has
-  unread mail or a message that could not be sent. New mail is sent from the open account, and
+  unread mail, a message that could not be sent, or a password that its server refused. New mail is sent from the open account, and
   **From** in Compose changes that. Replies stay with the account that got the mail. Every account
   has its own name (such as Work), notifications and last sync in Settings, and signing out of
   one leaves the others alone.

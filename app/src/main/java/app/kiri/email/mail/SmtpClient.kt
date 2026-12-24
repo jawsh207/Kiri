@@ -1,6 +1,7 @@
 package app.kiri.email.mail
 
 import app.kiri.email.data.Account
+import app.kiri.email.data.ComposeSeed
 import app.kiri.email.data.OutgoingDraft
 import app.kiri.email.data.TlsMode
 import java.io.BufferedInputStream
@@ -228,6 +229,7 @@ data class BuiltMessage(val bytes: ByteArray, val messageId: String)
 object OutgoingMail {
     private val ASCII_SAFE = Regex("^[\\x20-\\x7e]*$")
     private val SPECIALS = Regex("[()<>@,;:\\\\\"\\[\\]]")
+    private val CRLF = "\r\n".toByteArray(Charsets.US_ASCII)
     private val DATE = DateTimeFormatter.ofPattern("EEE, d MMM yyyy HH:mm:ss Z", Locale.US)
 
     /** [token] is the random part of the Message-ID; the Outbox passes its own to repeat it. */
@@ -237,26 +239,11 @@ object OutgoingMail {
         for (address in recipients + account.email) {
             if (!Addresses.isValid(address)) throw MailException(MailErrorKind.NotConfigured)
         }
+        val to = if (draft.to.isEmpty()) "" else addressHeader("To", draft.to)
+        val cc = if (draft.cc.isEmpty()) "" else addressHeader("Cc", draft.cc)
         val messageId = messageId(account, token)
-        val headers = StringBuilder()
-        headers.append("From: ").append(mailbox(cleanText(account.displayName.ifBlank { account.email.substringBefore('@') }), account.email)).append("\r\n")
-        if (draft.to.isNotEmpty()) headers.append(addressHeader("To", draft.to))
-        if (draft.cc.isNotEmpty()) headers.append(addressHeader("Cc", draft.cc))
-        headers.append("Subject: ").append(encodeUnstructured(draft.subject.ifBlank { "(No subject)" })).append("\r\n")
-        headers.append("Date: ").append(DATE.format(Instant.ofEpochMilli(draft.dateMillis).atZone(ZoneOffset.UTC))).append("\r\n")
-        headers.append("Message-ID: ").append(messageId).append("\r\n")
-        val inReplyTo = MimeParser.cleanMessageId(draft.inReplyTo.orEmpty())
-        if (inReplyTo.isNotEmpty()) headers.append("In-Reply-To: ").append(inReplyTo).append("\r\n")
-        val references = references(draft.references.orEmpty(), inReplyTo)
-        if (references.isNotEmpty()) headers.append(foldedHeader("References", references.split(' '), ""))
-        headers.append("MIME-Version: 1.0\r\n")
-        headers.append("Content-Type: text/plain; charset=UTF-8\r\n")
-        headers.append("Content-Transfer-Encoding: base64\r\n")
-        headers.append("\r\n")
-        val bodyCrlf = draft.body.replace("\r\n", "\n").replace('\r', '\n').replace("\n", "\r\n")
-        val body = Base64.getMimeEncoder(76, "\r\n".toByteArray(Charsets.US_ASCII)).encodeToString(bodyCrlf.toByteArray(Charsets.UTF_8))
-        val text = headers.toString() + body + "\r\n"
-        return BuiltMessage(text.toByteArray(Charsets.UTF_8), messageId)
+        val subject = draft.subject.ifBlank { "(No subject)" }
+        return assemble(account, to + cc, subject, draft.dateMillis, messageId, draft.inReplyTo.orEmpty(), draft.references.orEmpty(), draft.body)
     }
 
     /** The Message-ID of a message from [account] whose random part is [token]. */
@@ -271,26 +258,41 @@ object OutgoingMail {
      * valid addresses because the user is still writing. A stable [messageId] links the copy
      * to the local draft.
      */
-    fun buildDraft(account: Account, seed: app.kiri.email.data.ComposeSeed, messageId: String, dateMillis: Long): BuiltMessage {
-        val headers = StringBuilder()
-        headers.append("From: ").append(mailbox(cleanText(account.displayName.ifBlank { account.email.substringBefore('@') }), account.email)).append("\r\n")
-        if (seed.to.isNotBlank()) headers.append(draftAddressHeader("To", seed.to))
-        if (seed.cc.isNotBlank()) headers.append(draftAddressHeader("Cc", seed.cc))
-        if (seed.bcc.isNotBlank()) headers.append(draftAddressHeader("Bcc", seed.bcc))
-        headers.append("Subject: ").append(encodeUnstructured(seed.subject)).append("\r\n")
-        headers.append("Date: ").append(DATE.format(Instant.ofEpochMilli(dateMillis).atZone(ZoneOffset.UTC))).append("\r\n")
-        headers.append("Message-ID: ").append(MimeParser.cleanMessageId(messageId)).append("\r\n")
-        val inReplyTo = MimeParser.cleanMessageId(seed.inReplyTo)
-        if (inReplyTo.isNotEmpty()) headers.append("In-Reply-To: ").append(inReplyTo).append("\r\n")
-        val refs = references(seed.references, inReplyTo)
-        if (refs.isNotEmpty()) headers.append(foldedHeader("References", refs.split(' '), ""))
-        headers.append("MIME-Version: 1.0\r\n")
-        headers.append("Content-Type: text/plain; charset=UTF-8\r\n")
-        headers.append("Content-Transfer-Encoding: base64\r\n")
-        headers.append("\r\n")
-        val bodyCrlf = seed.body.replace("\r\n", "\n").replace('\r', '\n').replace("\n", "\r\n")
-        val body = Base64.getMimeEncoder(76, "\r\n".toByteArray(Charsets.US_ASCII)).encodeToString(bodyCrlf.toByteArray(Charsets.UTF_8))
-        val text = headers.toString() + body + "\r\n"
+    fun buildDraft(account: Account, seed: ComposeSeed, messageId: String, dateMillis: Long): BuiltMessage {
+        val addresses = listOf("To" to seed.to, "Cc" to seed.cc, "Bcc" to seed.bcc)
+            .filter { it.second.isNotBlank() }.joinToString("") { (name, typed) -> draftAddressHeader(name, typed) }
+        return assemble(account, addresses, seed.subject, dateMillis, messageId, seed.inReplyTo, seed.references, seed.body)
+    }
+
+    /** The part that messages and drafts share. [addressHeaders] are complete header lines. */
+    private fun assemble(
+        account: Account,
+        addressHeaders: String,
+        subject: String,
+        dateMillis: Long,
+        messageId: String,
+        answerTo: String,
+        thread: String,
+        body: String,
+    ): BuiltMessage {
+        val inReplyTo = MimeParser.cleanMessageId(answerTo)
+        val references = references(thread, inReplyTo)
+        val bodyCrlf = body.replace("\r\n", "\n").replace('\r', '\n').replace("\n", "\r\n")
+        val text = buildString {
+            append("From: ").append(mailbox(cleanText(account.displayName.ifBlank { account.email.substringBefore('@') }), account.email)).append("\r\n")
+            append(addressHeaders)
+            append("Subject: ").append(encodeUnstructured(subject)).append("\r\n")
+            append("Date: ").append(DATE.format(Instant.ofEpochMilli(dateMillis).atZone(ZoneOffset.UTC))).append("\r\n")
+            append("Message-ID: ").append(MimeParser.cleanMessageId(messageId)).append("\r\n")
+            if (inReplyTo.isNotEmpty()) append("In-Reply-To: ").append(inReplyTo).append("\r\n")
+            if (references.isNotEmpty()) append(foldedHeader("References", references.split(' '), ""))
+            append("MIME-Version: 1.0\r\n")
+            append("Content-Type: text/plain; charset=UTF-8\r\n")
+            append("Content-Transfer-Encoding: base64\r\n")
+            append("\r\n")
+            append(Base64.getMimeEncoder(76, CRLF).encodeToString(bodyCrlf.toByteArray(Charsets.UTF_8)))
+            append("\r\n")
+        }
         return BuiltMessage(text.toByteArray(Charsets.UTF_8), messageId)
     }
 

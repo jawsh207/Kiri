@@ -280,16 +280,14 @@ private fun SignedInApp(viewModel: KiriViewModel, accountId: String?) {
                             },
                             onCompose = { open(Screen.Compose(ComposeSeed())) },
                             onOpenSettings = { open(Screen.Settings) },
-                            onAddAccount = { open(Screen.AddAccount()) },
+                            onAddAccount = {
+                                // The form may have been left with an error the last time.
+                                viewModel.clearAddAccountError()
+                                open(Screen.AddAccount())
+                            },
                         )
                     }
-                    is Screen.AddAccount -> AddAccountScreen(
-                        viewModel = viewModel,
-                        onBack = {
-                            viewModel.clearAddAccountError()
-                            goBack()
-                        },
-                    )
+                    is Screen.AddAccount -> AddAccountScreen(viewModel, onBack = goBack)
                     Screen.Settings -> SettingsScreen(
                         viewModel = viewModel,
                         onBack = goBack,

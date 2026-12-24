@@ -85,6 +85,11 @@ accounts side by side, so a slow or broken mail server holds up only its own acc
 syncs the open account first and the Inbox of the others behind it. App lock and the sync schedule are
 shared.
 
+If an account cannot sync, the account list says why. A refused password also puts the dot on the
+account picture, because that account gets no more mail. The background job tries again soon only
+after a connection problem or a busy server. After a refused password it waits for its next regular
+run, because repeated wrong sign-ins can get an account blocked.
+
 New mail is sent from the open account unless you change **From**. A draft belongs to one mailbox,
 so changing From saves it in the new account and then removes it from the old one, here and on
 the server. For a reply, From cannot be changed. The Outbox of every account is sent, whichever is

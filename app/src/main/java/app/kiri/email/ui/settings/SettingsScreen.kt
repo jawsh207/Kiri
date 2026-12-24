@@ -2,8 +2,6 @@ package app.kiri.email.ui.settings
 
 import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,10 +41,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kiri.email.R
+import app.kiri.email.background.MailNotifier
 import app.kiri.email.data.MailRepository
 import app.kiri.email.ui.KiriViewModel
 import app.kiri.email.ui.authenticateWithDeviceLock
@@ -89,12 +87,8 @@ fun SettingsScreen(
     var lockNotice by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var notifyAllowed by remember { mutableStateOf(true) }
 
-    fun notificationsAllowed(): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-
     LifecycleResumeEffect(Unit) {
-        notifyAllowed = notificationsAllowed()
+        notifyAllowed = MailNotifier.canNotify(context)
         if (notifyAllowed) notifyDenied = false
         onPauseOrDispose { }
     }
@@ -118,14 +112,13 @@ fun SettingsScreen(
                 notifyDenied = false
                 viewModel.setNotifyNewMail(false)
             }
-            notificationsAllowed() -> {
+            MailNotifier.canNotify(context) -> {
                 notifyAllowed = true
                 notifyDenied = false
                 viewModel.setNotifyNewMail(true)
             }
             notifyDenied -> openNotificationSettings()
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            else -> viewModel.setNotifyNewMail(true)
+            else -> permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 

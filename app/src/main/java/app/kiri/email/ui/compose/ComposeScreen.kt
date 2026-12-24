@@ -76,7 +76,9 @@ fun ComposeScreen(
     val context = LocalContext.current
     // Mail content stays in plain memory in the view model, not in saveable state that
     // Android may write out, and a rotation keeps the message being written.
-    val compose = viewModel.composeUiState(seed)
+    // Remembered, because the view model lets go of it on Back or Send. While the screen slides away
+    // it would otherwise get a fresh one and show the starting text again.
+    val compose = remember(seed) { viewModel.composeUiState(seed) }
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val from by compose.accountId
     var to by compose.to
