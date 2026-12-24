@@ -134,9 +134,6 @@ a GitHub Release. Signing secrets follow Notes and Contacts: `DEV_KEYSTORE_BASE6
 dev secret is missing. Release builds in CI require the release key; local release builds fall
 back to the debug key when no release key is set.
 
-`zapstore.yaml` is ready for a repository at `https://github.com/jawsh207/Kiri`; change the
-URL if the repository has another name.
-
 See [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) for a plain-language guide to each part.
 
 ## Tests
@@ -146,6 +143,34 @@ charsets, base64, quoted-printable, multipart, attachments, encrypted parts), HT
 checks, address parsing, IMAP wire helpers, message building (no Bcc leak, no header injection,
 dot-stuffing), reply and mailto building, provider presets, and search matching (letter case
 ignored, including non-ASCII letters). `ImapClientTest` and `SmtpClientTest` run the real clients against in-process TLS fake IMAP and SMTP servers, so protocol problems show up before a device run.
+
+## Zapstore
+
+Kiri is set up for [Zapstore](https://zapstore.dev), the Nostr app store. `zapstore.yaml` is
+the listing: where releases come from (each GitHub release's signed `kiri-release.apk` and its notes)
+and the text the store shows.
+
+Releases reach Zapstore through **Actions › Zapstore publish**, run from a phone after each
+release. It needs a signer app that holds your Nostr key, such as Amber or nsec.app:
+
+1. In the signer, make a bunker connection and copy its `bunker://` link.
+2. Here, under **Settings › Secrets and variables › Actions**, add it as a secret named
+   `SIGN_WITH`. The same link works for every app and every run.
+3. Open **Actions › Zapstore publish › Run workflow**, give your `npub` and run it. Keep the
+   signer open: it asks you to approve the connection, within three minutes, then each
+   signature.
+
+The first run also claims the app for your key, signing Zapstore's claim with the release key
+from this repository's secrets; the key never leaves the run. A claim lasts about two years.
+The run builds Zapstore's own publishing tool, zsp, with one added file
+(`.github/zapstore/ci_proof_signer.go`) that does that signing. A small patch beside it
+(`zsp-signer.patch`) keeps a relay that is down from blocking the request to your signer. The listing shows on zapstore.dev a few minutes
+after a run. **Dry run** checks everything (listing, APK, claim) without a signer and sends
+nothing.
+
+**Zapstore claim** does the claim alone, for the **Claim this app** button on zapstore.dev:
+paste the message it asks you to sign into **Actions › Zapstore claim › Run workflow**, then
+copy the `signature:` and `cert:` lines from the run's summary back into the claim dialog.
 
 ## License
 

@@ -1,6 +1,6 @@
 # The Zapstore listing (zapstore.dev). New releases come from this repository's GitHub releases:
-# Zapstore reads each release's notes and its signed kiri-release.apk. Change `repository`
-# below if the GitHub repository has a different URL.
+# Zapstore reads each release's notes and its signed kiri-release.apk. The icon and name
+# come from the APK. See README › Zapstore.
 repository: https://github.com/jawsh207/Kiri
 release_filter: '^v[0-9]+\.[0-9]+\.[0-9]+$'
 match: '^kiri-release\.apk$'

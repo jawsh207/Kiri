@@ -1,0 +1,154 @@
+name: Zapstore publish
+
+# Publishes Kiri on Zapstore (zapstore.dev) from this repository's newest GitHub release, from a
+# phone. Actions > Zapstore publish > Run workflow, give your npub, and keep your signer app open:
+# it asks you to approve the connection and each signature. The first run also makes the app's
+# claim, which ties Kiri's release key to your Nostr key for about two years. Run it after each
+# release, and after changing the listing (zapstore.yaml). See README > Zapstore.
+#
+# It runs zsp v2.2.0, Zapstore's own publishing tool, built from source with two changes.
+# .github/zapstore/ci_proof_signer.go: the claim is signed with the release key from this
+# repository's secrets instead of zsp's interactive wizard. The key never leaves the run.
+# .github/zapstore/zsp-signer.patch: a relay that is down no longer keeps the request from the signer.
+#
+# Secret: SIGN_WITH, a bunker:// link from your signer (Amber, nsec.app). The same link works for
+# every app and every run.
+
+on:
+  workflow_dispatch:
+    inputs:
+      npub:
+        description: Your Nostr public key (npub1…), the one your signer signs with
+        type: string
+        required: false
+      dry_run:
+        description: Dry run (reads the listing, fetches the APK, signs and checks a claim; sends nothing)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zapstore-publish
+  cancel-in-progress: false
+
+env:
+  ZSP_VERSION: v2.2.0
+  ZSP_COMMIT: d9193ccbb2c45e84afd6c4902bbeedcf5011067f
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Some of GitHub's machines reach api.github.com through a proxy on the machine itself. zsp
+      # refuses local addresses, so stop before the signer is involved.
+      - name: Check this machine can be used
+        run: |
+          if getent ahostsv4 api.github.com | grep -q '^127\.'; then
+            echo "::error title=Run it again::GitHub gave this run a machine Zapstore's tool can't use. Nothing was sent. Run the workflow again to get another."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Build zsp with the keystore claim signer
+        run: |
+          set -euo pipefail
+          git clone -q --depth 1 --branch "$ZSP_VERSION" https://github.com/zapstore/zsp "$RUNNER_TEMP/zsp"
+          cd "$RUNNER_TEMP/zsp"
+          [ "$(git rev-parse HEAD)" = "$ZSP_COMMIT" ] || { echo "::error::zsp $ZSP_VERSION is not the commit this was checked against."; exit 1; }
+          cp "$GITHUB_WORKSPACE/.github/zapstore/ci_proof_signer.go" cmd/zsp/ci_proof_signer.go
+          # One line in zsp: its claim signer comes from the keystore when one is given.
+          sed -i 's/^func hotboxProofSigner() zsp.ProofSigner {$/&\n\tif signer := ciKeystoreProofSigner(); signer != nil {\n\t\treturn signer\n\t}/' cmd/zsp/publish.go
+          grep -q 'ciKeystoreProofSigner(); signer != nil' cmd/zsp/publish.go || { echo "::error::Couldn't add the keystore signer to zsp."; exit 1; }
+          # Ask the signer even when a relay in its link is down (zsp waits for all of them), allow
+          # three minutes to approve, and say in the log which relays took each request.
+          git apply "$GITHUB_WORKSPACE/.github/zapstore/zsp-signer.patch" || { echo "::error::Couldn't patch zsp's signer connection."; exit 1; }
+          go build -o "$RUNNER_TEMP/bin/zsp" ./cmd/zsp
+          "$RUNNER_TEMP/bin/zsp" --version || true
+
+      - name: Put the release key in place
+        env:
+          KEY: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEY" ] || [ -z "$PASS" ]; then
+            echo "::error title=Release key missing::The RELEASE_KEYSTORE_BASE64 and RELEASE_KEYSTORE_PASSWORD secrets must be set."
+            exit 1
+          fi
+          # As in the build: copying from a phone can add spaces and invisible marks to a secret.
+          KEY=$(printf '%s' "$KEY" | LC_ALL=C tr -cd 'A-Za-z0-9+/=')
+          PASS=$(printf '%s' "$PASS" | LC_ALL=C tr -cd '\041-\176')
+          umask 077
+          printf '%s' "$KEY" | base64 -d > "$RUNNER_TEMP/release.keystore"
+
+      - name: Publish
+        env:
+          SIGN_WITH: ${{ secrets.SIGN_WITH }}
+          NPUB: ${{ inputs.npub }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          # The key password is the store password, as in the build.
+          ZSP_CI_KEY_ALIAS: letter
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          export ZSP_CI_KEYSTORE="$RUNNER_TEMP/release.keystore"
+          export KEYSTORE_PASSWORD=$(printf '%s' "$KEYSTORE_PASSWORD" | LC_ALL=C tr -cd '\041-\176')
+          export KEYSTORE_KEY_PASSWORD=${KEYSTORE_KEY_PASSWORD:-$KEYSTORE_PASSWORD}
+          if [ "$DRY_RUN" = "true" ]; then
+            # Any valid key will do: the claim is checked here and never sent.
+            export ZSP_CI_PUBKEY=${NPUB:-$(printf '%064x' 1)} ZSP_CI_SELFTEST=1
+            unset SIGN_WITH
+            "$RUNNER_TEMP/bin/zsp" publish --json
+            exit $?
+          fi
+          if [ -z "$NPUB" ]; then
+            echo "::error title=npub missing::Give your npub when you run the workflow."
+            exit 1
+          fi
+          export ZSP_CI_PUBKEY="$NPUB"
+          case "$SIGN_WITH" in
+            bunker://*)
+              # zsp remembers a client key per bunker; a fresh machine would make a new one, which
+              # a bunker link's one-time secret refuses after its first use. So the client key is
+              # made from the link itself: the same link works again, from every app's run.
+              TARGET=$(printf '%s' "$SIGN_WITH" | sed -E 's#^bunker://([0-9a-fA-F]{64}).*#\1#' | tr 'A-F' 'a-f')
+              DIR="${XDG_CONFIG_HOME:-$HOME/.config}/zsp/bunker-keys"
+              mkdir -p "$DIR" && chmod 700 "$DIR"
+              printf 'zapstore-ci-bunker-client\n%s' "$SIGN_WITH" | sha256sum | cut -c1-64 > "$DIR/$TARGET.key"
+              chmod 600 "$DIR/$TARGET.key"
+              echo "Open your signer app now: approve the connection, then each signature." ;;
+            nsec1*) ;;
+            *)
+              echo "::error title=SIGN_WITH missing::Add a SIGN_WITH secret with a bunker:// link from your signer app."
+              exit 1 ;;
+          esac
+          "$RUNNER_TEMP/bin/zsp" publish --json > "$RUNNER_TEMP/result.json"
+          CODE=$?
+          cat "$RUNNER_TEMP/result.json"
+          STATUS=$(jq -r '.result.status // .status // empty' "$RUNNER_TEMP/result.json" 2>/dev/null)
+          {
+            echo "## Zapstore publish"
+            echo
+            if [ $CODE -eq 0 ]; then
+              echo "Status: **${STATUS:-done}**. A new listing shows on zapstore.dev a few minutes after the relay has checked it."
+            else
+              echo "zsp stopped: \`$(jq -r '.error.code // "error"' "$RUNNER_TEMP/result.json" 2>/dev/null)\`"
+              echo
+              jq -r '.error.summary // empty, .error.detail // empty' "$RUNNER_TEMP/result.json" 2>/dev/null
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $CODE
+
+      - name: Remove the release key
+        if: always()
+        run: shred -u "$RUNNER_TEMP/release.keystore" 2> /dev/null || true

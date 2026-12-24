@@ -1,0 +1,54 @@
+diff --git a/internal/nostr/signer.go b/internal/nostr/signer.go
+index 2082c34..3b989c7 100644
+--- a/internal/nostr/signer.go
++++ b/internal/nostr/signer.go
+@@ -141,7 +141,11 @@ func (s *NsecSigner) Close() error {
+ }
+ 
+ // bunkerTimeout bounds the NIP-46 connect and get_public_key handshake.
+-const bunkerTimeout = 30 * time.Second
++const bunkerTimeout = 3 * time.Minute
++
++// relayWait bounds the wait for every relay in the bunker URL to answer. A relay
++// that is down never does, and mustn't keep the request from the others.
++const relayWait = 15 * time.Second
+ 
+ // ErrBunkerSecretUsed means the bunker refused the client because its URL
+ // secret was already used by another client key.
+@@ -230,6 +234,8 @@ func NewBunkerSigner(ctx context.Context, bunkerURL string) (*BunkerSigner, erro
+ 	// Wait until the relay has stored the subscription first.
+ 	select {
+ 	case <-signer.listen(runCtx, clientPublicKey):
++	case <-time.After(relayWait):
++		fmt.Fprintln(os.Stderr, "Not every signer relay answered; asking the signer through the others.")
+ 	case <-handshakeCtx.Done():
+ 		signer.Close()
+ 		return nil, newOpError("connect to bunker", handshakeCtx.Err())
+@@ -580,10 +586,13 @@ func (s *BunkerSigner) rpc(ctx context.Context, method string, params []string)
+ 	var remaining atomic.Int32
+ 	var connected atomic.Bool
+ 	remaining.Store(int32(len(s.relays)))
+-	for _, raw := range s.relays {
++	for i, raw := range s.relays {
+ 		go func(url string) {
++			// Relays are numbered, not named: the bunker URL is a secret.
++			name := fmt.Sprintf("Signer relay %d of %d", i+1, len(s.relays))
+ 			relay, err := s.pool.EnsureRelay(url)
+ 			if err != nil {
++				fmt.Fprintf(os.Stderr, "%s: couldn't connect (%s)\n", name, method)
+ 				if remaining.Add(-1) == 0 && !connected.Load() {
+ 					close(failed)
+ 				}
+@@ -594,7 +603,11 @@ func (s *BunkerSigner) rpc(ctx context.Context, method string, params []string)
+ 			case ready <- struct{}{}:
+ 			default:
+ 			}
+-			_ = relay.Publish(ctx, evt)
++			if err := relay.Publish(ctx, evt); err != nil {
++				fmt.Fprintf(os.Stderr, "%s: %s request not confirmed: %s\n", name, method, sanitize.Text(err.Error()))
++			} else {
++				fmt.Fprintf(os.Stderr, "%s: %s request delivered\n", name, method)
++			}
+ 		}(raw)
+ 	}
+ 

@@ -1,0 +1,104 @@
+name: Zapstore claim
+
+# Proves to Zapstore that this app's release key belongs to your Nostr key, from a phone.
+#
+# On zapstore.dev, sign in, open Kiri, tap "Claim this app" and copy the message it asks you to
+# sign. Then here: Actions > Zapstore claim > Run workflow, paste the message, and run it. The run
+# signs the message with the release key in this repository's secrets and shows two lines,
+# "signature:" and "cert:". Paste them back into the dialog, which checks them and has your Nostr
+# key sign the claim. The claim lasts about two years.
+#
+# Only a message in Zapstore's own form is signed, so this cannot be used to sign anything else.
+# The key never leaves the run: only the signature and the public certificate are shown.
+
+on:
+  workflow_dispatch:
+    inputs:
+      message:
+        description: "The message from Zapstore's claim dialog (Verifying at … until … that I control the following Nostr public key: …)"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the message
+        env:
+          MESSAGE: ${{ inputs.message }}
+        run: |
+          # Spaces and line breaks around a pasted message are dropped; the rest must match exactly.
+          MESSAGE=$(printf '%s' "$MESSAGE" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          PATTERN='^Verifying at ([0-9]+) until ([0-9]+) that I control the following Nostr public key: [0-9a-f]{64}$'
+          if ! [[ "$MESSAGE" =~ $PATTERN ]]; then
+            echo "::error title=Not a Zapstore claim message::Paste the whole message from the claim dialog, starting with \"Verifying at\" and ending with your 64-character hex public key."
+            exit 1
+          fi
+          FROM=${BASH_REMATCH[1]}; UNTIL=${BASH_REMATCH[2]}; NOW=$(date +%s)
+          # The dialog makes the message just now and asks for about two years.
+          if (( FROM < NOW - 86400 || FROM > NOW + 86400 )); then
+            echo "::error title=Old message::The message's start time is not today. Open the claim dialog again and copy a fresh message."
+            exit 1
+          fi
+          if (( UNTIL <= FROM || UNTIL > FROM + 3 * 366 * 86400 )); then
+            echo "::error title=Odd end time::The message's end time must be after its start and within three years."
+            exit 1
+          fi
+          printf '%s' "$MESSAGE" > "$RUNNER_TEMP/message.txt"
+
+      - name: Sign it with the release key
+        env:
+          KEY: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          # The key password is the store password, as in the build.
+          KEYPASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          ALIAS: letter
+        run: |
+          set -euo pipefail
+          if [ -z "$KEY" ] || [ -z "$PASS" ]; then
+            echo "::error title=Release key missing::The RELEASE_KEYSTORE_BASE64 and RELEASE_KEYSTORE_PASSWORD secrets must be set."
+            exit 1
+          fi
+          # Copying from a phone can add spaces, line breaks and invisible marks to a pasted
+          # secret, so only base64's own characters are kept from the key, as the build does.
+          KEY=$(printf '%s' "$KEY" | LC_ALL=C tr -cd 'A-Za-z0-9+/=')
+          PASS=$(printf '%s' "$PASS" | LC_ALL=C tr -cd '\041-\176')
+          KEYPASS=$(printf '%s' "$KEYPASS" | LC_ALL=C tr -cd '\041-\176')
+          KEYPASS=${KEYPASS:-$PASS}
+          WORK="$RUNNER_TEMP/claim"
+          mkdir -p "$WORK" && chmod 700 "$WORK"
+          printf '%s' "$KEY" | base64 -d > "$WORK/release.jks"
+          # keytool cannot export a private key, so the key is copied into a PKCS#12 file that
+          # openssl reads. Both files stay in this run's private temporary folder.
+          keytool -importkeystore -noprompt \
+            -srckeystore "$WORK/release.jks" -srcstorepass "$PASS" -srcalias "$ALIAS" -srckeypass "$KEYPASS" \
+            -destkeystore "$WORK/release.p12" -deststoretype PKCS12 -deststorepass "$PASS" -destkeypass "$PASS" > /dev/null
+          openssl pkcs12 -in "$WORK/release.p12" -passin env:PASS -nocerts -nodes -out "$WORK/key.pem" 2> /dev/null
+          keytool -exportcert -rfc -keystore "$WORK/release.jks" -storepass "$PASS" -alias "$ALIAS" > "$WORK/cert.pem"
+          openssl x509 -in "$WORK/cert.pem" -outform DER -out "$WORK/cert.der"
+          # SHA-256 over the message, with the key's own scheme: PKCS#1 v1.5 for RSA, DER for
+          # ECDSA. That is what Zapstore checks.
+          openssl dgst -sha256 -sign "$WORK/key.pem" -out "$WORK/signature.bin" "$RUNNER_TEMP/message.txt"
+          # Never show a signature the certificate does not confirm.
+          openssl x509 -in "$WORK/cert.pem" -pubkey -noout > "$WORK/public.pem"
+          openssl dgst -sha256 -verify "$WORK/public.pem" -signature "$WORK/signature.bin" "$RUNNER_TEMP/message.txt" > /dev/null
+          SIGNATURE=$(base64 -w 0 "$WORK/signature.bin")
+          CERT=$(base64 -w 0 "$WORK/cert.der")
+          CERT_SHA256=$(sha256sum "$WORK/cert.der" | cut -d' ' -f1)
+          shred -u "$WORK/key.pem" "$WORK/release.p12" "$WORK/release.jks"
+          {
+            echo "## Paste these two lines into Zapstore's claim dialog"
+            echo
+            echo '```'
+            echo "signature: $SIGNATURE"
+            echo "cert: $CERT"
+            echo '```'
+            echo
+            echo "Release certificate SHA-256: \`$CERT_SHA256\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "signature: $SIGNATURE"
+          echo "cert: $CERT"

@@ -301,3 +301,13 @@ fetches. They run before every CI build.
 
 Dev builds trust user-installed CAs (release builds do not), so a test certificate can be
 installed on a test device to connect to a local fake server.
+
+## Publishing on Zapstore
+
+Releases also go to Zapstore, the Nostr app store, by hand from the Actions tab.
+`zapstore.yaml` is the store listing. `.github/workflows/zapstore-publish.yml` builds Zapstore's
+publishing tool with one added file, `.github/zapstore/ci_proof_signer.go`, which signs the app's
+claim with the release key from the repository's secrets, and publishes the newest release
+signed through a bunker (the `SIGN_WITH` secret). `.github/zapstore/zsp-signer.patch` keeps a
+relay that is down from blocking the request to the signer. `.github/workflows/zapstore-claim.yml`
+signs a claim message from zapstore.dev on its own. See the README's Zapstore section.
