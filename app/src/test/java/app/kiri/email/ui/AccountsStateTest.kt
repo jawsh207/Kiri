@@ -48,6 +48,14 @@ class AccountsStateTest {
     }
 
     @Test
+    fun refusedSignInElsewhereGetsADot() {
+        val settings = AppSettings(accounts = mapOf("work" to AccountSettings(signInRefused = true)))
+        assertTrue(state(home, emptyMap()).copy(settings = settings).newsElsewhere)
+        // The open account shows its error above the list instead.
+        assertFalse(state(work, emptyMap()).copy(settings = settings).newsElsewhere)
+    }
+
+    @Test
     fun settingsBelongToTheOpenAccount() {
         val settings = AppSettings(accounts = mapOf("work" to AccountSettings(notifyNewMail = true, lastSyncError = "No")))
         assertTrue(state(work, emptyMap()).copy(settings = settings).accountSettings.notifyNewMail)

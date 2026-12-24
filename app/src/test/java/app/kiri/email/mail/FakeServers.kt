@@ -14,7 +14,6 @@ import java.net.SocketException
 import java.security.KeyStore
 import java.util.Base64
 import java.util.Collections
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext

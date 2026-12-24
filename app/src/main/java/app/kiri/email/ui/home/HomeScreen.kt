@@ -251,6 +251,7 @@ fun HomeScreen(
             accounts = ui.accounts,
             current = account,
             news = ui.news,
+            settings = ui.settings,
             onSelect = {
                 showAccounts = false
                 viewModel.switchAccount(it.id)

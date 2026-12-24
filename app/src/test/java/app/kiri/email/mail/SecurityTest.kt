@@ -474,7 +474,7 @@ class ReplyAndPresetsTest {
                 fromName = fromName, fromAddress = from, to = to, cc = cc,
                 subject = "Plan", preview = "", dateMillis = 1_750_156_200_000L, read = true, starred = false,
                 hasBody = true,
-                messageId = "<m@example.com>", inReplyTo = "", references = "<root@example.com>",
+                messageId = "<m@example.com>", references = "<root@example.com>",
                 sizeBytes = 10,
             ),
             bodyText = "Hello\nWorld",

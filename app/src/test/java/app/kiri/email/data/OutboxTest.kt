@@ -47,4 +47,13 @@ class OutboxTest {
         val status = OutboxStatus(listOf("a", "b", "c"), sending = setOf("a"), failed = mapOf("b" to MailErrorKind.Auth))
         assertEquals(1, status.waiting)
     }
+
+    @Test
+    fun messageOnItsWayStillNeedsTheJob() {
+        val onItsWay = OutboxStatus(ids = listOf("a"), sending = setOf("a"))
+        assertEquals(0, onItsWay.waiting)
+        assertTrue(onItsWay.unfinished)
+        assertFalse(OutboxStatus(ids = listOf("a"), failed = mapOf("a" to MailErrorKind.Auth)).unfinished)
+        assertFalse(OutboxStatus().unfinished)
+    }
 }

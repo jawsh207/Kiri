@@ -97,8 +97,13 @@ data class KiriUiState(
     /** The choices and the last sync of the open account. */
     val accountSettings: AccountSettings get() = settings.of(account?.id)
 
-    /** True when an account that is not open has something for the user. */
-    val newsElsewhere: Boolean get() = news.any { (id, news) -> id != account?.id && news.needsLook }
+    /**
+     * True when an account that is not open has something for the user. A refused sign-in counts,
+     * because that account gets no more mail and nothing else on screen would say so.
+     */
+    val newsElsewhere: Boolean get() = accounts.any { other ->
+        other.id != account?.id && (news[other.id]?.needsLook == true || settings.of(other.id).signInRefused)
+    }
 }
 
 /**
@@ -190,7 +195,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     private var syncingNow = false
     private var activeSyncFolder: Folder? = null
     private var pendingSync: Pair<String, Folder>? = null
-    private var signingOutAccountId: String? = null
+    private var signingOut = false
     private var othersJob: Job? = null
     private var syncJob: Job? = null
     private var syncGeneration = 0
@@ -313,6 +318,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         activeSyncFolder = null
         pendingSync = null
         pendingDraftUpload = null
+        signingOut = false
         syncGeneration++
         screens.clear()
         screens.add(Screen.Home)
@@ -471,7 +477,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     /** Saves how a sync went, unless the account was removed while it ran. */
     private suspend fun recordSync(accountId: String, result: Result<*>) {
         if (_ui.value.accounts.none { it.id == accountId }) return
-        container.settings.setSyncResult(accountId, result.exceptionOrNull()?.let { app.getString(mailErrorRes(it)) })
+        container.settings.setSyncResult(accountId, result.exceptionOrNull())
     }
 
     /**
@@ -621,6 +627,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val account = container.repository.addAccount(form)
                 _ui.update { it.copy(addingAccount = false, addAccountError = null, accounts = it.accounts + account) }
+                // A notification can have led the user away from the form to write something.
+                saveOpenDraft()
                 closeScreens()
                 SyncScheduler.schedule(app, _ui.value.settings)
                 followChanges()
@@ -654,8 +662,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun signOut() {
         val account = _ui.value.account ?: return
-        if (signingOutAccountId != null) return
-        signingOutAccountId = account.id
+        if (signingOut) return
+        signingOut = true
         _ui.update { it.copy(signOutError = null) }
         searchJob?.cancel()
         stopSync()
@@ -663,7 +671,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             // Delete storage and the password before leaving the account, so a process death
             // cannot leave a half-signed-out account behind.
             val removed = attempt { container.repository.removeAccount(account.id) }
-            signingOutAccountId = null
+            signingOut = false
             val error = removed.exceptionOrNull()
             if (error != null) {
                 Log.e("Kiri", "Could not remove account", error)
@@ -831,7 +839,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun flushOutbox(tell: Boolean) {
         dataScope.launch {
-            val accounts = _ui.value.accounts.filter { waitsToSend(it) }
+            val accounts = _ui.value.accounts.filter { account -> outboxHas(account) { it.waiting > 0 } }
             if (accounts.isEmpty()) return@launch
             OutboxScheduler.schedule(app, appIsSending = true)
             if (tell) _notice.value = Notice(app.getString(R.string.sending))
@@ -844,9 +852,9 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             }.awaitAll()
             val waiting = results.any { it == null || it.waiting }
             // Set up again, because an earlier send that ended just now may have dropped the job.
-            // It is dropped only when no account needs it, also not for a message queued meanwhile.
+            // It is dropped only when no account needs it. Another account can still be sending.
             if (waiting) OutboxScheduler.schedule(app, appIsSending = false)
-            else if (_ui.value.accounts.none { waitsToSend(it) }) OutboxScheduler.cancel(app)
+            else if (_ui.value.accounts.none { account -> outboxHas(account) { it.unfinished } }) OutboxScheduler.cancel(app)
             if (!tell) return@launch
             _notice.value = when {
                 results.any { it?.failed != null } -> R.string.message_not_sent
@@ -858,8 +866,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun waitsToSend(account: Account): Boolean =
-        attempt { container.repository.outboxStatus(account.id).waiting > 0 }.getOrDefault(false)
+    private suspend fun outboxHas(account: Account, check: (OutboxStatus) -> Boolean): Boolean =
+        attempt { check(container.repository.outboxStatus(account.id)) }.getOrDefault(false)
 
     /** Tries a message again that had stopped with an error. */
     fun retryQueued(id: String) {

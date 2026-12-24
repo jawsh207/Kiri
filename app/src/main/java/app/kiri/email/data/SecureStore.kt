@@ -62,9 +62,9 @@ class SecureStore(context: Context) {
             return fresh.copyOf()
         }
         val stored = prefs.getString(KEY_DATABASE, null)
-        if (stored != null) return legacyDecrypt(stored)
+        if (stored != null) return normalDecrypt(stored)
         val fresh = ByteArray(32).also(random::nextBytes)
-        val ok = prefs.edit().putString(KEY_DATABASE, legacyEncrypt(fresh)).commit()
+        val ok = prefs.edit().putString(KEY_DATABASE, normalEncrypt(fresh)).commit()
         if (!ok) throw SecretException()
         return fresh
     }
@@ -82,7 +82,7 @@ class SecureStore(context: Context) {
             saveLockedVault(updated, dek)
             sessionSecrets = updated
         } else {
-            val wrapped = legacyEncrypt(bytes)
+            val wrapped = normalEncrypt(bytes)
             if (!prefs.edit().putString(key, wrapped).commit()) throw SecretException()
         }
     }
@@ -98,7 +98,7 @@ class SecureStore(context: Context) {
         }
         val stored = prefs.getString(key, null) ?: return null
         return try {
-            String(legacyDecrypt(stored), Charsets.UTF_8)
+            String(normalDecrypt(stored), Charsets.UTF_8)
         } catch (_: Exception) {
             null
         }
@@ -165,9 +165,9 @@ class SecureStore(context: Context) {
         if (hasLockVault()) throw SecretException()
         val secrets = LinkedHashMap<String, ByteArray>()
         try {
-            prefs.getString(KEY_DATABASE, null)?.let { secrets[KEY_DATABASE] = legacyDecrypt(it) }
+            prefs.getString(KEY_DATABASE, null)?.let { secrets[KEY_DATABASE] = normalDecrypt(it) }
             for ((key, value) in prefs.all) {
-                if (key.startsWith(PREFIX_PASSWORD) && value is String) secrets[key] = legacyDecrypt(value)
+                if (key.startsWith(PREFIX_PASSWORD) && value is String) secrets[key] = normalDecrypt(value)
             }
             if (secrets[KEY_DATABASE] == null) {
                 secrets[KEY_DATABASE] = ByteArray(32).also(random::nextBytes)
@@ -198,7 +198,7 @@ class SecureStore(context: Context) {
                 throw SecretException()
             }
             // The old key could decrypt secrets without the screen lock. Remove it.
-            runCatching { deleteKey(LEGACY_KEY_ALIAS) }
+            runCatching { deleteKey(NORMAL_KEY_ALIAS) }
             clearSession()
             sessionDek = dek
             sessionSecrets = secrets
@@ -245,7 +245,7 @@ class SecureStore(context: Context) {
         val editor = prefs.edit()
         for ((key, value) in secrets) {
             if (key == KEY_DATABASE || key.startsWith(PREFIX_PASSWORD)) {
-                editor.putString(key, legacyEncrypt(value))
+                editor.putString(key, normalEncrypt(value))
             }
         }
         editor.remove(KEY_WRAPPED_DEK).remove(KEY_VAULT)
@@ -352,19 +352,19 @@ class SecureStore(context: Context) {
 
     // ---- Normal mode: one non-auth Keystore key wraps each secret ------------------------
 
-    private fun legacyEncrypt(plain: ByteArray): String {
+    private fun normalEncrypt(plain: ByteArray): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, legacyKey())
+        cipher.init(Cipher.ENCRYPT_MODE, normalKey())
         val body = cipher.doFinal(plain)
         return pack(cipher.iv, body)
     }
 
-    private fun legacyDecrypt(encoded: String): ByteArray {
+    private fun normalDecrypt(encoded: String): ByteArray {
         val packed = unpack(encoded)
         if (packed.body.isEmpty()) throw SecretException()
         return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, legacyKey(), GCMParameterSpec(128, packed.iv))
+            cipher.init(Cipher.DECRYPT_MODE, normalKey(), GCMParameterSpec(128, packed.iv))
             cipher.doFinal(packed.body)
         } catch (_: Exception) {
             throw SecretException()
@@ -372,12 +372,12 @@ class SecureStore(context: Context) {
     }
 
     @Synchronized
-    private fun legacyKey(): SecretKey {
+    private fun normalKey(): SecretKey {
         val store = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        (store.getEntry(LEGACY_KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        (store.getEntry(NORMAL_KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         generator.init(
-            KeyGenParameterSpec.Builder(LEGACY_KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            KeyGenParameterSpec.Builder(NORMAL_KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(256)
@@ -433,7 +433,7 @@ class SecureStore(context: Context) {
         const val PREFIX_PASSWORD = "password_"
         const val KEY_VAULT = "lock_vault"
         const val KEY_WRAPPED_DEK = "lock_wrapped_dek"
-        const val LEGACY_KEY_ALIAS = "kiri_master_key_v1"
+        const val NORMAL_KEY_ALIAS = "kiri_master_key_v1"
         const val LOCK_KEY_ALIAS = "kiri_lock_key_v1"
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
         const val TRANSFORMATION = "AES/GCM/NoPadding"

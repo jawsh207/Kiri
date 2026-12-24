@@ -37,7 +37,7 @@ fun listTime(millis: Long, context: Context, now: Long = System.currentTimeMilli
     }
 }
 
-/** Full local date and time for the message screen and quoted replies. */
+/** Full local date and time for the message screen. */
 fun fullTime(millis: Long): String {
     if (millis <= 0) return ""
     return DateFormat.getDateTimeInstance(DateFormat.LONG, DateFormat.SHORT, Locale.getDefault()).format(Date(millis))

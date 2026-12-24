@@ -280,7 +280,7 @@ class MailRepository(
     /** The background sync of the Inbox. Counts new mail for notifications. */
     suspend fun syncInbox(accountId: String): SyncOutcome = withContext(Dispatchers.IO) {
         locks(accountId).folders.withLock {
-            val outcome = syncFolderInternal(accountId, Folder.Inbox, notify = true)
+            val outcome = syncFolderInternal(accountId, Folder.Inbox)
             _changes.update { it + 1 }
             syncDraftCopies(accountId)
             outcome
@@ -288,21 +288,20 @@ class MailRepository(
     }
 
     /** Syncs one folder with the server. A missing server folder is empty, not an error. */
-    suspend fun syncFolder(accountId: String, folder: Folder): SyncOutcome = withContext(Dispatchers.IO) {
-        if (folder == Folder.Outbox) return@withContext SyncOutcome(0)
+    suspend fun syncFolder(accountId: String, folder: Folder): Unit = withContext(Dispatchers.IO) {
+        if (folder == Folder.Outbox) return@withContext
         locks(accountId).folders.withLock {
             if (folder == Folder.Starred) {
                 syncStarred(accountId)
-                return@withLock SyncOutcome(0)
+                return@withLock
             }
             if (folder == Folder.Drafts) locks(accountId).drafts.withLock { processPendingDraftDeletesLocked(accountId) }
-            val outcome = syncFolderInternal(accountId, folder, notify = folder == Folder.Inbox)
+            syncFolderInternal(accountId, folder)
             syncDraftCopies(accountId)
-            outcome
         }
     }
 
-    private fun syncFolderInternal(accountId: String, folder: Folder, notify: Boolean): SyncOutcome {
+    private fun syncFolderInternal(accountId: String, folder: Folder): SyncOutcome {
         val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
         val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
         return networkCall {
@@ -427,7 +426,7 @@ class MailRepository(
                 }
 
                 if (db.account(account.id) == null) return@use SyncOutcome(0)
-                if (folder == Folder.Inbox && notify) {
+                if (folder == Folder.Inbox) {
                     // UIDs only go up, so new mail is above the highest one seen so far. Older mail
                     // that moves into the newest 200 when other mail is deleted is not new.
                     val highest = if (replaced) 0L else {
@@ -1045,7 +1044,7 @@ class MailRepository(
         if (clean.isEmpty()) return
         synchronized(draftQueueLock) {
             val all = (readPendingDraftDeletes(accountId) + clean).distinct()
-            if (all.isNotEmpty()) db.setMeta(draftDeletesKey(accountId), all.joinToString("\n"))
+            db.setMeta(draftDeletesKey(accountId), all.joinToString("\n"))
         }
     }
 
@@ -1062,7 +1061,6 @@ class MailRepository(
      * offline or failed so the queue keeps the entry for a later retry.
      */
     private fun removeServerDrafts(accountId: String, keys: List<String>): Boolean {
-        if (keys.isEmpty()) return true
         val account = db.account(accountId) ?: return true
         val password = secrets.getPassword(accountId) ?: return false
         return try {

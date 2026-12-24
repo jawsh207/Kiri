@@ -10,6 +10,9 @@ data class OutboxStatus(
     val failed: Map<String, MailErrorKind> = emptyMap(),
 ) {
     val waiting: Int get() = ids.count { it !in failed && it !in sending }
+
+    /** True while a message is waiting or on its way, so the background job is still needed. */
+    val unfinished: Boolean get() = ids.any { it !in failed }
 }
 
 /** How one pass over the Outbox went. [failed] is the last refusal that needs the user. */

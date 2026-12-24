@@ -19,7 +19,7 @@ import java.util.UUID
 data class IncomingHeader(
     val id: String,
     val accountId: String,
-    val folder: Folder = Folder.Inbox,
+    val folder: Folder,
     val uid: Long,
     val fromName: String,
     val fromAddress: String,
@@ -370,7 +370,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
      * gone, so finishing the same send twice cannot make a second copy.
      */
     @Synchronized
-    fun finishSend(sent: LocalSent, draftId: String): Boolean {
+    fun finishSend(sent: LocalSent, draftId: String) {
         db.beginTransaction()
         try {
             val removed = db.delete(
@@ -380,16 +380,14 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             )
             if (removed > 0) insertSent(sent)
             db.setTransactionSuccessful()
-            return removed > 0
         } finally {
             db.endTransaction()
         }
     }
 
     private fun insertSent(sent: LocalSent) {
-        val id = UUID.randomUUID().toString()
         val values = ContentValues().apply {
-            put("id", id)
+            put("id", UUID.randomUUID().toString())
             put("account_id", sent.accountId)
             put("folder", Folder.Sent.key)
             putNull("uid")
@@ -421,7 +419,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
      * id update one row, so a quick Back or Send cannot make a second copy.
      */
     @Synchronized
-    fun saveDraft(accountId: String, draftId: String, fromName: String, fromAddress: String, seed: ComposeSeed, dateMillis: Long): String {
+    fun saveDraft(accountId: String, draftId: String, fromName: String, fromAddress: String, seed: ComposeSeed, dateMillis: Long) {
         val folderKey = Folder.Drafts.key
         val subject = seed.subject.replace('\n', ' ').replace('\r', ' ').trim()
         val preview = seed.body.replace(Regex("\\s+"), " ").trim().take(160)
@@ -470,7 +468,6 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         } finally {
             db.endTransaction()
         }
-        return draftId
     }
 
     /** All local drafts for an account, with their server copy links. */
@@ -647,7 +644,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
     // ---- Reading -------------------------------------------------------------------------
 
     private val summaryColumns =
-        "id, account_id, folder, uid, from_name, from_address, to_addrs, cc_addrs, subject, preview, date_millis, read, starred, has_body, message_id, in_reply_to, refs, size_bytes, reply_to"
+        "id, account_id, folder, uid, from_name, from_address, to_addrs, cc_addrs, subject, preview, date_millis, read, starred, has_body, message_id, refs, size_bytes, reply_to"
 
     /**
      * Lists messages newest first. [query] matches sender, recipients, subject or preview text,
@@ -854,7 +851,6 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         starred = getInt(getColumnIndexOrThrow("starred")) != 0,
         hasBody = getInt(getColumnIndexOrThrow("has_body")) != 0,
         messageId = getString(getColumnIndexOrThrow("message_id")),
-        inReplyTo = getString(getColumnIndexOrThrow("in_reply_to")),
         references = getString(getColumnIndexOrThrow("refs")),
         sizeBytes = getLong(getColumnIndexOrThrow("size_bytes")),
         replyTo = getString(getColumnIndexOrThrow("reply_to")),

@@ -29,7 +29,6 @@ data class ParsedHeaders(
 data class ParsedContent(
     val text: String,
     val html: String,
-    val unsupported: String?,
     val preview: String,
     val images: List<RemoteImage> = emptyList(),
     val attachments: List<Attachment> = emptyList(),
@@ -76,14 +75,13 @@ object MimeParser {
         val headers = headersFrom(parseHeaderMap(split.headerBytes))
         val acc = Accumulator()
         if (split.bodyBytes.isNotEmpty()) walk(raw, acc, 0)
-        val unsupported = acc.unsupported
         var text = sanitizePlainText(acc.plain).trim()
         val clean = HtmlSanitizer.sanitize(acc.rawHtml, acc.pictures)
         val html = clean.html
         if (text.isEmpty() && html.isNotEmpty()) text = HtmlSanitizer.toPlainText(html).take(MAX_TEXT_CHARS)
-        if (text.isEmpty() && html.isEmpty() && unsupported != null) text = unsupported
+        if (text.isEmpty() && html.isEmpty()) text = acc.unsupported.orEmpty()
         val preview = collapse(text).take(MAX_PREVIEW_CHARS)
-        return ParsedMessage(headers, ParsedContent(text, html, unsupported, preview, clean.images, acc.attachments))
+        return ParsedMessage(headers, ParsedContent(text, html, preview, clean.images, acc.attachments))
     }
 
     /** The decoded bytes of the attachment at [index] in the list that [parse] gives, or null. */

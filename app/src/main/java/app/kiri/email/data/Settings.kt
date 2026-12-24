@@ -7,6 +7,9 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import app.kiri.email.mail.MailErrorKind
+import app.kiri.email.mail.MailException
+import app.kiri.email.mail.mailErrorRes
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -19,6 +22,8 @@ data class AccountSettings(
     val notifyNewMail: Boolean = false,
     val lastSuccessAt: Long = 0L,
     val lastSyncError: String? = null,
+    /** The server refused the password, so no sync works until the user does something. */
+    val signInRefused: Boolean = false,
 )
 
 /** User choices and the last sync results. It holds no mail, no addresses and no secrets. */
@@ -49,6 +54,7 @@ class SettingsStore(context: Context) {
                         notifyNewMail = values[notifyKey(id)] ?: false,
                         lastSuccessAt = values[successKey(id)] ?: 0L,
                         lastSyncError = values[errorKey(id)],
+                        signInRefused = values[refusedKey(id)] ?: false,
                     )
                 },
             )
@@ -70,15 +76,17 @@ class SettingsStore(context: Context) {
         context.settingsDataStore.edit { it[notifyKey(accountId)] = enabled }
     }
 
-    /** Records how a sync of one account went. [error] is a short, plain message with no mail content, or null. */
-    suspend fun setSyncResult(accountId: String, error: String?) {
+    /** Records how a sync of one account went. Only a short, plain message is kept of [error]; null means it worked. */
+    suspend fun setSyncResult(accountId: String, error: Throwable?) {
         val now = System.currentTimeMillis()
         context.settingsDataStore.edit { values ->
             if (error == null) {
                 values[successKey(accountId)] = now
                 values.remove(errorKey(accountId))
+                values.remove(refusedKey(accountId))
             } else {
-                values[errorKey(accountId)] = error
+                values[errorKey(accountId)] = context.getString(mailErrorRes(error))
+                values[refusedKey(accountId)] = (error as? MailException)?.kind == MailErrorKind.Auth
             }
         }
     }
@@ -89,6 +97,7 @@ class SettingsStore(context: Context) {
             values.remove(notifyKey(accountId))
             values.remove(successKey(accountId))
             values.remove(errorKey(accountId))
+            values.remove(refusedKey(accountId))
             if (values[CURRENT] == accountId) values.remove(CURRENT)
         }
     }
@@ -100,13 +109,15 @@ class SettingsStore(context: Context) {
         const val NOTIFY = "notify:"
         const val LAST_SUCCESS_AT = "last_success_at:"
         const val LAST_ERROR = "last_sync_error:"
+        const val REFUSED = "sign_in_refused:"
 
         fun notifyKey(accountId: String) = booleanPreferencesKey(NOTIFY + accountId)
         fun successKey(accountId: String) = longPreferencesKey(LAST_SUCCESS_AT + accountId)
         fun errorKey(accountId: String) = stringPreferencesKey(LAST_ERROR + accountId)
+        fun refusedKey(accountId: String) = booleanPreferencesKey(REFUSED + accountId)
 
         /** The account a key belongs to, or null for a setting that all accounts share. */
         fun accountOf(key: String): String? =
-            listOf(NOTIFY, LAST_SUCCESS_AT, LAST_ERROR).firstOrNull { key.startsWith(it) }?.let { key.removePrefix(it) }
+            listOf(NOTIFY, LAST_SUCCESS_AT, LAST_ERROR, REFUSED).firstOrNull { key.startsWith(it) }?.let { key.removePrefix(it) }
     }
 }

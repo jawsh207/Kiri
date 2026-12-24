@@ -28,7 +28,8 @@ import app.kiri.email.data.MailRepository
 import app.kiri.email.data.PrefsSentJournal
 import app.kiri.email.data.SecureStore
 import app.kiri.email.data.SettingsStore
-import app.kiri.email.mail.mailErrorRes
+import app.kiri.email.mail.MailErrorKind
+import app.kiri.email.mail.MailException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -76,8 +77,8 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
             if (!maySync(container)) return Result.success()
             val accounts = container.repository.accounts()
             // Side by side, so an account with a slow or broken server does not hold up the others.
-            val synced = coroutineScope { accounts.map { async { sync(container, it, accounts.size > 1) } }.awaitAll() }
-            if (synced.all { it }) Result.success() else tryAgain()
+            val done = coroutineScope { accounts.map { async { sync(container, it, accounts.size > 1) } }.awaitAll() }
+            if (done.all { it }) Result.success() else tryAgain()
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -93,7 +94,7 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
         container.settings.settings.first().backgroundSync &&
             !(container.secrets.isLockEnabled() && !container.secrets.isUnlocked())
 
-    /** Syncs one account and notifies if its user asked for that. False when it should be tried again. */
+    /** Syncs one account and notifies if its user asked for that. False when it should be tried again soon. */
     private suspend fun sync(container: AppContainer, account: Account, several: Boolean): Boolean {
         val result = try {
             kotlin.Result.success(container.repository.syncInbox(account.id))
@@ -107,12 +108,14 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
         val stillHere = runCatching { container.repository.accounts().any { it.id == account.id } }.getOrDefault(true)
         if (!stillHere || !maySync(container)) return true
         val error = result.exceptionOrNull()
-        container.settings.setSyncResult(account.id, error?.let { applicationContext.getString(mailErrorRes(it)) })
+        container.settings.setSyncResult(account.id, error)
         val newCount = result.getOrNull()?.newCount ?: 0
         if (newCount > 0 && container.settings.settings.first().of(account.id).notifyNewMail) {
             MailNotifier.notifyNewMail(applicationContext, account, several, newCount)
         }
-        return error == null
+        // Only a bad connection or a busy server is worth another try soon. Repeating a refused password
+        // can get the account blocked, and every try syncs the healthy accounts again as well.
+        return (error as? MailException)?.kind !in setOf(MailErrorKind.Network, MailErrorKind.TryLater)
     }
 }
 

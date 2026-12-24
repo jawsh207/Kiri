@@ -36,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.kiri.email.R
 import app.kiri.email.data.Account
+import app.kiri.email.data.AppSettings
 import app.kiri.email.ui.AccountNews
 import app.kiri.email.ui.components.InitialAvatar
 import app.kiri.email.ui.components.ListRow
@@ -45,7 +46,7 @@ import app.kiri.email.ui.components.segmentShape
 
 /**
  * The picture of the open account at the end of the search bar. A dot says that another account
- * has unread mail or a message that could not be sent, because nothing else on screen would.
+ * has unread mail, a message that could not be sent or a refused sign-in, because nothing else on screen would.
  */
 @Composable
 fun AccountButton(account: Account, newsElsewhere: Boolean, onClick: () -> Unit) {
@@ -64,6 +65,7 @@ fun AccountSheet(
     accounts: List<Account>,
     current: Account,
     news: Map<String, AccountNews>,
+    settings: AppSettings,
     onSelect: (Account) -> Unit,
     onAdd: () -> Unit,
     onDismiss: () -> Unit,
@@ -80,6 +82,7 @@ fun AccountSheet(
                     account = account,
                     open = account.id == current.id,
                     news = news[account.id] ?: AccountNews(),
+                    syncError = settings.of(account.id).lastSyncError,
                     shape = segmentShape(index, accounts.size + 1),
                     onClick = { onSelect(account) },
                 )
@@ -95,7 +98,7 @@ fun AccountSheet(
 }
 
 @Composable
-private fun AccountRow(account: Account, open: Boolean, news: AccountNews, shape: Shape, onClick: () -> Unit) {
+private fun AccountRow(account: Account, open: Boolean, news: AccountNews, syncError: String?, shape: Shape, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val notSent = news.outbox.failed.size
     Surface(
@@ -116,6 +119,9 @@ private fun AccountRow(account: Account, open: Boolean, news: AccountNews, shape
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (!syncError.isNullOrBlank()) {
+                    Text(syncError, style = MaterialTheme.typography.bodyMedium, color = scheme.error)
+                }
                 if (notSent > 0) {
                     Text(
                         pluralStringResource(R.plurals.outbox_not_sent, notSent, notSent),
