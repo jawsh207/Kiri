@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,6 +59,7 @@ import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.ShortNavigationBarItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -245,6 +247,11 @@ fun HomeScreen(
         confirmDelete = false
     }
 
+    // A refused password is the one sync error that the user can fix here.
+    val onNewPassword: (() -> Unit)? = if (!ui.accountSettings.signInRefused) null else ({
+        viewModel.openPasswordChange()
+        onOpenSettings()
+    })
     val account = ui.account
     if (showAccounts && account != null) {
         AccountSheet(
@@ -454,6 +461,7 @@ fun HomeScreen(
                     selectedIds = selectedIds,
                     onSelectedIdsChange = onSelectedIdsChange,
                     onRefresh = viewModel::refresh,
+                    onNewPassword = onNewPassword,
                     onOpenMessage = onOpenMessage,
                     onOpenDraft = onOpenDraft,
                     contentBottom = contentBottom,
@@ -468,6 +476,7 @@ fun HomeScreen(
                         selectedIds = selectedIds,
                         onSelectedIdsChange = onSelectedIdsChange,
                         onRefresh = viewModel::refresh,
+                        onNewPassword = onNewPassword,
                         onOpenMessage = onOpenMessage,
                         onOpenDraft = onOpenDraft,
                         contentBottom = contentBottom,
@@ -485,6 +494,7 @@ fun HomeScreen(
                         error = ui.accountSettings.lastSyncError,
                         showError = !ui.searchActive,
                         onRefresh = viewModel::refresh,
+                        onNewPassword = onNewPassword,
                         onSelectFolder = viewModel::selectFolder,
                         contentBottom = contentBottom,
                     )
@@ -498,6 +508,7 @@ fun HomeScreen(
                     selectedIds = selectedIds,
                     onSelectedIdsChange = onSelectedIdsChange,
                     onRefresh = viewModel::refresh,
+                    onNewPassword = onNewPassword,
                     onOpenMessage = onOpenMessage,
                     onOpenDraft = onOpenDraft,
                     contentBottom = contentBottom,
@@ -540,6 +551,7 @@ private fun MessageTab(
     selectedIds: Set<String>,
     onSelectedIdsChange: (Set<String>) -> Unit,
     onRefresh: () -> Unit,
+    onNewPassword: (() -> Unit)?,
     onOpenMessage: (String) -> Unit,
     onOpenDraft: (String) -> Unit,
     contentBottom: Dp,
@@ -559,6 +571,7 @@ private fun MessageTab(
         selectedIds = selectedIds,
         onSelectedIdsChange = onSelectedIdsChange,
         onRefresh = onRefresh,
+        onNewPassword = onNewPassword,
         onOpenMessage = onOpenMessage,
         onOpenDraft = onOpenDraft,
         contentBottom = contentBottom,
@@ -573,6 +586,7 @@ private fun ListPage(
     error: String?,
     showError: Boolean,
     onRefresh: () -> Unit,
+    onNewPassword: (() -> Unit)?,
     contentBottom: Dp,
     modifier: Modifier = Modifier,
     content: LazyListScope.() -> Unit,
@@ -600,7 +614,7 @@ private fun ListPage(
         ) {
             if (showError && !error.isNullOrBlank()) {
                 item(key = "sync-error") {
-                    SyncErrorCard(error, Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp))
+                    SyncErrorCard(error, onNewPassword, Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp))
                 }
             }
             content()
@@ -623,6 +637,7 @@ private fun MessagePage(
     selectedIds: Set<String>,
     onSelectedIdsChange: (Set<String>) -> Unit,
     onRefresh: () -> Unit,
+    onNewPassword: (() -> Unit)?,
     onOpenMessage: (String) -> Unit,
     onOpenDraft: (String) -> Unit,
     contentBottom: Dp,
@@ -637,6 +652,7 @@ private fun MessagePage(
         error = error,
         showError = showError,
         onRefresh = onRefresh,
+        onNewPassword = onNewPassword,
         contentBottom = contentBottom,
         modifier = modifier,
     ) {
@@ -727,6 +743,7 @@ private fun FolderPage(
     error: String?,
     showError: Boolean,
     onRefresh: () -> Unit,
+    onNewPassword: (() -> Unit)?,
     onSelectFolder: (Folder) -> Unit,
     contentBottom: Dp,
     modifier: Modifier = Modifier,
@@ -751,6 +768,7 @@ private fun FolderPage(
         error = error,
         showError = showError,
         onRefresh = onRefresh,
+        onNewPassword = onNewPassword,
         contentBottom = contentBottom,
         modifier = modifier,
     ) {
@@ -904,7 +922,7 @@ private fun sections(messages: List<MessageSummary>, context: android.content.Co
 }
 
 @Composable
-private fun SyncErrorCard(message: String, modifier: Modifier = Modifier) {
+private fun SyncErrorCard(message: String, onNewPassword: (() -> Unit)?, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
     Surface(shape = RoundedCornerShape(24.dp), color = scheme.errorContainer, contentColor = scheme.onErrorContainer, modifier = modifier.fillMaxWidth()) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -913,6 +931,12 @@ private fun SyncErrorCard(message: String, modifier: Modifier = Modifier) {
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.sync_failed_title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
                 Text(message, style = MaterialTheme.typography.bodyMedium)
+                if (onNewPassword != null) {
+                    TextButton(
+                        onClick = onNewPassword,
+                        colors = ButtonDefaults.textButtonColors(contentColor = scheme.onErrorContainer),
+                    ) { Text(stringResource(R.string.password_change)) }
+                }
             }
         }
     }

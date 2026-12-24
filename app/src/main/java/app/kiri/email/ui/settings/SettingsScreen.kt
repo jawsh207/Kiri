@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.automirrored.outlined.Logout
@@ -18,13 +20,17 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -40,6 +46,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -47,6 +57,7 @@ import app.kiri.email.R
 import app.kiri.email.background.MailNotifier
 import app.kiri.email.data.MailRepository
 import app.kiri.email.ui.KiriViewModel
+import app.kiri.email.ui.PasswordChange
 import app.kiri.email.ui.authenticateWithDeviceLock
 import app.kiri.email.ui.components.BackTopBar
 import app.kiri.email.ui.components.ListRow
@@ -60,7 +71,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Settings in grouped cards, in the same style as Notes' Settings: the open account with its
- * name, notifications, last sync and sign out, then what all accounts share: background sync
+ * name, password, notifications, last sync and sign out, then what all accounts share: background sync
  * choices (WorkManager), app lock, a row that opens the security
  * details, and the app version. Turning on notifications asks for Android's notification
  * permission.
@@ -217,6 +228,16 @@ fun SettingsScreen(
         )
     }
 
+    val passwordChange = ui.passwordChange
+    if (passwordChange != null) {
+        PasswordDialog(
+            email = account.email,
+            change = passwordChange,
+            onDismiss = viewModel::closePasswordChange,
+            onSave = viewModel::changePassword,
+        )
+    }
+
     if (editName) {
         AccountNameDialog(
             name = account.label,
@@ -256,7 +277,7 @@ fun SettingsScreen(
                     icon = Icons.Outlined.Person,
                     title = account.displayName,
                     summary = account.email,
-                    shape = segmentShape(0, 6),
+                    shape = segmentShape(0, 7),
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
@@ -265,8 +286,19 @@ fun SettingsScreen(
                     icon = Icons.AutoMirrored.Outlined.Label,
                     title = stringResource(R.string.account_name_title),
                     summary = account.label.ifBlank { stringResource(R.string.account_name_none) },
-                    shape = segmentShape(1, 6),
+                    shape = segmentShape(1, 7),
                     onClick = { editName = true },
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+            item {
+                ListRow(
+                    icon = Icons.Outlined.Password,
+                    title = stringResource(R.string.password_title),
+                    summary = stringResource(if (own.signInRefused) R.string.password_refused else R.string.password_summary),
+                    summaryColor = if (own.signInRefused) MaterialTheme.colorScheme.error else null,
+                    shape = segmentShape(2, 7),
+                    onClick = viewModel::openPasswordChange,
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
@@ -279,7 +311,7 @@ fun SettingsScreen(
                         "${account.imapHost}:${account.imapPort} ${account.imapTls.label}",
                         "${account.smtpHost}:${account.smtpPort} ${account.smtpTls.label}",
                     ),
-                    shape = segmentShape(2, 6),
+                    shape = segmentShape(3, 7),
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
@@ -299,7 +331,7 @@ fun SettingsScreen(
                     } else {
                         null
                     },
-                    shape = segmentShape(3, 6),
+                    shape = segmentShape(4, 7),
                     onClick = { onNotifyChange(!own.notifyNewMail) },
                     trailing = {
                         Switch(checked = own.notifyNewMail, onCheckedChange = onNotifyChange)
@@ -312,7 +344,7 @@ fun SettingsScreen(
                     icon = Icons.Outlined.Sync,
                     title = stringResource(R.string.sync_last_title),
                     summary = syncStatusText(own, ui.syncing, context),
-                    shape = segmentShape(4, 6),
+                    shape = segmentShape(5, 7),
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
@@ -322,7 +354,7 @@ fun SettingsScreen(
                     title = stringResource(R.string.settings_sign_out),
                     summary = stringResource(R.string.settings_sign_out_summary),
                     summaryColor = MaterialTheme.colorScheme.error,
-                    shape = segmentShape(5, 6),
+                    shape = segmentShape(6, 7),
                     onClick = { confirmSignOut = true },
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
@@ -426,5 +458,53 @@ private fun AccountNameDialog(name: String, onDismiss: () -> Unit, onSave: (Stri
         },
         confirmButton = { TextButton(onClick = { onSave(text) }) { Text(stringResource(R.string.save)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
+}
+
+/**
+ * Asks for a new password for the account. It stays open while the servers check it and shows why
+ * they refused it. The password is kept in memory only, never in saved state.
+ */
+@Composable
+private fun PasswordDialog(email: String, change: PasswordChange, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(false) }
+    val canSave = text.isNotEmpty() && !change.checking
+    AlertDialog(
+        onDismissRequest = { if (!change.checking) onDismiss() },
+        title = { Text(stringResource(R.string.password_change)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(stringResource(R.string.password_change_note, email))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it.replace("\n", "") },
+                    enabled = !change.checking,
+                    singleLine = true,
+                    isError = change.error != null,
+                    label = { Text(stringResource(R.string.field_password)) },
+                    supportingText = change.error?.let { error -> { Text(error) } },
+                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { if (canSave) onSave(text) }),
+                    trailingIcon = {
+                        IconButton(onClick = { visible = !visible }) {
+                            Icon(
+                                if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                stringResource(if (visible) R.string.hide_password else R.string.show_password),
+                            )
+                        }
+                    },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(text) }, enabled = canSave) {
+                Text(stringResource(if (change.checking) R.string.adding_account else R.string.save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !change.checking) { Text(stringResource(R.string.cancel)) }
+        },
     )
 }

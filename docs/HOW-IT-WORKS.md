@@ -24,7 +24,7 @@ Google service: no Google sign-in, no Firebase, no push service.
 | Accounts | Opens from the picture in the search bar; lists the accounts with their unread mail, switches between them, adds one | `ui/home/AccountSheet.kt` |
 | Message | Subject, sender, recipients, date, attachments, cleaned body, Star, Mark as unread, Reply, Reply all, Archive, Move and Delete | `ui/message/MessageScreen.kt` |
 | Compose | From (with several accounts), To, Cc, Bcc, subject, body; Send; saves by itself | `ui/compose/ComposeScreen.kt` |
-| Settings | Name, servers, notifications, last sync and sign out of the open account; WorkManager sync choices, app lock, Security details card, version and license | `ui/settings/SettingsScreen.kt` |
+| Settings | Name, password, servers, notifications, last sync and sign out of the open account; WorkManager sync choices, app lock, Security details card, version and license | `ui/settings/SettingsScreen.kt` |
 | Security details | One card with Encrypted storage, Safe HTML view and Secure connections | `ui/settings/SecurityDetailsScreen.kt` |
 | License | Apache 2.0 license and third-party notices, read from assets | `ui/settings/LicenseScreen.kt` |
 | App lock | Covers the app while the vault is closed and asks for the phone's screen lock or fingerprint | `ui/AppLockScreen.kt` |
@@ -71,6 +71,10 @@ logs in to the SMTP server. If either fails, nothing is saved and no password is
 After the check passes, the password is encrypted with the Keystore key and stored in private
 app storage. The database passphrase is created the same way. Both are left out of Android
 backup because `allowBackup` is false and the data extraction rules exclude everything.
+
+A new password for an account is checked the same way, and the old one stays in place until both
+servers accept the new one. The saved mail is kept. Then Kiri syncs again and sends the Outbox mail
+that had stopped because the old password was refused.
 
 OAuth sign-in is not in this version. Use an app password from your provider.
 
