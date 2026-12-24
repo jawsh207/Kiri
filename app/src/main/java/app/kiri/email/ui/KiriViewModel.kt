@@ -65,6 +65,9 @@ data class AccountNews(val unread: Int = 0, val outbox: OutboxStatus = OutboxSta
     val needsLook: Boolean get() = unread > 0 || outbox.failed.isNotEmpty()
 }
 
+/** The open window for a new password: whether it is being checked, and why the last one failed. */
+data class PasswordChange(val checking: Boolean = false, val error: String? = null)
+
 /**
  * Everything the main screens show. Screens with local input keep it in their own state. The lists,
  * folders and search all belong to [account], the one that is open; [news] covers every account.
@@ -90,6 +93,8 @@ data class KiriUiState(
     val addAccountError: String? = null,
     val appLock: Boolean = false,
     val signOutError: String? = null,
+    /** Not null while the user is entering a new password for [account]. */
+    val passwordChange: PasswordChange? = null,
 ) {
     val inboxUnread: Int get() = news[account?.id]?.unread ?: 0
     val outbox: OutboxStatus get() = news[account?.id]?.outbox ?: OutboxStatus()
@@ -437,6 +442,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                 listReady = false,
                 query = "",
                 searchActive = false,
+                passwordChange = null,
             )
         }
         viewModelScope.launch { container.settings.setCurrentAccount(account.id) }
@@ -594,6 +600,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Goes to [folder] with no search and reloads it. */
     private fun showFolder(folder: Folder) {
+        closePasswordChange()
         switchTo(folder)
         dataScope.launch { loadMessages() }
     }
@@ -692,6 +699,44 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             closeScreens()
             if (next != null) enter(next, Folder.Inbox)
             else _ui.value = KiriUiState(booting = false, appLock = _ui.value.appLock, settings = _ui.value.settings)
+        }
+    }
+
+    /** Opens the window for a new password of the open account. */
+    fun openPasswordChange() {
+        _ui.update { it.copy(passwordChange = PasswordChange()) }
+    }
+
+    fun closePasswordChange() {
+        _ui.update { it.copy(passwordChange = null) }
+    }
+
+    /** Checks [password] with both servers, saves it, and catches up on what the old one had stopped. */
+    fun changePassword(password: String) {
+        val state = _ui.value
+        val account = state.account ?: return
+        if (state.passwordChange == null || state.passwordChange.checking) return
+        val mine = PasswordChange(checking = true)
+        _ui.update { it.copy(passwordChange = mine) }
+        dataScope.launch {
+            val error = attempt { container.repository.updatePassword(account.id, password) }.exceptionOrNull()
+            // A notification can have led the user away from the window meanwhile.
+            val stillOpen = _ui.value.passwordChange === mine
+            if (error != null) {
+                val text = app.getString(mailErrorRes(error))
+                if (stillOpen) _ui.update { it.copy(passwordChange = PasswordChange(error = text)) } else showNotice(text)
+                return@launch
+            }
+            if (stillOpen) closePasswordChange()
+            showNotice(app.getString(R.string.password_updated))
+            if (_ui.value.account?.id == account.id) {
+                // A sync that is still running signed in with the old password.
+                stopSync()
+                refresh()
+            } else {
+                syncOthers()
+            }
+            flushOutbox(tell = false)
         }
     }
 

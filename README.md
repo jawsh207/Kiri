@@ -33,6 +33,9 @@ The name connects everyday correspondence with clean visual form and calm readin
   **From** in Compose changes that. Replies stay with the account that got the mail. Every account
   has its own name (such as Work), notifications and last sync in Settings, and signing out of
   one leaves the others alone.
+- **Update a password.** After you change a password at your provider, enter the new one in Settings,
+  or from the notice above the list when the server refuses the old one. Kiri checks it with both
+  servers before saving it, keeps your mail, and sends mail that had stopped because of the old one.
 - **Inbox, Starred and Folders.** The newest 200 headers in each server folder sync with the
   server, and so does older starred mail. Starred lists starred mail from the Inbox, Archive and
   other folders Kiri has synced. Folders has two parts: **Mailboxes** (Sent, Drafts, Outbox while
@@ -81,7 +84,7 @@ The name connects everyday correspondence with clean visual form and calm readin
   on the network type you choose. Notifications are optional, off by default, and never show
   the sender, subject or body. With several accounts they say which one has mail, but only by the
   name you gave it, never by its address.
-- **Settings.** For the open account: its name, servers, new-mail notifications, last sync and
+- **Settings.** For the open account: its name, password, servers, new-mail notifications, last sync and
   sign out. For all accounts: background sync, unmetered networks only, app lock, a **Security details** card that opens Encrypted
   storage, Safe HTML view and Secure connections, and the license (tap the About card).
 - **App lock.** Off by default. Turn it on in Settings to ask for the phone's screen lock or

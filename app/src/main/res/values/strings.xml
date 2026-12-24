@@ -211,6 +211,12 @@
     <string name="account_name_title">Account name</string>
     <string name="account_name_none">Not set. Give this account a name, such as Work or Home.</string>
     <string name="account_name_note">Shown when you switch accounts. With more than one account, notifications show it too, also on the lock screen.</string>
+    <string name="password_title">Password</string>
+    <string name="password_summary">Change it here after you change it at your mail provider.</string>
+    <string name="password_refused">The server refused the saved password. Tap to enter a new one.</string>
+    <string name="password_change">Update password</string>
+    <string name="password_change_note">Kiri checks the new password for %1$s with both mail servers before saving it. Your mail stays on this phone.</string>
+    <string name="password_updated">Password updated</string>
     <string name="servers_title">Mail servers</string>
     <string name="account_servers">IMAP %1$s · SMTP %2$s</string>
     <string name="settings_sign_out">Sign out</string>

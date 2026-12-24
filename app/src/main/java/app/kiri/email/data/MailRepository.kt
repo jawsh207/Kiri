@@ -99,16 +99,8 @@ class MailRepository(
             sentFolder = "Sent",
             createdAt = now,
         )
-        val boxes = networkCall {
-            ImapClient(probe, form.password).use { imap ->
-                imap.connect()
-                imap.listMailboxes()
-            }
-        }
+        val boxes = checkSignIn(probe, form.password)
         val roles = ImapWire.specialFolders(boxes)
-        networkCall {
-            SmtpClient(probe, form.password).use { smtp -> smtp.connect() }
-        }
         val id = UUID.randomUUID().toString()
         val account = probe.copy(id = id, sentFolder = roles[Folder.Sent] ?: "Sent")
         secrets.putPassword(id, form.password)
@@ -121,6 +113,37 @@ class MailRepository(
             throw error
         }
         account
+    }
+
+    /** Signs in to both servers of [account]. Returns the mailboxes, which a new account needs. */
+    private fun checkSignIn(account: Account, password: String): List<MailboxInfo> {
+        val boxes = networkCall {
+            ImapClient(account, password).use { imap ->
+                imap.connect()
+                imap.listMailboxes()
+            }
+        }
+        networkCall { SmtpClient(account, password).use { smtp -> smtp.connect() } }
+        return boxes
+    }
+
+    /**
+     * Saves a new password for an account, but only after both servers accept it, so a typing
+     * mistake cannot replace one that works. Mail in the Outbox that had stopped because of the old
+     * password goes back to waiting.
+     */
+    suspend fun updatePassword(accountId: String, password: String) = withContext(Dispatchers.IO) {
+        if (password.isEmpty()) throw MailException(MailErrorKind.Auth)
+        val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
+        checkSignIn(account, password)
+        secrets.putPassword(accountId, password)
+        // The account can have been removed during the check. Its password must not stay behind.
+        if (db.account(accountId) == null) {
+            secrets.removePassword(accountId)
+            throw MailException(MailErrorKind.NotConfigured)
+        }
+        for ((id, kind) in readFailures(accountId)) if (kind == MailErrorKind.Auth) setFailure(accountId, id, null)
+        outboxChanged()
     }
 
     private fun checkHost(raw: String): String {
