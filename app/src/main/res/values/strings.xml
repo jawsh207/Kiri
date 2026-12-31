@@ -97,6 +97,10 @@
     <string name="error_recipient_refused">The mail server refused one of the addresses. Check them, then send again.</string>
     <string name="error_message_refused">The mail server refused this message.</string>
     <string name="error_sending">This message is already being sent.</string>
+    <string name="error_not_stored">The mail server did not save this. The mailbox may be full.</string>
+    <string name="error_phone_storage">The file could not be saved on this phone. Check the free space.</string>
+    <string name="error_files_missing">An attached file is no longer on this phone. Remove it with the X and attach it again.</string>
+    <string name="error_message_gone">The original message is no longer on the mail server. Leave its files out with the X.</string>
     <string name="error_generic">Something went wrong. Try again.</string>
     <string name="adding_account">Checking servers…</string>
 
@@ -192,6 +196,7 @@
     <!-- Compose -->
     <string name="compose_title">New message</string>
     <string name="draft_title">Draft</string>
+    <string name="draft_only_here">Only on this phone</string>
     <string name="field_from">From</string>
     <string name="field_to">To</string>
     <string name="field_cc">Cc</string>
@@ -204,6 +209,7 @@
     <string name="remove_file">Remove %1$s</string>
     <string name="files_too_large">Not all files were added. A message can have up to 20 files with 18 MB in total.</string>
     <string name="files_over_server_limit">Not all files were added. Your mail server takes about %1$s of files per message.</string>
+    <string name="files_over_limit_of_account">These files are too large for this account. Its mail server takes about %1$s of files per message.</string>
     <string name="forward_files_title">Forwarded files</string>
     <string name="forward_files_summary">Not added yet</string>
     <string name="forward_files_retry">Try again</string>

@@ -129,7 +129,8 @@ rotation or a theme change does not lock the app.
 A sync selects one folder and asks for the newest 200 UIDs by position, so the size of the mailbox
 does not matter. **Load older mail** raises that number for one folder, by 200 each time and up to
 2,000. For saved rows a sync asks only for the flags: a row without an answer has left the folder and
-is removed. Headers, size and server date never change, so they are fetched only for new messages, in
+is removed. A server that counts its changes (CONDSTORE) is asked only for flags that changed since the last
+sync. Headers, size and server date never change, so they are fetched only for new messages, in
 one request per 40. Rows that are no longer among the newest are removed too, unless they are starred
 or hold a change the server does not know yet.
 
@@ -153,12 +154,24 @@ count of Archive, Spam and up to 60 folders in total. Gmail's All Mail, which Ki
 has no count because it repeats the Inbox. A server folder that itself lists starred
 mail is hidden, because the Starred tab shows the same.
 
-After headers are saved, Kiri fetches full bodies for up to 25 recent messages under 1.5 MB
-each and 8 MB in total. These can be read offline. Older or larger messages (up to 8 MB) are
+After headers are saved, Kiri fetches full bodies for up to 25 messages under 1.5 MB each and 8 MB in
+total, until the newest 200 of the folder have theirs. These can be read offline. Older or larger messages (up to 8 MB) are
 fetched when you open them. Of anything over 8 MB only the first 2 MB are fetched, which hold the
 text in nearly all mail, and the list of its files comes from the server (BODYSTRUCTURE, read in
 `mail/BodyStructure.kt`). Saving one of them asks for that part alone, 1 MB at a time, and writes it to
 Downloads while it arrives, so it never has to fit in memory.
+
+Drafts are uploaded after a sync and apart from it, with a lock of their own, because one with files can
+take minutes. A failed upload of a draft with files waits 15 minutes and then longer, up to 4 hours. One that the
+server refused waits a day, or until the draft changes, and the Drafts list says that it is only on this
+phone. The upload has an `X-Kiri-Copy` header that repeats its date, so Kiri knows its own copies from what
+another mail app saved. Sent mail does not have this header. A draft that is open in Compose is never removed
+by a sync.
+
+Before the last step of sending, Kiri notes outside the database that the server may have the message. If
+Android stops Kiri before the answer, the next start marks the message as not confirmed and does not send
+it again. The note holds only random ids and a time. A write to a mail server that does not move for a minute is
+stopped (`mail/Net.kt`).
 
 Background sync is a single periodic WorkManager job named `kiri-inbox-sync`, about every
 15 minutes, with a network rule (any connection, or unmetered only). WorkManager uses Android's

@@ -29,6 +29,9 @@ class SmtpClient(
     private val answerTimeoutMs: Int = ANSWER_TIMEOUT_MS,
 ) : Closeable {
     private lateinit var socket: Socket
+
+    /** The TCP connection under [socket]. */
+    private var tcp: Socket? = null
     private lateinit var input: BufferedInputStream
     private lateinit var output: OutputStream
     private val capabilities = mutableListOf<String>()
@@ -40,8 +43,8 @@ class SmtpClient(
     fun connect() {
         networkCall {
             val target = when (account.smtpTls) {
-                TlsMode.Implicit -> sockets.connectTls(account.smtpHost, account.smtpPort)
-                TlsMode.StartTls -> sockets.openTcp(account.smtpHost, account.smtpPort)
+                TlsMode.Implicit -> sockets.connectTls(account.smtpHost, account.smtpPort) { tcp = it }
+                TlsMode.StartTls -> sockets.openTcp(account.smtpHost, account.smtpPort) { tcp = it }
             }
             attach(target)
             expect(readReply(), 220)
@@ -60,11 +63,12 @@ class SmtpClient(
 
     /**
      * Sends [message] to [recipients]. Refuses addresses that could inject an SMTP command.
-     * [onAccepted] runs as soon as the server has taken the message, before anything else is asked
+     * [onLastStep] runs just before the end of the message is sent, from when on the server may have
+     * it. [onAccepted] runs as soon as the server has taken the message, before anything else is asked
      * of it. If the answer to the whole message never comes, the error is
      * [MailErrorKind.Unconfirmed]: the message may have arrived.
      */
-    fun sendMessage(message: ByteArray, fromAddress: String, recipients: List<String>, onAccepted: () -> Unit = {}) {
+    fun sendMessage(message: ByteArray, fromAddress: String, recipients: List<String>, onLastStep: () -> Unit = {}, onAccepted: () -> Unit = {}) {
         if (recipients.isEmpty()) throw MailException(MailErrorKind.NotConfigured)
         if (!Addresses.isValid(fromAddress) || recipients.any { !Addresses.isValid(it) }) {
             throw MailException(MailErrorKind.NotConfigured)
@@ -84,9 +88,11 @@ class SmtpClient(
                 }
                 send("DATA")
                 expect(readReply(), 354)
-                writeStuffed(output, message)
+                watchedWrite(tcp, output) { writeStuffed(it, message) }
                 // DATA ends with CRLF then a dot then CRLF; do not add a blank line if the message already ends with CRLF.
                 if (message.isEmpty() || message.last() != '\n'.code.toByte()) output.write(CRLF)
+                output.flush()
+                onLastStep()
                 val reply = try {
                     output.write(DOT_CRLF)
                     output.flush()
@@ -258,6 +264,12 @@ class BuiltMessage(val bytes: ByteArray, val messageId: String)
  * Header values are cleaned and encoded so no address, subject or reference can add a header.
  */
 object OutgoingMail {
+    /**
+     * Marks a draft that Kiri uploaded. Its value is the time in the Date header, in seconds. Another mail
+     * app that changes the draft writes a new Date, so the two no longer agree.
+     */
+    const val COPY_HEADER = "X-Kiri-Copy"
+
     private val ASCII_SAFE = Regex("^[\\x20-\\x7e]*$")
     private val SPECIALS = Regex("[()<>@,;:\\\\\"\\[\\]]")
     private val CRLF = "\r\n".toByteArray(Charsets.US_ASCII)
@@ -292,13 +304,13 @@ object OutgoingMail {
     fun buildDraft(account: Account, seed: ComposeSeed, messageId: String, dateMillis: Long, files: List<OutgoingFile> = emptyList()): BuiltMessage {
         val addresses = listOf("To" to seed.to, "Cc" to seed.cc, "Bcc" to seed.bcc)
             .filter { it.second.isNotBlank() }.joinToString("") { (name, typed) -> draftAddressHeader(name, typed) }
-        return assemble(account, addresses, seed.subject, dateMillis, messageId, seed.inReplyTo, seed.references, seed.body, files)
+        return assemble(account, "$addresses$COPY_HEADER: ${Math.floorDiv(dateMillis, 1000L)}\r\n", seed.subject, dateMillis, messageId, seed.inReplyTo, seed.references, seed.body, files)
     }
 
-    /** The part that messages and drafts share. [addressHeaders] are complete header lines. */
+    /** The part that messages and drafts share. [ownHeaders] are complete header lines. */
     private fun assemble(
         account: Account,
-        addressHeaders: String,
+        ownHeaders: String,
         subject: String,
         dateMillis: Long,
         messageId: String,
@@ -314,7 +326,7 @@ object OutgoingMail {
         val boundary = "=_kiri_" + messageId.filter { it.isLetterOrDigit() && it.code < 128 }.take(40)
         val text = buildString {
             append("From: ").append(mailbox(cleanText(account.displayName.ifBlank { account.email.substringBefore('@') }), account.email)).append("\r\n")
-            append(addressHeaders)
+            append(ownHeaders)
             append("Subject: ").append(encodeUnstructured(subject)).append("\r\n")
             append("Date: ").append(DATE.format(Instant.ofEpochMilli(dateMillis).atZone(ZoneOffset.UTC))).append("\r\n")
             append("Message-ID: ").append(MimeParser.cleanMessageId(messageId)).append("\r\n")

@@ -114,6 +114,8 @@ fun ComposeScreen(
         if (!sending && !leaving && !sent && !closed) {
             // A saved new draft cleared back to empty is not dirty, but must still be removed.
             if (!dirty && !(hasDraft && !compose.hasContent())) {
+                // It is saved already, and its upload need not wait for a pause any more.
+                viewModel.saveOpenDraft()
                 onBack()
             } else {
                 viewModel.leaveCompose(compose)

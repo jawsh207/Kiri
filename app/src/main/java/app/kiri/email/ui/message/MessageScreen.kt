@@ -47,6 +47,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,6 +94,8 @@ import app.kiri.email.ui.components.moveTargets
 import app.kiri.email.ui.components.segmentShape
 import app.kiri.email.ui.fullTime
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private sealed interface LoadState {
     data object Loading : LoadState
@@ -280,6 +283,8 @@ private fun MessageContent(
     val ccLine = summary.cc.takeIf { it.isNotBlank() }?.let { stringResource(R.string.message_cc, it) }
     val recipients = listOfNotNull(toLine, ccLine).joinToString(" · ")
     val hasImages = message.bodyHtml.isNotBlank() && message.remoteImages.isNotEmpty()
+    // The WebView could not draw this message, so its text is shown instead.
+    var plainOnly by remember(summary.id) { mutableStateOf(false) }
     val imageUrls = remember(message.remoteImages) { message.remoteImages.map { it.url }.toSet() }
 
     Column(
@@ -337,7 +342,7 @@ private fun MessageContent(
                 modifier = Modifier.padding(horizontal = 8.dp),
             )
         }
-        if (hasImages && !imagesRequested) {
+        if (hasImages && !imagesRequested && !plainOnly) {
             Spacer(Modifier.height(8.dp))
             OutlinedButton(onClick = onShowImages, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Outlined.Image, null, Modifier.size(18.dp))
@@ -356,12 +361,13 @@ private fun MessageContent(
         Surface(shape = RoundedCornerShape(24.dp), color = scheme.surfaceBright, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
                 when {
-                    message.bodyHtml.isNotBlank() -> {
+                    message.bodyHtml.isNotBlank() && !plainOnly -> {
                         MailHtmlView(
                             html = message.bodyHtml,
                             imagesAllowed = imagesRequested,
                             imageUrls = imageUrls,
                             onOpenLink = onOpenLink,
+                            onFailed = { plainOnly = true },
                         )
                         Spacer(Modifier.height(14.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -411,16 +417,22 @@ private fun MessageContent(
     }
 }
 
-/** [text] with its web and email addresses as links. They open the same way as links in HTML mail. */
+/**
+ * [text] with its web and email addresses as links. They open the same way as links in HTML mail. They
+ * are looked for in the background, and the plain text is there meanwhile.
+ */
 @Composable
 private fun linkedText(text: String, onOpenLink: (String) -> Unit): AnnotatedString {
     val open by rememberUpdatedState(onOpenLink)
     val color = MaterialTheme.colorScheme.primary
-    return remember(text, color) {
+    val links by produceState(emptyList<TextLinks.Link>(), text) { value = withContext(Dispatchers.Default) { TextLinks.find(text) } }
+    return remember(text, color, links) {
         val styles = TextLinkStyles(SpanStyle(color = color, textDecoration = TextDecoration.Underline))
         buildAnnotatedString {
             append(text)
-            for (link in TextLinks.find(text)) {
+            for (link in links) {
+                // For a moment after a change these can still be the links of the text before.
+                if (link.end > text.length) continue
                 addLink(LinkAnnotation.Clickable(link.url, styles) { open(link.url) }, link.start, link.end)
             }
         }

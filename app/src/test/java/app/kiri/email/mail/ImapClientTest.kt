@@ -220,7 +220,7 @@ class ImapClientTest {
                 val fetches = server.commands.filter { it.contains("UID FETCH") }
                 assertEquals(2, fetches.size)
                 assertTrue(fetches[0].contains("1,2,3,"))
-                assertTrue(fetches[1], fetches[1].trim().endsWith("UID FETCH 41,42,43,44,45 (UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES)])"))
+                assertTrue(fetches[1], fetches[1].trim().endsWith("UID FETCH 41,42,43,44,45 (UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES X-KIRI-COPY)])"))
             }
             server.assertOk()
         }
@@ -378,5 +378,86 @@ class ImapClientTest {
                 server.assertOk()
             }
         }
+    }
+
+    private fun withClient(server: FakeImapServer, block: (ImapClient) -> Unit) =
+        ImapClient(TestTls.account("localhost", server.port, TlsMode.Implicit), password, TestTls.sockets()).use {
+            it.connect()
+            it.select("INBOX")
+            block(it)
+        }
+
+    private fun part(encodedBytes: Long) = MailPart("2", "base64", encodedBytes, Attachment("a.bin", "application/octet-stream", 1))
+
+    @Test
+    fun aFileThatIsCutOffIsAnError() {
+        FakeImapServer().use { server ->
+            server.addMessage(7, "Subject: x\r\n\r\nhi\r\n")
+            server.sections["7/2"] = "AQID".toByteArray()
+            withClient(server) { imap ->
+                assertEquals(MailErrorKind.Protocol, (runCatching { imap.fetchFile(7, part(9_000_000)) {} }.exceptionOrNull() as MailException).kind)
+            }
+        }
+    }
+
+    @Test
+    fun aServerThatSendsTheWholePartIsNotAskedAgain() {
+        FakeImapServer().use { server ->
+            server.addMessage(7, "Subject: x\r\n\r\nhi\r\n")
+            server.sections["7/2"] = "AAAA".repeat(500_000).toByteArray()
+            server.ignoreRange = true
+            withClient(server) { imap ->
+                var size = 0
+                imap.fetchFile(7, part(2_000_000)) { size += it.size }
+                assertEquals(1_500_000, size)
+            }
+            assertEquals(1, server.commands.count { "BODY.PEEK[2]" in it })
+        }
+    }
+
+    @Test
+    fun onlyChangedFlagsAreAskedForWhenTheServerCounts() {
+        FakeImapServer().use { server ->
+            server.modSeq = 9
+            for (uid in 1L..3) server.addMessage(uid, "Subject: x\r\n\r\nhi\r\n")
+            server.changedAt[2] = 9
+            withClient(server) { imap ->
+                assertEquals(9L, imap.select("INBOX").highestModSeq)
+                assertEquals(setOf(2L), imap.fetchFlags(listOf(1, 2, 3), changedSince = 8).keys)
+            }
+        }
+    }
+
+    @Test
+    fun aRefusedUploadIsNotAProtocolError() {
+        FakeImapServer().use { server ->
+            server.refuseAppend = true
+            withClient(server) { imap ->
+                assertEquals(MailErrorKind.NotStored, (runCatching { imap.append("Drafts", "x".toByteArray()) }.exceptionOrNull() as MailException).kind)
+            }
+        }
+    }
+
+    @Test
+    fun aWriteThatStallsIsStopped() {
+        java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { listener ->
+            java.net.Socket("127.0.0.1", listener.localPort).use { socket ->
+                // Nobody reads, so the write is stuck once the buffers are full.
+                val start = System.nanoTime()
+                val error = runCatching { watchedWrite(socket, socket.getOutputStream(), 300) { it.write(ByteArray(60_000_000)) } }.exceptionOrNull()
+                assertTrue(error is java.io.IOException)
+                assertTrue((System.nanoTime() - start) / 1_000_000 < 20_000)
+            }
+        }
+    }
+
+    @Test
+    fun onlyAnUntouchedUploadIsKirisOwn() {
+        val account = TestTls.account("localhost", 1, TlsMode.Implicit)
+        val raw = String(OutgoingMail.buildDraft(account, app.kiri.email.data.ComposeSeed(body = "x"), "<d@kiri.local>", 1_750_000_000_123).bytes)
+        assertTrue(MimeParser.parseHeaders(raw.toByteArray()).ownCopy)
+        val edited = raw.replace(Regex("(?m)^Date: .*$"), "Date: Mon, 16 Jun 2025 10:00:00 +0000")
+        assertFalse(MimeParser.parseHeaders(edited.toByteArray()).ownCopy)
+        assertFalse(MimeParser.parseHeaders("Subject: x\r\n\r\n".toByteArray()).ownCopy)
     }
 }

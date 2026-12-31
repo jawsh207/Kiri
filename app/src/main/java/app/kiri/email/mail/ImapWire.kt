@@ -23,6 +23,7 @@ object ImapWire {
     private val SIZE = Regex("\\bRFC822\\.SIZE (\\d+)", RegexOption.IGNORE_CASE)
     private val INTERNALDATE = Regex("\\bINTERNALDATE \"([^\"]+)\"", RegexOption.IGNORE_CASE)
     private val UIDVALIDITY = Regex("\\[UIDVALIDITY (\\d+)]", RegexOption.IGNORE_CASE)
+    private val HIGHEST_MODSEQ = Regex("\\[HIGHESTMODSEQ (\\d{1,19})]", RegexOption.IGNORE_CASE)
     private val UNSEEN = Regex("\\(UNSEEN (\\d+)\\)\\s*$", RegexOption.IGNORE_CASE)
     private val EXISTS = Regex("^\\* (\\d+) EXISTS", RegexOption.IGNORE_CASE)
 
@@ -49,6 +50,10 @@ object ImapWire {
 
     fun parseUidValidity(lines: List<String>): Long? =
         lines.firstNotNullOfOrNull { UIDVALIDITY.find(it)?.groupValues?.get(1)?.toLongOrNull() }
+
+    /** The number of the newest change in the mailbox, from servers that count them (CONDSTORE). */
+    fun parseHighestModSeq(lines: List<String>): Long? =
+        lines.firstNotNullOfOrNull { HIGHEST_MODSEQ.find(it)?.groupValues?.get(1)?.toLongOrNull() }?.takeIf { it > 0 }
 
     fun parseExists(lines: List<String>): Int? =
         lines.firstNotNullOfOrNull { EXISTS.find(it)?.groupValues?.get(1)?.toIntOrNull() }

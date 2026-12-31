@@ -118,6 +118,15 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
         if (outcome.newCount > 0 && container.settings.settings.first().of(account.id).notifyNewMail) {
             MailNotifier.notifyNewMail(applicationContext, account, several, outcome.unseenCount)
         }
+        if (error == null) {
+            try {
+                container.repository.syncDrafts(account.id)
+            } catch (stopped: CancellationException) {
+                throw stopped
+            } catch (_: Exception) {
+                // The drafts are safe on the phone, and the next sync tries again.
+            }
+        }
         // Only a bad connection or a busy server is worth another try soon. Repeating a refused password
         // can get the account blocked, and every try syncs the healthy accounts again as well.
         return (error as? MailException)?.kind !in setOf(MailErrorKind.Network, MailErrorKind.TryLater)

@@ -56,4 +56,22 @@ class OutboxTest {
         assertFalse(OutboxStatus(ids = listOf("a"), failed = mapOf("a" to MailErrorKind.Auth)).unfinished)
         assertFalse(OutboxStatus().unfinished)
     }
+
+    @Test
+    fun aRefusedDraftWaitsUntilItChanges() {
+        val wait = DraftRules.after(null, dateMillis = 5, refused = true, hasFiles = false, now = 1_000)
+        assertTrue(DraftRules.mustWait(wait, 5, 2_000))
+        assertFalse(DraftRules.mustWait(wait, 6, 2_000))
+        assertFalse(DraftRules.mustWait(wait, 5, 1_000 + 25L * 60 * 60 * 1000))
+        assertEquals(mapOf("a" to wait), DraftRules.decode(DraftRules.encode(mapOf("a" to wait!!))))
+    }
+
+    @Test
+    fun onlyADraftWithFilesWaitsAfterABadConnection() {
+        assertEquals(null, DraftRules.after(null, 5, refused = false, hasFiles = false, now = 0))
+        val first = DraftRules.after(null, 5, refused = false, hasFiles = true, now = 0)!!
+        val second = DraftRules.after(first, 5, refused = false, hasFiles = true, now = 0)!!
+        assertTrue(second.until > first.until)
+        assertEquals(1, DraftRules.after(second, 6, refused = false, hasFiles = true, now = 0)!!.tries)
+    }
 }

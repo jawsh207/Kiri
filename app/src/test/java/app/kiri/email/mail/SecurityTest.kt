@@ -553,7 +553,7 @@ class ReplyAndPresetsTest {
         assertEquals("FW: Plan", again.subject)
         val whole = Reply.forward(base.copy(attachments = listOf(Attachment("plan.pdf", "application/pdf", 9))), withFiles = true)
         assertFalse(whole.body.contains("plan.pdf"))
-        assertEquals(base.summary.id, whole.filesOf)
+        assertEquals(app.kiri.email.data.ForwardSource(base.summary.id, base.summary.accountId, base.summary.messageId), app.kiri.email.data.ForwardSource.decode(whole.filesOf!!))
     }
 
     @Test
@@ -568,6 +568,15 @@ class ReplyAndPresetsTest {
         val text = "a https://example.com b"
         val link = TextLinks.find(text).single()
         assertEquals("https://example.com", text.substring(link.start, link.end))
+    }
+
+    @Test
+    fun oddTextDoesNotHoldUpTheSearchForLinks() {
+        val hostile = ("http://" + ")".repeat(1990) + " ").repeat(500)
+        val start = System.nanoTime()
+        assertEquals(0, TextLinks.find(hostile).size)
+        assertTrue((System.nanoTime() - start) / 1_000_000 < 1_500)
+        assertEquals("https://a.example/x(1)", TextLinks.find("https://a.example/x(1))).").single().url)
     }
 
     @Test
