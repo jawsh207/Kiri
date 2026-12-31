@@ -32,7 +32,8 @@ New:
 - **Forward**, with the files of the message. It is not sent while files are still missing, and it
   carries on after a lock or a failed download.
 - **Load older mail** at the end of a folder, up to 2,000 messages.
-- Messages over 8 MB open with the start of their text.
+- Messages over 8 MB open with the start of their text. Their files can be saved one by one and
+  forwarded, without loading the whole message.
 - A separate user name, for mail servers that do not use the email address to sign in.
 - The form says at once that Outlook, Hotmail, Live and MSN mailboxes cannot be added yet.
 

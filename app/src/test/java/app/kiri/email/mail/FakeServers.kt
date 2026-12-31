@@ -218,6 +218,10 @@ class FakeImapServer(
     /** Takes a FETCH of whole messages and never answers it. */
     @Volatile var hangOnBodies: Boolean = false
 
+    /** What the server answers for the structure of a message, and the bytes of its parts. */
+    val structures = java.util.concurrent.ConcurrentHashMap<Long, String>()
+    val sections = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+
     /** Keeps appended messages in [messages], under UIDs that go up from here. */
     @Volatile var storeAppendedFrom: Long? = null
     private val sessionCount = java.util.concurrent.atomic.AtomicInteger()
@@ -443,6 +447,25 @@ class FakeImapServer(
         for (message in sortedMessages()) {
             seq++
             if (message.uid !in wanted) continue
+            if (commandLine.contains("BODYSTRUCTURE")) {
+                structures[message.uid]?.let { wire.write("* $seq FETCH (UID ${message.uid} BODYSTRUCTURE $it)\r\n") }
+                continue
+            }
+            val piece = Regex("BODY\\.PEEK\\[([0-9.]+)]<(\\d+)\\.(\\d+)>").find(commandLine)
+            if (piece != null) {
+                val (section, from, count) = piece.destructured
+                val bytes = sections["${message.uid}/$section"] ?: continue
+                val start = minOf(from.toInt(), bytes.size)
+                val part = bytes.copyOfRange(start, minOf(start + count.toInt(), bytes.size))
+                if (part.isEmpty()) {
+                    wire.write("* $seq FETCH (UID ${message.uid} BODY[$section]<$from> \"\")\r\n")
+                } else {
+                    wire.write("* $seq FETCH (UID ${message.uid} BODY[$section]<$from> {${part.size}}\r\n")
+                    wire.write(part)
+                    wire.write(")\r\n")
+                }
+                continue
+            }
             if (headersOnly) {
                 val fields = Regex("HEADER\\.FIELDS \\(([^)]*)\\)", RegexOption.IGNORE_CASE).find(commandLine)
                     ?.groupValues?.get(1)?.split(' ')?.map { it.trim().uppercase() }?.filter { it.isNotEmpty() }.orEmpty()

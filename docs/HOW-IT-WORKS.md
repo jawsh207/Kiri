@@ -50,6 +50,7 @@ WebView (`MailHtmlView.kt`). Colours and Google Sans Flex are in
 | Order, nesting and unread counts of folders | `data/FolderList.kt` |
 | Saving attachments to Downloads | `data/Downloads.kt` |
 | Reading picked files, and holding them while Kiri is locked | `data/PickedFiles.kt` |
+| The files of a big message, and decoding one while it arrives | `mail/BodyStructure.kt` |
 | Attachment names, types and limits | `mail/Attachments.kt` |
 | Note of accepted messages until they are in Sent | `data/SentJournal.kt` |
 | User settings, the account opened last, and notifications and last sync of each account (DataStore) | `data/Settings.kt` |
@@ -155,7 +156,9 @@ mail is hidden, because the Starred tab shows the same.
 After headers are saved, Kiri fetches full bodies for up to 25 recent messages under 1.5 MB
 each and 8 MB in total. These can be read offline. Older or larger messages (up to 8 MB) are
 fetched when you open them. Of anything over 8 MB only the first 2 MB are fetched, which hold the
-text in nearly all mail; a note says that files may be missing.
+text in nearly all mail, and the list of its files comes from the server (BODYSTRUCTURE, read in
+`mail/BodyStructure.kt`). Saving one of them asks for that part alone, 1 MB at a time, and writes it to
+Downloads while it arrives, so it never has to fit in memory.
 
 Background sync is a single periodic WorkManager job named `kiri-inbox-sync`, about every
 15 minutes, with a network rule (any connection, or unmetered only). WorkManager uses Android's
@@ -245,8 +248,8 @@ of the bottom tabs and swiping between tabs is off, so a stray touch cannot drop
 Forward starts a new message with the text, the sender and the date, and then copies the files of the
 message to it with one download: all of them, or none and a notice. The draft notes which message the files come from (`files_from`)
 until they are there. If Kiri locks, you leave or the download fails, opening the draft starts it
-again, and Send waits until the files are added or you leave them out. Files of a message over 8 MB cannot
-be loaded, so the text only names them.
+again, and Send waits until the files are added or you leave them out. Files that are over
+the limit for one message are only named in the text.
 
 The paper clip opens Android's file picker. The draft is saved first, even when it is empty, because the
 picker is another app: with app lock on, Kiri locks behind it. The answer is held in `PickedFiles` until

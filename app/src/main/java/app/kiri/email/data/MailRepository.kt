@@ -603,7 +603,7 @@ class MailRepository(
     suspend fun openMessage(messageId: String): FullMessage? = ImapSessions.cancellable {
         var summary = db.summary(messageId) ?: return@cancellable null
         if (!summary.hasBody && !summary.folder.isLocalOnly && summary.uid != null) {
-            storeBodies(summary.accountId, summary.folder, listOf(fetchBody(summary, startOnly = summary.sizeBytes > MAX_BODY_BYTES)))
+            if (summary.sizeBytes > MAX_BODY_BYTES) storeBigBody(summary) else storeBodies(summary.accountId, summary.folder, listOf(fetchBody(summary)))
             summary = db.summary(messageId) ?: return@cancellable null
             if (!summary.hasBody) throw MailException(MailErrorKind.Protocol)
         }
@@ -614,34 +614,65 @@ class MailRepository(
         db.fullMessage(messageId)?.copy(summary = summary)
     }
 
+    /** Downloads one whole message from its server folder, within the size limit. */
+    private fun fetchBody(summary: MessageSummary): FetchedBody {
+        if (summary.sizeBytes > MAX_BODY_BYTES) throw MailException(MailErrorKind.TooLarge)
+        return withMessage(summary) { imap, uid ->
+            imap.fetchBodies(listOf(uid)).firstOrNull { it.uid == uid } ?: throw MailException(MailErrorKind.Protocol)
+        }
+    }
+
     /**
-     * Downloads one whole message from its server folder, within the size limit. With [startOnly] it
-     * takes only the start, which holds the text of a message with big files.
+     * Loads what is shown of a message that is too big to load whole: its start, which holds the text
+     * in nearly all mail, and the server's list of its files.
      */
-    private fun fetchBody(summary: MessageSummary, startOnly: Boolean = false): FetchedBody {
+    private fun storeBigBody(summary: MessageSummary) {
+        val (body, files) = withMessage(summary) { imap, uid ->
+            val start = imap.fetchStart(uid, BODY_START_BYTES) ?: throw MailException(MailErrorKind.Protocol)
+            start to imap.fetchFiles(uid)
+        }
+        storeBodies(summary.accountId, summary.folder, listOf(body), files?.map { it.info })
+    }
+
+    /**
+     * Hands over the bytes of one attachment in order. Those of received mail are fetched each time
+     * and never stored by Kiri. A message written here has its own.
+     */
+    suspend fun readAttachment(messageId: String, index: Int, out: (ByteArray) -> Unit): Unit = ImapSessions.cancellable {
+        val message = db.fullMessage(messageId) ?: throw MailException(MailErrorKind.Protocol)
+        when {
+            message.summary.uid == null -> readFile(db.draftFiles(messageId).getOrNull(index) ?: throw MailException(MailErrorKind.Protocol), out)
+            message.summary.sizeBytes > MAX_BODY_BYTES -> withParts(message, listOf(index)) { _, read -> read(out) }
+            else -> out(MimeParser.attachmentBytes(fetchBody(message.summary).bytes, index) ?: throw MailException(MailErrorKind.Protocol))
+        }
+    }
+
+    /**
+     * Loads files of a message that is too big to load whole, one after the other and with one
+     * connection. [take] gets the place of the file in the list and a function that loads it.
+     */
+    private fun withParts(message: FullMessage, wanted: List<Int>, take: (Int, read: ((ByteArray) -> Unit) -> Unit) -> Unit) =
+        withMessage(message.summary) { imap, uid ->
+            val parts = imap.fetchFiles(uid) ?: throw MailException(MailErrorKind.Protocol)
+            for (index in wanted) {
+                val part = parts.getOrNull(index)
+                // It must be the file that the user saw in the list.
+                if (part == null || part.info != message.attachments.getOrNull(index)) throw MailException(MailErrorKind.Protocol)
+                take(index) { out -> imap.fetchFile(uid, part, out) }
+            }
+        }
+
+    /** Runs [block] with the folder of a received message open. */
+    private fun <T> withMessage(summary: MessageSummary, block: (ImapClient, Long) -> T): T {
         val uid = summary.uid ?: throw MailException(MailErrorKind.Protocol)
-        if (!startOnly && summary.sizeBytes > MAX_BODY_BYTES) throw MailException(MailErrorKind.TooLarge)
         val account = db.account(summary.accountId) ?: throw MailException(MailErrorKind.NotConfigured)
         val password = secrets.getPassword(account.id) ?: throw MailException(MailErrorKind.Auth)
         return networkCall {
             sessions.use(account, password) { imap ->
                 selectForAction(imap, account.id, summary.folder)
-                val body = if (startOnly) imap.fetchStart(uid, BODY_START_BYTES) else imap.fetchBodies(listOf(uid)).firstOrNull { it.uid == uid }
-                body ?: throw MailException(MailErrorKind.Protocol)
+                block(imap, uid)
             }
         }
-    }
-
-    /**
-     * The bytes of one attachment. Those of received mail are fetched each time and never stored by
-     * Kiri. A message written here has its own.
-     */
-    suspend fun attachmentBytes(messageId: String, index: Int): ByteArray = ImapSessions.cancellable {
-        val summary = db.summary(messageId) ?: throw MailException(MailErrorKind.Protocol)
-        if (summary.uid == null) {
-            return@cancellable wholeFile(db.draftFiles(messageId).getOrNull(index) ?: throw MailException(MailErrorKind.Protocol))
-        }
-        MimeParser.attachmentBytes(fetchBody(summary).bytes, index) ?: throw MailException(MailErrorKind.Protocol)
     }
 
     /** Reads the stored pieces of [file] in order. */
@@ -672,18 +703,37 @@ class MailRepository(
     private fun sizeLimitKey(accountId: String): String = "smtp_size_$accountId"
 
     private fun noteSizeLimit(accountId: String, limit: Long?) {
-        if (limit == null) db.removeMeta(sizeLimitKey(accountId)) else db.setMeta(sizeLimitKey(accountId), limit.toString())
+        // Nothing may stay behind of an account that was removed meanwhile.
+        if (limit == null || db.account(accountId) == null) db.removeMeta(sizeLimitKey(accountId)) else db.setMeta(sizeLimitKey(accountId), limit.toString())
     }
 
     /** Copies all files of the message [messageId] to the draft [draftId], with one download. At most [room] bytes. */
     suspend fun copyFiles(messageId: String, draftId: String, room: Long): List<DraftFile> = ImapSessions.cancellable {
         val message = db.fullMessage(messageId) ?: throw MailException(MailErrorKind.Protocol)
-        val own = if (message.summary.uid == null) db.draftFiles(messageId) else emptyList()
-        val raw = if (message.summary.uid == null) null else fetchBody(message.summary).bytes
         // All of them or none, so that no file is missing without notice.
-        val files = message.attachments.mapIndexed { index, info ->
-            info to ((if (raw != null) MimeParser.attachmentBytes(raw, index) else own.getOrNull(index)?.let { wholeFile(it) })
-                ?: throw MailException(MailErrorKind.Protocol))
+        val files = when {
+            message.summary.uid == null -> db.draftFiles(messageId).map { it.info to wholeFile(it) }
+            message.summary.sizeBytes > MAX_BODY_BYTES -> {
+                val loaded = mutableListOf<Pair<Attachment, ByteArray>>()
+                var left = room
+                withParts(message, message.attachments.indices.toList()) { index, read ->
+                    val bytes = ByteArrayOutputStream()
+                    read { piece ->
+                        // The sizes in the list are only close, so what arrives is counted.
+                        left -= piece.size
+                        if (left < 0) throw MailException(MailErrorKind.TooLargeToSend)
+                        bytes.write(piece)
+                    }
+                    loaded += message.attachments[index] to bytes.toByteArray()
+                }
+                loaded
+            }
+            else -> {
+                val raw = fetchBody(message.summary).bytes
+                message.attachments.mapIndexed { index, info ->
+                    info to (MimeParser.attachmentBytes(raw, index) ?: throw MailException(MailErrorKind.Protocol))
+                }
+            }
         }
         val before = db.draftFiles(draftId)
         val total = files.sumOf { it.second.size.toLong() } + before.sumOf { it.info.sizeBytes }
@@ -1263,7 +1313,8 @@ class MailRepository(
         }
     }
 
-    private fun storeBodies(accountId: String, folder: Folder, bodies: List<FetchedBody>) {
+    /** Saves the text of [bodies]. [files] is a better list of files than an incomplete message gives. */
+    private fun storeBodies(accountId: String, folder: Folder, bodies: List<FetchedBody>, files: List<Attachment>? = null) {
         if (db.account(accountId) == null) return
         for (body in bodies) {
             val id = messageId(accountId, folder, body.uid)
@@ -1275,7 +1326,7 @@ class MailRepository(
                 bodyText = parsed.content.text,
                 bodyHtml = parsed.content.html,
                 remoteImages = RemoteImages.encode(parsed.content.images),
-                attachments = Attachments.encode(parsed.content.attachments),
+                attachments = Attachments.encode(files ?: parsed.content.attachments),
             )
         }
     }
