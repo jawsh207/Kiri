@@ -175,6 +175,10 @@ object HtmlSanitizer {
         return out.lines().joinToString("\n") { it.replace(WHITESPACE, " ").trim() }.replace(BLANK_LINES, "\n\n").trim()
     }
 
+    /** Plain text as HTML that looks the same, for mail that mixes both. */
+    fun fromPlainText(text: String): String =
+        "<div style=\"white-space:pre-wrap\">" + text.trim('\r', '\n').replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") + "</div>"
+
     /** True for a picture that Kiri itself put into the HTML. It needs no network. */
     fun isOwnPicture(url: String): Boolean = PICTURE_TYPES.any { url.startsWith("data:$it;base64,") }
 

@@ -11,10 +11,11 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** Builds the starting fields for a reply. Quoted text is plain text, never HTML. */
+/** Builds the starting fields for a reply or a forward. Quoted text is plain text, never HTML. */
 object Reply {
     private val DATE = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", Locale.getDefault())
     private const val MAX_QUOTE_CHARS = 12_000
+    private const val MAX_FORWARD_CHARS = 200_000
 
     fun seed(message: FullMessage, account: Account, all: Boolean): ComposeSeed {
         val summary = message.summary
@@ -56,6 +57,59 @@ object Reply {
             inReplyTo = summary.messageId,
             references = references,
         )
+    }
+
+    /** The text of a message to pass on to someone else. Files are named but not sent along. */
+    fun forward(message: FullMessage): ComposeSeed {
+        val summary = message.summary
+        val subject = if (Regex("^fwd?:", RegexOption.IGNORE_CASE).containsMatchIn(summary.subject)) summary.subject else "Fwd: ${summary.subject}".trim()
+        val from = MailAddress(summary.fromName, summary.fromAddress).takeIf { it.address.isNotBlank() }?.format() ?: summary.fromName
+        val body = buildString {
+            append("\n\n---------- Forwarded message ----------\n")
+            append("From: ").append(from).append('\n')
+            if (summary.dateMillis > 0) append("Date: ").append(DATE.format(Instant.ofEpochMilli(summary.dateMillis).atZone(ZoneId.systemDefault()))).append('\n')
+            append("Subject: ").append(summary.subject).append('\n')
+            if (summary.to.isNotBlank()) append("To: ").append(summary.to).append('\n')
+            if (summary.cc.isNotBlank()) append("Cc: ").append(summary.cc).append('\n')
+            if (message.attachments.isNotEmpty()) append("Files not included: ").append(message.attachments.joinToString(", ") { it.name }).append('\n')
+            append('\n').append(message.bodyText.trimEnd().take(MAX_FORWARD_CHARS)).append('\n')
+        }
+        return ComposeSeed(subject = subject, body = body)
+    }
+}
+
+/** Finds web and email addresses in plain text, so they can be tapped. */
+object TextLinks {
+    /** Where a link is in the text, and what it opens. */
+    data class Link(val start: Int, val end: Int, val url: String)
+
+    private const val MAX_LINKS = 500
+    private val PATTERN = Regex(
+        "(?<![\\p{L}\\p{N}_@./-])(?:https?://[^\\s<>\"]{1,2000}|www\\.[^\\s<>\"]{1,2000}|[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63}){1,8})",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun find(text: String): List<Link> = PATTERN.findAll(text).mapNotNull { match ->
+        val shown = trimEnd(match.value)
+        val url = when {
+            shown.startsWith("http", ignoreCase = true) && "://" in shown -> shown
+            shown.startsWith("www.", ignoreCase = true) -> "https://$shown"
+            else -> "mailto:$shown"
+        }
+        if (HtmlSanitizer.isSafeLink(url)) Link(match.range.first, match.range.first + shown.length, url) else null
+    }.take(MAX_LINKS).toList()
+
+    /** Leaves out the punctuation of the sentence around a link, but keeps brackets that belong to it. */
+    private fun trimEnd(raw: String): String {
+        var end = raw.length
+        while (end > 0) {
+            val last = raw[end - 1]
+            val open = when (last) { ')' -> '('; ']' -> '['; '}' -> '{'; else -> null }
+            val loose = if (open == null) last in ".,;:!?'*_" else raw.take(end).let { part -> part.count { it == last } > part.count { it == open } }
+            if (!loose) break
+            end--
+        }
+        return raw.substring(0, end)
     }
 }
 

@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.rounded.Forward
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.ReplyAll
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -49,11 +50,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -61,10 +69,12 @@ import app.kiri.email.R
 import app.kiri.email.data.ComposeSeed
 import app.kiri.email.data.Folder
 import app.kiri.email.data.FullMessage
+import app.kiri.email.data.MailRepository
 import app.kiri.email.data.OutboxStatus
 import app.kiri.email.mail.Addresses
 import app.kiri.email.mail.MailException
 import app.kiri.email.mail.MailFlag
+import app.kiri.email.mail.TextLinks
 import app.kiri.email.mail.mailErrorRes
 import app.kiri.email.ui.KiriViewModel
 import app.kiri.email.ui.components.ActionBar
@@ -170,6 +180,7 @@ fun MessageScreen(
                         folders = ui.folders,
                         outbox = ui.outbox,
                         onReply = { all -> onReply(viewModel.replySeed(ready.message, all)) },
+                        onForward = { onReply(viewModel.forwardSeed(ready.message)) },
                         onSendNow = { viewModel.retryQueued(messageId) },
                         onEditQueued = { onEditQueued(messageId) },
                         onArchive = { viewModel.archiveMessages(listOf(messageId)); onBack() },
@@ -317,6 +328,15 @@ private fun MessageContent(
             Spacer(Modifier.height(8.dp))
             AttachmentList(viewModel, message)
         }
+        if (summary.sizeBytes > MailRepository.MAX_BODY_BYTES) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                stringResource(R.string.message_cut),
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 8.dp),
+            )
+        }
         if (hasImages && !imagesRequested) {
             Spacer(Modifier.height(8.dp))
             OutlinedButton(onClick = onShowImages, modifier = Modifier.fillMaxWidth()) {
@@ -356,7 +376,7 @@ private fun MessageContent(
                     }
                     message.bodyText.isNotBlank() -> {
                         SelectionContainer {
-                            Text(message.bodyText, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface)
+                            Text(linkedText(message.bodyText, onOpenLink), style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface)
                         }
                     }
                     else -> {
@@ -391,6 +411,22 @@ private fun MessageContent(
     }
 }
 
+/** [text] with its web and email addresses as links. They open the same way as links in HTML mail. */
+@Composable
+private fun linkedText(text: String, onOpenLink: (String) -> Unit): AnnotatedString {
+    val open by rememberUpdatedState(onOpenLink)
+    val color = MaterialTheme.colorScheme.primary
+    return remember(text, color) {
+        val styles = TextLinkStyles(SpanStyle(color = color, textDecoration = TextDecoration.Underline))
+        buildAnnotatedString {
+            append(text)
+            for (link in TextLinks.find(text)) {
+                addLink(LinkAnnotation.Clickable(link.url, styles) { open(link.url) }, link.start, link.end)
+            }
+        }
+    }
+}
+
 /** The buttons for the bar at the bottom. What a message cannot do is left out. */
 @Composable
 private fun messageActions(
@@ -398,6 +434,7 @@ private fun messageActions(
     folders: List<Folder>,
     outbox: OutboxStatus,
     onReply: (Boolean) -> Unit,
+    onForward: () -> Unit,
     onSendNow: () -> Unit,
     onEditQueued: () -> Unit,
     onArchive: () -> Unit,
@@ -423,6 +460,7 @@ private fun messageActions(
         if (everyone.size > 1) {
             add(BarAction(Icons.AutoMirrored.Rounded.ReplyAll, stringResource(R.string.reply_all)) { onReply(true) })
         }
+        add(BarAction(Icons.AutoMirrored.Rounded.Forward, stringResource(R.string.forward), onForward))
         if (onServer && summary.folder != Folder.Archive && Folder.Archive in folders) {
             add(BarAction(Icons.Outlined.Archive, stringResource(R.string.archive), onArchive))
         }

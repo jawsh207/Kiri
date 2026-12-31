@@ -39,6 +39,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +47,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -57,6 +59,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kiri.email.R
 import app.kiri.email.background.MailNotifier
 import app.kiri.email.data.MailRepository
+import app.kiri.email.data.UnsentMail
 import app.kiri.email.ui.KiriViewModel
 import app.kiri.email.ui.PasswordChange
 import app.kiri.email.ui.authenticateWithDeviceLock
@@ -252,12 +255,26 @@ fun SettingsScreen(
     }
 
     if (confirmSignOut) {
+        var unsent by remember { mutableStateOf<UnsentMail?>(null) }
+        LaunchedEffect(Unit) { unsent = viewModel.unsentMail() }
+        val lost = unsent
         AlertDialog(
             onDismissRequest = { confirmSignOut = false },
             title = { Text(stringResource(R.string.sign_out_title)) },
-            text = { Text(stringResource(R.string.sign_out_body, account.email)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(stringResource(R.string.sign_out_body, account.email))
+                    if (lost != null && lost.outbox > 0) {
+                        Text(pluralStringResource(R.plurals.sign_out_outbox, lost.outbox, lost.outbox), color = MaterialTheme.colorScheme.error)
+                    }
+                    if (lost != null && lost.drafts > 0) {
+                        Text(pluralStringResource(R.plurals.sign_out_drafts, lost.drafts, lost.drafts), color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
             confirmButton = {
-                TextButton(onClick = { confirmSignOut = false; viewModel.signOut() }) {
+                // Not before the check is done, or a quick tap would miss the warning.
+                TextButton(onClick = { confirmSignOut = false; viewModel.signOut() }, enabled = lost != null) {
                     Text(stringResource(R.string.settings_sign_out), color = MaterialTheme.colorScheme.error)
                 }
             },

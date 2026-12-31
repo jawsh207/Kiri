@@ -4,7 +4,8 @@ name: Zapstore publish
 # phone. Actions > Zapstore publish > Run workflow, give your npub, and keep your signer app open:
 # it asks you to approve the connection and each signature. The first run also makes the app's
 # claim, which ties Kiri's release key to your Nostr key for about two years. Run it after each
-# release, and after changing the listing (zapstore.yaml). See README > Zapstore.
+# release; Zapstore won't take the same build twice, so a changed listing (zapstore.yaml) goes out
+# with the next one. See README > Zapstore.
 #
 # It runs zsp v2.2.0, Zapstore's own publishing tool, built from source with two changes.
 # .github/zapstore/ci_proof_signer.go: the claim is signed with the release key from this
@@ -51,9 +52,9 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: stable
           cache: false

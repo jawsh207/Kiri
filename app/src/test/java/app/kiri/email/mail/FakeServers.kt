@@ -215,6 +215,16 @@ class FakeImapServer(
     @Volatile var tlsActive: Boolean = tls == TlsMode.Implicit
     @Volatile var scriptedReject: Boolean = false
 
+    /** Takes a FETCH of whole messages and never answers it. */
+    @Volatile var hangOnBodies: Boolean = false
+
+    /** Keeps appended messages in [messages], under UIDs that go up from here. */
+    @Volatile var storeAppendedFrom: Long? = null
+    private val sessionCount = java.util.concurrent.atomic.AtomicInteger()
+
+    /** How many connections were made. */
+    val sessions: Int get() = sessionCount.get()
+
     private val listener: ServerSocket
     val port: Int
     private val acceptThread: Thread
@@ -243,6 +253,7 @@ class FakeImapServer(
     private fun runSession(accepted: Socket) {
         try {
             val wire = Wire(accepted)
+            sessionCount.incrementAndGet()
             if (tls == TlsMode.Implicit && accepted is SSLSocket) accepted.startHandshake()
             wire.write("* OK [CAPABILITY IMAP4rev1 STARTTLS AUTH=PLAIN] Fake IMAP ready\r\n")
             while (true) {
@@ -265,6 +276,7 @@ class FakeImapServer(
                         val caps = if (tls == TlsMode.StartTls && !tlsActive) "IMAP4rev1 STARTTLS" else "IMAP4rev1 AUTH=PLAIN $extras"
                         wire.write("* CAPABILITY $caps\r\n$tag OK CAPABILITY completed\r\n")
                     }
+                    command == "NOOP" -> wire.write("$tag OK NOOP completed\r\n")
                     command == "STARTTLS" -> {
                         wire.write("$tag OK Begin TLS negotiation now\r\n")
                         wire.replaceSocket(upgradeServer(accepted, wrongHostContext ?: context))
@@ -391,7 +403,12 @@ class FakeImapServer(
                             val data = wire.readBytes(literal)
                             wire.readLine()
                             appended += data
-                            wire.write("$tag OK [APPENDUID $uidValidity 100] APPEND completed\r\n")
+                            val uid = storeAppendedFrom ?: 100L
+                            if (storeAppendedFrom != null) {
+                                storeAppendedFrom = uid + 1
+                                messages += StoredMessage(uid, data, mutableSetOf(), "17-Jun-2025 10:30:00 +0000")
+                            }
+                            wire.write("$tag OK [APPENDUID $uidValidity $uid] APPEND completed\r\n")
                         }
                     }
                     command == "LOGOUT" -> {
@@ -406,6 +423,9 @@ class FakeImapServer(
             if (!listener.isClosed && error !is SSLException && error !is SocketException) {
                 failure.compareAndSet(null, error)
             }
+        } finally {
+            // Without this, a client that closes its side waits for the server until it times out.
+            runCatching { accepted.close() }
         }
     }
 
@@ -416,6 +436,8 @@ class FakeImapServer(
     private fun handleFetch(wire: Wire, tag: String, set: String, commandLine: String) {
         val wanted = set.split(',').mapNotNull { it.trim().toLongOrNull() }.toSet()
         val headersOnly = commandLine.contains("HEADER.FIELDS", ignoreCase = true)
+        val limit = Regex("BODY\\.PEEK\\[]<0\\.(\\d+)>").find(commandLine)?.groupValues?.get(1)?.toInt()
+        if (hangOnBodies && commandLine.contains("BODY.PEEK[]")) Thread.sleep(60_000)
         if (headersOnly) flagUpdate?.let { wire.write("$it\r\n") }
         var seq = 0
         for (message in sortedMessages()) {
@@ -431,6 +453,11 @@ class FakeImapServer(
                 wire.write(")\r\n")
             } else if (commandLine.contains("(UID FLAGS)")) {
                 wire.write("* $seq FETCH (UID ${message.uid} FLAGS (${message.flags.joinToString(" ")}))\r\n")
+            } else if (limit != null) {
+                val start = message.raw.copyOf(minOf(limit, message.raw.size))
+                wire.write("* $seq FETCH (UID ${message.uid} BODY[]<0> {${start.size}}\r\n")
+                wire.write(start)
+                wire.write(")\r\n")
             } else {
                 wire.write("* $seq FETCH (UID ${message.uid} BODY[] {${message.raw.size}}\r\n")
                 wire.write(message.raw)
@@ -516,6 +543,11 @@ class FakeSmtpServer(
     @Volatile var sawRset: Boolean = false
     @Volatile var sawQuit: Boolean = false
     @Volatile var greetingOverride: String? = null
+
+    /** What happens once the whole message has arrived: a pause, then an answer or a dropped line. */
+    @Volatile var answerDelayMs: Long = 0
+    @Volatile var dropAfterData: Boolean = false
+    val deliveries = java.util.concurrent.atomic.AtomicInteger()
 
     val commands = Collections.synchronizedList(mutableListOf<String>())
     val failure = AtomicReference<Throwable?>(null)
@@ -632,6 +664,12 @@ class FakeSmtpServer(
                         envelopeTo = currentRecipients.toList()
                         rawData = raw.toString()
                         delivered = message.toByteArray()
+                        deliveries.incrementAndGet()
+                        if (answerDelayMs > 0) Thread.sleep(answerDelayMs)
+                        if (dropAfterData) {
+                            accepted.close()
+                            break
+                        }
                         wire.write("250 2.0.0 Message queued\r\n")
                     }
                     upper == "RSET" -> {
@@ -653,6 +691,9 @@ class FakeSmtpServer(
             if (!listener.isClosed && error !is SSLException && error !is SocketException) {
                 failure.compareAndSet(null, error)
             }
+        } finally {
+            // Without this, a client that closes its side waits for the server until it times out.
+            runCatching { accepted.close() }
         }
     }
 

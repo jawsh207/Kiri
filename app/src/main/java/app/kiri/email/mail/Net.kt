@@ -12,9 +12,13 @@ import javax.net.ssl.SSLSocket
  * test server with a self-made certificate.
  */
 open class TlsSockets(private val sslContext: () -> SSLContext) {
-    /** Opens a plain TCP connection. Only STARTTLS callers use this, and only before upgrading. */
-    fun openTcp(host: String, port: Int): Socket {
+    /**
+     * Opens a plain TCP connection. Only STARTTLS callers use this, and only before upgrading.
+     * [onSocket] gets the socket before it connects, so another thread can close it meanwhile.
+     */
+    fun openTcp(host: String, port: Int, onSocket: (Socket) -> Unit = {}): Socket {
         val socket = Socket()
+        onSocket(socket)
         socket.soTimeout = SecureSocket.READ_TIMEOUT_MS
         socket.connect(InetSocketAddress(host, port), SecureSocket.CONNECT_TIMEOUT_MS)
         return socket
@@ -34,7 +38,8 @@ open class TlsSockets(private val sslContext: () -> SSLContext) {
     }
 
     /** One step: TCP then TLS. Used for implicit-TLS ports such as IMAP 993 and SMTP 465. */
-    fun connectTls(host: String, port: Int): SSLSocket = upgrade(openTcp(host, port), host, port)
+    fun connectTls(host: String, port: Int, onSocket: (Socket) -> Unit = {}): SSLSocket =
+        upgrade(openTcp(host, port, onSocket), host, port)
 }
 
 private val systemTls: SSLContext by lazy {

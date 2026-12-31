@@ -475,6 +475,7 @@ fun HomeScreen(
                     onNewPassword = onNewPassword,
                     onOpenMessage = onOpenMessage,
                     onOpenDraft = onOpenDraft,
+                    onLoadOlder = viewModel::loadOlder,
                     contentBottom = contentBottom,
                 )
                 2 -> if (!ui.showFolderList && folder.isOther) {
@@ -490,6 +491,7 @@ fun HomeScreen(
                         onNewPassword = onNewPassword,
                         onOpenMessage = onOpenMessage,
                         onOpenDraft = onOpenDraft,
+                        onLoadOlder = viewModel::loadOlder,
                         contentBottom = contentBottom,
                     )
                 } else {
@@ -522,6 +524,7 @@ fun HomeScreen(
                     onNewPassword = onNewPassword,
                     onOpenMessage = onOpenMessage,
                     onOpenDraft = onOpenDraft,
+                    onLoadOlder = viewModel::loadOlder,
                     contentBottom = contentBottom,
                 )
             }
@@ -565,6 +568,7 @@ private fun MessageTab(
     onNewPassword: (() -> Unit)?,
     onOpenMessage: (String) -> Unit,
     onOpenDraft: (String) -> Unit,
+    onLoadOlder: () -> Unit,
     contentBottom: Dp,
 ) {
     MessagePage(
@@ -585,6 +589,8 @@ private fun MessageTab(
         onNewPassword = onNewPassword,
         onOpenMessage = onOpenMessage,
         onOpenDraft = onOpenDraft,
+        // While searching, the button at the end would look like more results.
+        onLoadOlder = if (active && ui.hasOlder && ui.query.isBlank()) onLoadOlder else null,
         contentBottom = contentBottom,
     )
 }
@@ -651,6 +657,7 @@ private fun MessagePage(
     onNewPassword: (() -> Unit)?,
     onOpenMessage: (String) -> Unit,
     onOpenDraft: (String) -> Unit,
+    onLoadOlder: (() -> Unit)?,
     contentBottom: Dp,
     modifier: Modifier = Modifier,
 ) {
@@ -732,6 +739,15 @@ private fun MessagePage(
                         },
                         modifier = Modifier.padding(horizontal = 16.dp).animateItem(),
                     )
+                }
+            }
+            if (onLoadOlder != null && !selectionMode) {
+                item(key = "older") {
+                    Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
+                        TextButton(onClick = onLoadOlder, enabled = !syncing) {
+                            Text(stringResource(if (syncing) R.string.sync_working else R.string.load_older))
+                        }
+                    }
                 }
             }
         }

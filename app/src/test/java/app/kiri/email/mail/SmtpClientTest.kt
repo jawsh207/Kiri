@@ -202,6 +202,48 @@ class SmtpClientTest {
         }
     }
 
+    private val small = "Subject: x\r\n\r\nHi\r\n".toByteArray()
+
+    private fun send(server: FakeSmtpServer, answerTimeoutMs: Int, onAccepted: () -> Unit = {}) {
+        val account = TestTls.account("localhost", server.port, TlsMode.Implicit, smtp = true)
+        SmtpClient(account, password, TestTls.sockets(), answerTimeoutMs).use { smtp ->
+            smtp.connect()
+            smtp.sendMessage(small, account.email, listOf("alice@example.com"), onAccepted)
+        }
+    }
+
+    @Test
+    fun aLostAnswerIsNotTakenForAMessageThatNeverLeft() {
+        FakeSmtpServer(TlsMode.Implicit).use { server ->
+            server.dropAfterData = true
+            expectKind(MailErrorKind.Unconfirmed) { send(server, 5_000) }
+        }
+        FakeSmtpServer(TlsMode.Implicit).use { server ->
+            server.answerDelayMs = 1_500
+            expectKind(MailErrorKind.Unconfirmed) { send(server, 200) }
+        }
+    }
+
+    @Test
+    fun acceptedIsReportedBeforeQuit() {
+        FakeSmtpServer(TlsMode.Implicit).use { server ->
+            server.answerDelayMs = 300
+            var quitBefore: Boolean? = null
+            send(server, 5_000) { quitBefore = server.sawQuit }
+            assertEquals(false, quitBefore)
+            assertTrue(server.sawQuit)
+        }
+    }
+
+    @Test
+    fun signInUsesTheLoginNameWhenThereIsOne() {
+        FakeSmtpServer(TlsMode.Implicit).use { server ->
+            server.user = "me-login"
+            val account = TestTls.account("localhost", server.port, TlsMode.Implicit, smtp = true).copy(login = "me-login")
+            SmtpClient(account, password, TestTls.sockets()).use { it.connect() }
+        }
+    }
+
     @Test
     fun retriedMessageIsBuiltTheSameWay() {
         val account = TestTls.account("localhost", 465, TlsMode.Implicit, smtp = true)

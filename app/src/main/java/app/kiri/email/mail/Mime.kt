@@ -75,8 +75,9 @@ object MimeParser {
         val headers = headersFrom(parseHeaderMap(split.headerBytes))
         val acc = Accumulator()
         if (split.bodyBytes.isNotEmpty()) walk(raw, acc, 0)
-        var text = sanitizePlainText(acc.plain).trim()
-        val clean = HtmlSanitizer.sanitize(acc.rawHtml, acc.pictures)
+        joinForms(acc)
+        var text = sanitizePlainText(joinPlain(acc)).trim()
+        val clean = HtmlSanitizer.sanitize(joinHtml(acc), acc.pictures)
         val html = clean.html
         if (text.isEmpty() && html.isNotEmpty()) text = HtmlSanitizer.toPlainText(html).take(MAX_TEXT_CHARS)
         if (text.isEmpty() && html.isEmpty()) text = acc.unsupported.orEmpty()
@@ -318,14 +319,61 @@ object MimeParser {
 
     // ---- Bodies --------------------------------------------------------------------------
 
+    /** One piece of the text, in the forms it was sent in. A form that was not sent is empty. */
+    private class Section {
+        val plain = StringBuilder()
+        val html = StringBuilder()
+    }
+
+    private fun textOf(section: Section): String = HtmlSanitizer.toPlainText(section.html.toString())
+
+    /**
+     * Some senders put the plain and HTML forms of one text side by side without saying that they
+     * are alternatives. Such a pair becomes one section, or the text would show twice.
+     */
+    private fun joinForms(acc: Accumulator) {
+        val plainOnly = acc.sections.filter { it.plain.isNotBlank() && it.html.isBlank() }
+        if (plainOnly.isEmpty()) return
+        for (section in acc.sections.filter { it.html.isNotBlank() && it.plain.isBlank() }) {
+            val html = textOf(section).filter { it.isLetterOrDigit() }
+            for (other in plainOnly) {
+                val plain = other.plain.filter { it.isLetterOrDigit() }.toString()
+                if (plain.isEmpty() || other !in acc.sections || !html.contains(plain.take(200))) continue
+                if (plain.length * 2 >= html.length) section.plain.append(other.plain)
+                else if (!html.contains(plain)) continue
+                acc.sections -= other
+                break
+            }
+        }
+    }
+
+    /** The plain text of all sections in order. Empty when the message has only HTML. */
+    private fun joinPlain(acc: Accumulator): String {
+        if (acc.sections.none { it.plain.isNotBlank() }) return ""
+        return acc.sections.map { section ->
+            if (section.plain.isNotBlank()) section.plain.toString() else textOf(section)
+        }.filter { it.isNotBlank() }.joinToString("\n") { it.trimEnd('\r', '\n') }.take(MAX_TEXT_CHARS)
+    }
+
+    /** The HTML of all sections in order. A section that is only plain text is put in between as text. */
+    private fun joinHtml(acc: Accumulator): String {
+        if (acc.sections.none { it.html.isNotBlank() }) return ""
+        return acc.sections.joinToString("\n") { section ->
+            if (section.html.isNotBlank()) section.html.toString() else HtmlSanitizer.fromPlainText(section.plain.toString())
+        }
+    }
+
     private class Accumulator(val wanted: Int = -1) {
         val attachments = mutableListOf<Attachment>()
         var wantedBytes: ByteArray? = null
-        var plain: String = ""
+        /**
+         * The text, in the order it was sent. Mail with a picture or a list footer in the middle has
+         * several sections. The HTML in them is cleaned last, when the pictures it shows are known.
+         */
+        val sections = mutableListOf<Section>()
+        var textChars = 0
         var unsupported: String? = null
         var parts: Int = 0
-        /** The HTML before cleaning. It is cleaned last, when the pictures it shows are known. */
-        var rawHtml: String = ""
         /** Pictures sent with the message and shown in its HTML: Content-ID to data address. */
         val pictures = mutableMapOf<String, String>()
         var pictureBytes = 0
@@ -370,7 +418,12 @@ object MimeParser {
         return out
     }
 
-    private fun walk(bytes: ByteArray, acc: Accumulator, depth: Int) {
+    /**
+     * Reads one part and the parts in it. Inside multipart/alternative, [section] is what all forms
+     * of the same text go into, and [oneForm] is set for its direct parts, where a second part of
+     * the same type is only another version.
+     */
+    private fun walk(bytes: ByteArray, acc: Accumulator, depth: Int, section: Section? = null, oneForm: Boolean = false) {
         if (depth > MAX_DEPTH || acc.parts >= MAX_PARTS) return
         val split = splitHeaderBody(bytes)
         val headers = parseHeaderMap(split.headerBytes)
@@ -393,16 +446,18 @@ object MimeParser {
             val boundary = contentType.params["boundary"]
             if (boundary.isNullOrBlank() || boundary.length > 200) return
             val parts = splitMultipart(split.bodyBytes, boundary)
+            val alternative = contentType.type == "multipart/alternative"
+            val inner = if (alternative) section ?: Section().also { acc.sections += it } else section
             for ((index, part) in parts.withIndex()) {
                 if (acc.parts >= MAX_PARTS) break
                 if (contentType.type == "multipart/signed" && index > 0) break
                 acc.parts++
-                walk(part, acc, depth + 1)
+                walk(part, acc, depth + 1, inner, alternative)
             }
             return
         }
         val isText = contentType.type == "text/plain" || contentType.type == "text/html"
-        val hasText = acc.plain.isNotBlank() || acc.rawHtml.isNotBlank()
+        val hasText = acc.sections.any { it.plain.isNotBlank() || it.html.isNotBlank() }
         if (addPicture(acc, contentType.type, headers, split.bodyBytes)) return
         val isFile = when {
             isText -> hasText && fileName.isNotEmpty()
@@ -418,19 +473,27 @@ object MimeParser {
         val charset = charsetFor(contentType.params["charset"] ?: contentType.params["charset*"])
         when (contentType.type) {
             "text/plain" -> {
-                if (acc.plain.isNotBlank()) return
                 val text = decodeBody(split.bodyBytes, headers, charset)
                 if (text.contains("-----BEGIN PGP MESSAGE-----")) {
                     if (acc.unsupported == null) acc.unsupported = ENCRYPTED_NOTICE
                     return
                 }
-                if (text.isNotBlank()) acc.plain = text.take(MAX_TEXT_CHARS)
+                keepText(acc, section, oneForm, text) { it.plain }
             }
-            "text/html" -> {
-                if (acc.rawHtml.isBlank()) acc.rawHtml = decodeBody(split.bodyBytes, headers, charset)
-            }
+            "text/html" -> keepText(acc, section, oneForm, decodeBody(split.bodyBytes, headers, charset)) { it.html }
             else -> Unit
         }
+    }
+
+    /** Adds text to [section], or as a section of its own. All text together has a size limit. */
+    private fun keepText(acc: Accumulator, section: Section?, oneForm: Boolean, text: String, form: (Section) -> StringBuilder) {
+        val room = MAX_PART_BYTES - acc.textChars
+        if (text.isBlank() || room <= 0) return
+        val target = form(section ?: Section().also { acc.sections += it })
+        if (oneForm && target.isNotBlank()) return
+        if (target.isNotEmpty()) target.append('\n')
+        target.append(text, 0, minOf(text.length, room))
+        acc.textChars += minOf(text.length, room)
     }
 
     /**
@@ -441,7 +504,8 @@ object MimeParser {
         val id = headers["content-id"]?.firstOrNull()?.trim()?.trim('<', '>').orEmpty()
         if (id.isEmpty() || type !in HtmlSanitizer.PICTURE_TYPES) return false
         // The ID has to match exactly, because the HTML is given its pictures by that ID.
-        if (!Regex("(?i:src\\s*=\\s*[\"']?\\s*cid:)" + Regex.escape(id)).containsMatchIn(acc.rawHtml)) return false
+        val shown = Regex("(?i:src\\s*=\\s*[\"']?\\s*cid:)" + Regex.escape(id))
+        if (acc.sections.none { shown.containsMatchIn(it.html) }) return false
         val bytes = decodeFile(headers, body)
         if (bytes.isEmpty() || acc.pictureBytes + bytes.size > MAX_PICTURE_BYTES) return false
         acc.pictureBytes += bytes.size

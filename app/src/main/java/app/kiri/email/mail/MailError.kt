@@ -28,6 +28,12 @@ enum class MailErrorKind {
     /** The server does not accept the message itself. */
     MessageRefused,
 
+    /**
+     * The whole message was handed over, but the server's answer never came. It may have arrived, so
+     * sending it again is the user's choice.
+     */
+    Unconfirmed,
+
     /** The message is on its way to the server, so it can no longer be changed. */
     Sending,
 
@@ -53,6 +59,7 @@ fun mailErrorRes(error: Throwable): Int = when (error) {
         MailErrorKind.TryLater -> R.string.error_try_later
         MailErrorKind.RecipientRefused -> R.string.error_recipient_refused
         MailErrorKind.MessageRefused -> R.string.error_message_refused
+        MailErrorKind.Unconfirmed -> R.string.error_unconfirmed
         MailErrorKind.Sending -> R.string.error_sending
         MailErrorKind.FolderChanged -> R.string.error_folder_changed
         MailErrorKind.AlreadyAdded -> R.string.error_already_added

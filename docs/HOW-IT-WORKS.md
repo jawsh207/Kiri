@@ -22,7 +22,7 @@ Google service: no Google sign-in, no Firebase, no push service.
 | Add account | Email, app password, display name, IMAP and SMTP servers; checks both sign-ins | `ui/setup/SetupScreen.kt` |
 | Inbox, Starred and Folders | Search pill (with the settings button, or the account picture once there are several accounts) and search field, grouped message cards, pull to refresh, New message button, searchable folder list with unread counts and pins, multi-select actions | `ui/home/HomeScreen.kt` |
 | Accounts | With more than one account, opens from the picture in the search bar; lists the accounts with their unread mail, switches between them, adds one, opens Settings | `ui/home/AccountSheet.kt` |
-| Message | Subject, sender, recipients, date, attachments, cleaned body, Star, Mark as unread, Reply, Reply all, Archive, Move and Delete | `ui/message/MessageScreen.kt` |
+| Message | Subject, sender, recipients, date, attachments, cleaned body, Star, Mark as unread, Reply, Reply all, Forward, Archive, Move and Delete | `ui/message/MessageScreen.kt` |
 | Compose | From (with several accounts), To, Cc, Bcc, subject, body; Send; saves by itself | `ui/compose/ComposeScreen.kt` |
 | Settings | Name, password, servers, notifications, last sync and sign out of the open account; Add account; WorkManager sync choices, app lock, Security details card, version and license | `ui/settings/SettingsScreen.kt` |
 | Security details | One card with Encrypted storage, Safe HTML view and Secure connections | `ui/settings/SecurityDetailsScreen.kt` |
@@ -52,11 +52,12 @@ WebView (`MailHtmlView.kt`). Colours and Google Sans Flex are in
 | Attachment names and types | `mail/Attachments.kt` |
 | Note of accepted messages until they are in Sent | `data/SentJournal.kt` |
 | User settings, the account opened last, and notifications and last sync of each account (DataStore) | `data/Settings.kt` |
+| IMAP connections shared for a minute, and closed when a job is cancelled | `data/ImapSessions.kt` |
 | IMAP connection and wire helpers | `mail/ImapClient.kt`, `mail/ImapWire.kt` |
 | SMTP connection and message building | `mail/SmtpClient.kt` |
 | MIME reader, encoded words, addresses | `mail/Mime.kt`, `mail/Addresses.kt` |
 | HTML cleaning and link checks | `mail/Html.kt` |
-| Reply, reply all and `mailto:` links | `mail/Reply.kt` |
+| Reply, reply all, forward, links in plain text and `mailto:` links | `mail/Reply.kt` |
 | TLS sockets | `mail/Net.kt` |
 | Provider server suggestions | `mail/Presets.kt` |
 | Everything the screens show | `ui/KiriViewModel.kt` |
@@ -64,7 +65,7 @@ WebView (`MailHtmlView.kt`). Colours and Google Sans Flex are in
 ## Signing in
 
 You type your email address and a password or app password. Kiri suggests IMAP and SMTP
-servers for common domains (Gmail, Outlook, Yahoo, iCloud, Fastmail, GMX, mail.com); any field
+servers for common domains (Gmail, Yahoo, iCloud, Fastmail, GMX, mail.com); any field
 can be edited. Before saving, Kiri logs in to the IMAP server, finds the Sent mailbox, and
 logs in to the SMTP server. If either fails, nothing is saved and no password is kept.
 
@@ -76,7 +77,10 @@ A new password for an account is checked the same way, and the old one stays in 
 servers accept the new one. The saved mail is kept. Then Kiri syncs again and sends the Outbox mail
 that had stopped because the old password was refused.
 
-OAuth sign-in is not in this version. Use an app password from your provider.
+A server that wants another user name than the email address gets the one from the server fields.
+
+OAuth sign-in is not in this version. Use an app password from your provider. Microsoft takes OAuth
+only for its own mailboxes, so the form says so instead of trying.
 
 ## Several accounts
 
@@ -120,9 +124,18 @@ rotation or a theme change does not lock the app.
 
 ## Sync and background work
 
-A sync opens a TLS connection, selects one folder and asks for the newest 200 UIDs by position,
-so the size of the mailbox does not matter. For older saved rows it asks only for the flags: a row without an answer has left the folder. Headers, flags, size and server date are fetched in one request per 40 messages. Rows for
-messages that left the folder are removed. If the server says the mailbox's UIDVALIDITY value
+A sync selects one folder and asks for the newest 200 UIDs by position, so the size of the mailbox
+does not matter. **Load older mail** raises that number for one folder, by 200 each time and up to
+2,000. For saved rows a sync asks only for the flags: a row without an answer has left the folder and
+is removed. Headers, size and server date never change, so they are fetched only for new messages, in
+one request per 40. Rows that are no longer among the newest are removed too, unless they are starred
+or hold a change the server does not know yet.
+
+A signed-in connection is kept for a minute and used by the next job of the same account
+(`data/ImapSessions.kt`). One that was idle is checked first, and one with an error is never used
+again. Locking Kiri, removing an account and changing a password close them all. When a sync, a
+download or a draft upload is cancelled, its connection is closed, because a read that waits for a
+server cannot be stopped in another way. Sending, moving and deleting always run to the end. If the server says the mailbox's UIDVALIDITY value
 changed, the local folder copy is cleared first because old UIDs now mean different messages.
 Kiri reads every mailbox from IMAP LIST. Special-use flags, with common English names as a
 fallback, map Sent, Archive, Drafts, Spam and Trash. Other mailboxes become user-made folders
@@ -140,7 +153,8 @@ mail is hidden, because the Starred tab shows the same.
 
 After headers are saved, Kiri fetches full bodies for up to 25 recent messages under 1.5 MB
 each and 8 MB in total. These can be read offline. Older or larger messages (up to 8 MB) are
-fetched when you open them; anything over 8 MB is refused with a short notice.
+fetched when you open them. Of anything over 8 MB only the first 2 MB are fetched, which hold the
+text in nearly all mail; a note says that files may be missing.
 
 Background sync is a single periodic WorkManager job named `kiri-inbox-sync`, about every
 15 minutes, with a network rule (any connection, or unmetered only). WorkManager uses Android's
@@ -148,14 +162,17 @@ JobScheduler, so there is no push service, no always-on connection and no Unifie
 Kiri shows what the job found, and syncs again if the last sync was over a minute ago. The
 first sync after adding an account only sets a baseline, so old mail does not cause a
 notification. Later syncs notify only when unread mail arrived with a UID above the highest one
-seen before, and you turned notifications on.
+seen before, and you turned notifications on. The number in the notification is all unread mail that
+arrived since Kiri was last open.
 Each account has its own notification. It never shows who wrote or what the subject is. Tapping it opens
 the Inbox of that account.
 
 ## Reading mail safely
 
 A message body is parsed on a background thread. Kiri reads the MIME tree up to a limited
-depth and number of parts, lists attachments, and keeps the best plain-text and HTML parts.
+depth and number of parts, lists attachments, and keeps the plain-text and HTML parts in the order they
+were sent. Text that is only plain is put into HTML mail as text. When a sender puts both forms of one
+text side by side, one is used.
 Encoded words, base64 and quoted-printable are decoded with size caps, in any character set the
 phone knows. Invisible characters that can disguise text are dropped; the joiners that Persian,
 Indic scripts and emoji need are kept.
@@ -224,6 +241,9 @@ of the bottom tabs and swiping between tabs is off, so a stray touch cannot drop
 
 ## Sending mail
 
+Forward starts a new message with the text, the sender, the date and the names of the files, which are
+not sent along.
+
 Compose checks the recipient fields and splits them into addresses. Reply fills the Reply-To
 address or else the sender (or, for your own Sent copy, its recipients), a `Re:` subject, a plain-text quote and the reply
 headers. Reply all keeps the other recipients and drops your own address.
@@ -239,8 +259,13 @@ Back. It also saves at once when Kiri leaves the screen, before app lock closes 
 headers. Each local draft also has a copy in the server Drafts folder. Kiri appends it with
 `(\Draft \Seen)` and stores the server UID from APPENDUID (or from
 `UID SEARCH HEADER Message-ID` when APPENDUID is missing). When the draft changes, Kiri
-appends the new copy first, finds old copies by the stable Message-ID, and deletes them after
-the append succeeds. A failed upload leaves the old copy and keeps the draft marked dirty.
+appends the new copy first and then deletes the copy it uploaded before, known by its UID. A failed
+upload leaves the old copy and keeps the draft marked dirty. While you type, an upload waits for 20
+seconds; leaving Compose or Kiri uploads at once.
+
+Another mail app that changes the draft saves a new message, often with the same Message-ID. Kiri
+never deletes that one. If the draft on the phone has no newer changes, it is removed and the other
+version shows in the list, where it can be read but not edited yet. If both changed, both stay.
 When a draft goes to the Outbox or is deleted, Kiri queues its Message-ID for server deletion before the
 local row is removed, then deletes matching server copies. Failed uploads and deletions stay
 marked in the local database and retry on a save or sync. Pending deletions run before a
@@ -262,18 +287,19 @@ read the mail or the password, so the message waits until you unlock Kiri.
 
 When a try fails, the reason decides what happens (`data/Outbox.kt`). Without a connection the
 message waits as long as it takes. If the server answers "try later", Kiri keeps trying for two
-days. For anything else, such as a refused address or password, it stops, marks the message
+days. If the connection ends after the whole
+message was handed over but before the server answers, the message may have arrived. Kiri waits up to
+ten minutes for the answer, as RFC 5321 asks, and then leaves it to you. For that and for anything else, such as a refused address or password, it stops, marks the message
 **Not sent** and shows a dot on the Folders tab. If that happens in the background, a private
 notification says so; tapping it opens the Outbox of that account. Kiri asks for the notification permission when a message first has to wait. Opening the message shows the reason, with Send
 now, Edit and Delete. Edit moves it back to Drafts, so it cannot go out while you change it. A
 message that is being sent cannot be edited or deleted.
 
-If the connection drops after the message has left but before the server answers, Kiri cannot
-know whether it arrived and sends it again. Every try carries the same Message-ID and date, so
-mail servers can recognise the repeat, but not all of them do.
+Every try of a message carries the same Message-ID and date, so mail servers can recognise a repeat,
+but not all of them do. That is why Kiri does not repeat a message that may have arrived.
 
 Kiri sends through SMTP over TLS with AUTH PLAIN or AUTH LOGIN. It only sends credentials
-after TLS is active. When the server accepts the message, Kiri notes
+after TLS is active. The moment the server accepts the message, Kiri notes
 that in a small journal (`data/SentJournal.kt`), turns the Outbox message into the local Sent copy in one
 database step, and tries to append the message to the server's Sent mailbox. If a later step
 fails, the send still counts as done because the message already left. If app lock closes the
@@ -283,15 +309,19 @@ writable while Kiri is locked; it holds only random ids and a time.
 
 ## What is stored
 
-The SQLCipher file `kiri.db` holds three tables:
+The SQLCipher file `kiri-raw.db` holds three tables. Its key is 32 random bytes that are used as they
+are. Databases from Kiri 0.1.0 are called `kiri.db` and stay in use; there SQLCipher derives the key
+from those bytes, which makes unlocking slower. A new version of the tables is reached step by step in
+`upgradeSchema`, in one transaction.
 
-- `accounts`: server settings and display name. No password.
+- `accounts`: server settings, display name and, if it differs, the user name. No password.
 - `messages`: headers, flags, recipients (including Bcc for local drafts), preview, cleaned
   body text and cleaned HTML. Local Sent messages and local drafts have no server UID. Local
   drafts also store `draft_uid` (the uploaded server Drafts UID) and `draft_dirty` (needs
   upload or link repair). `seen_pending` and `star_pending` mark read and star changes that have not reached the server, and
   `attachments` lists the files of a message.
-- `meta`: the first-sync baseline flag, the highest Inbox UID seen, the last seen UIDVALIDITY for each folder, discovered
+- `meta`: the first-sync baseline flag, the highest Inbox UID seen, the highest one from when Kiri was last open, how much of each folder is
+  kept and whether the server has more, the last seen UIDVALIDITY for each folder, discovered
   server folder paths, the folder list shown in the Folders tab with its unread counts and pins, queued server draft
   deletion Message-IDs when the server was unreachable, the name you gave each account, and the ids of Outbox messages
   that could not be sent, each with the kind of error.
@@ -301,7 +331,8 @@ The database uses `PRAGMA secure_delete = ON` so deleted rows are overwritten, a
 turned off. DataStore holds only settings, the random id of the account opened last, and the notification choice and last sync
 time/error message of each account.
 
-Signing out removes the account row, its messages, its settings and its saved password. The other
+Signing out first says how many messages in the Outbox and drafts that are not on the server would be
+lost. It then removes the account row, its messages, its settings and its saved password. The other
 accounts are not touched. Mail on the server
 is not touched. The database file itself stays, encrypted, and is reused if you add an account
 again.
@@ -329,7 +360,7 @@ checks, address parsing, IMAP wire helpers, message building and dot-stuffing, r
 mailto building, provider presets, and search matching (letter case ignored, including
 non-ASCII letters), attachment names and lists, folder order and nesting, the Outbox rules, and what belongs to which account. `ImapClientTest` and `SmtpClientTest` also run the real
 IMAP and SMTP clients against in-process TLS fake servers: implicit TLS and STARTTLS, AUTH
-PLAIN and LOGIN, wrong passwords, untrusted certificates, rejected recipients and chunked
+PLAIN and LOGIN, a lost answer after sending, shared and cancelled connections, wrong passwords, untrusted certificates, rejected recipients and chunked
 fetches. They run before every CI build.
 
 Dev builds trust user-installed CAs (release builds do not), so a test certificate can be
