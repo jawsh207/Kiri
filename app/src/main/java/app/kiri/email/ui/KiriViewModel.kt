@@ -1175,8 +1175,11 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         attachmentSaves[key] = AttachmentSave()
         dataScope.launch {
             attempt {
-                val bytes = container.repository.attachmentBytes(message.summary.id, index)
-                io { Downloads.save(app, attachment, bytes) }
+                io {
+                    Downloads.save(app, attachment) { file ->
+                        container.repository.readAttachment(message.summary.id, index) { file.write(it) }
+                    }
+                }
             }.onSuccess { uri ->
                 attachmentSaves[key] = AttachmentSave(uri)
                 showNotice(app.getString(R.string.attachment_saved))
@@ -1278,8 +1281,11 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** The starting fields for Forward. */
-    fun forwardSeed(message: FullMessage): ComposeSeed =
-        Reply.forward(message, withFiles = message.summary.uid == null || message.summary.sizeBytes <= MailRepository.MAX_BODY_BYTES)
+    fun forwardSeed(message: FullMessage): ComposeSeed {
+        // Files that can never fit in one message are only named.
+        val files = message.attachments
+        return Reply.forward(message, withFiles = files.size <= Attachments.MAX_FILES && files.sumOf { it.sizeBytes } <= Attachments.MAX_TOTAL_BYTES)
+    }
 
     fun setBackgroundSync(enabled: Boolean) {
         viewModelScope.launch { container.settings.setBackgroundSync(enabled) }

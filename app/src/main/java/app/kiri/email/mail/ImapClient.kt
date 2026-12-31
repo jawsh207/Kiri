@@ -249,6 +249,48 @@ class ImapClient(
         return null
     }
 
+    /** The files of a message as the server lists them, or null when the answer cannot be read. */
+    fun fetchFiles(uid: Long): List<MailPart>? {
+        for (line in command("UID FETCH $uid (UID BODYSTRUCTURE)").untagged) {
+            if (!line.text.contains("BODYSTRUCTURE", ignoreCase = true)) continue
+            if (ImapWire.parseFetchMeta(line.text)?.uid != uid) continue
+            return BodyStructure.files(line.text, line.literalAt, line.literals)
+        }
+        return null
+    }
+
+    /**
+     * Loads one file of a message and hands over its decoded bytes as they arrive. It is asked for in
+     * pieces, so a big file never has to fit in memory. Never marks as read.
+     */
+    fun fetchFile(uid: Long, part: MailPart, out: (ByteArray) -> Unit) {
+        if (!SECTION.matches(part.section)) throw MailException(MailErrorKind.Protocol)
+        val decoder = PartDecoder(part.encoding, out)
+        var offset = 0L
+        while (true) {
+            val piece = fetchPiece(uid, part.section, offset)
+            decoder.write(piece)
+            offset += piece.size
+            // The size the server gave can be a little off, so only an answer that is short ends it.
+            if (piece.isEmpty() || (piece.size < PIECE_BYTES && offset >= part.encodedBytes)) break
+        }
+        if (offset == 0L && part.encodedBytes > 0) throw MailException(MailErrorKind.Protocol)
+        decoder.finish()
+    }
+
+    private fun fetchPiece(uid: Long, section: String, offset: Long): ByteArray {
+        for (line in command("UID FETCH $uid (UID BODY.PEEK[$section]<$offset.$PIECE_BYTES>)").untagged) {
+            if (!line.text.contains("BODY[$section]", ignoreCase = true)) continue
+            if (ImapWire.parseFetchMeta(line.text)?.uid != uid) continue
+            line.literals.firstOrNull()?.let { return it }
+            // A short piece may come as a quoted string, and nothing at all as NIL.
+            val quoted = QUOTED_PIECE.find(line.text)?.groupValues?.get(1) ?: return ByteArray(0)
+            return quoted.replace(Regex("\\\\(.)"), "$1").toByteArray(Charsets.UTF_8)
+        }
+        // The message is gone, or the server does not know this part.
+        throw MailException(MailErrorKind.Protocol)
+    }
+
     /** Sets or clears [flag] for [uids] in the selected mailbox. */
     fun setFlag(uids: List<Long>, flag: MailFlag, on: Boolean) {
         val sign = if (on) '+' else '-'
@@ -377,7 +419,8 @@ class ImapClient(
 
     // ---- Wire handling -------------------------------------------------------------------
 
-    private class LogicalLine(val text: String, val literals: List<ByteArray>)
+    /** One answer line. [literals] were sent apart from [text], each at its place in [literalAt]. */
+    private class LogicalLine(val text: String, val literals: List<ByteArray>, val literalAt: List<Int>)
 
     private class ImapResponse(
         val untagged: List<LogicalLine>,
@@ -428,6 +471,7 @@ class ImapClient(
     private fun readLogicalLine(): LogicalLine {
         val text = StringBuilder()
         val literals = mutableListOf<ByteArray>()
+        val literalAt = mutableListOf<Int>()
         var totalLiterals = 0
         while (true) {
             val line = readRawLine()
@@ -439,12 +483,13 @@ class ImapClient(
                 totalLiterals += size
                 if (totalLiterals > MAX_LITERAL_BYTES) throw MailException(MailErrorKind.TooLarge)
                 literals += readExactly(size)
+                literalAt += text.length
             } else {
                 text.append(line)
                 break
             }
         }
-        return LogicalLine(text.toString(), literals)
+        return LogicalLine(text.toString(), literals, literalAt)
     }
 
     /** Reads one CRLF- or LF-ended line. The line end is not included in the result. */
@@ -499,6 +544,10 @@ class ImapClient(
         const val MAX_LINE_BYTES = 64 * 1024
         const val MAX_SEARCH_LINE_BYTES = 4 * 1024 * 1024
         const val MAX_RESPONSE_LINES = 10_000
+        /** How much of a file is asked for at a time. */
+        const val PIECE_BYTES = 1024 * 1024
+        private val SECTION = Regex("[1-9]\\d{0,4}(\\.[1-9]\\d{0,4}){0,50}")
+        private val QUOTED_PIECE = Regex("BODY\\[[^]]*](?:<\\d+>)? \"((?:[^\"\\\\]|\\\\.)*)\"", RegexOption.IGNORE_CASE)
         const val MAX_LITERAL_BYTES = 10 * 1024 * 1024
         const val MAX_APPEND_BYTES = 26 * 1024 * 1024
 

@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.MediaStore
 import app.kiri.email.mail.Attachment
 import java.io.IOException
+import java.io.OutputStream
 
 /**
  * Saves attachments to the phone's Downloads folder. Android's shared media store takes new files
@@ -13,8 +14,8 @@ import java.io.IOException
  * another screen would lock Kiri when app lock is on and lose the message being read.
  */
 object Downloads {
-    /** Writes [bytes] and returns the address of the new file. A failed write leaves no file. */
-    fun save(context: Context, attachment: Attachment, bytes: ByteArray): Uri {
+    /** Makes a file, lets [write] fill it and returns its address. If that fails or is cancelled, no file is left. */
+    suspend fun save(context: Context, attachment: Attachment, write: suspend (OutputStream) -> Unit): Uri {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, attachment.name)
@@ -24,7 +25,7 @@ object Downloads {
         }
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw IOException("Downloads refused the file")
         try {
-            (resolver.openOutputStream(uri) ?: throw IOException("Downloads gave no stream")).use { it.write(bytes) }
+            (resolver.openOutputStream(uri) ?: throw IOException("Downloads gave no stream")).use { write(it) }
             resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
         } catch (error: Throwable) {
             runCatching { resolver.delete(uri, null, null) }

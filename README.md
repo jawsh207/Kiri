@@ -83,8 +83,8 @@ The name connects everyday correspondence with clean visual form and calm readin
   app lock on, Kiri locks while the picker is open and brings the draft back after you unlock. Forward
   takes the files of a message along. An open message lists the files sent with it. **Save** puts one in the phone's
   Downloads folder, and **Open** then hands it to another app. A saved file is outside Kiri's
-  encryption. Messages over 8 MB open with the start of their text, but their files cannot be saved
-  yet.
+  encryption. Messages over 8 MB open with the start of their text, and each of their files is loaded
+  by itself, whatever its size.
 - **Search.** Finds words in the sender, recipients, subject and preview of cached mail.
   Letter case is ignored for all letters, including letters outside plain English (for
   example é and É, or Cyrillic). On the Folders tab, the same search bar filters the folder
@@ -107,8 +107,8 @@ The name connects everyday correspondence with clean visual form and calm readin
   2-step verification and an app password. Outlook.com takes OAuth only, so Outlook, Hotmail, Live and
   MSN mailboxes cannot be added yet. OAuth 2.0 with PKCE in a Custom Tab is the next sign-in step.
 - **Files** can be up to 20 per message and 18 MB in total. A mail server can allow less; Kiri
-  remembers its limit and says so when you attach a file. Files of a
-  message over 8 MB are named in a forward but not sent along. Encrypted (S/MIME, PGP) parts show a short
+  remembers its limit and says so when you attach a file. Files
+  that are over the limit together are named in a forward but not sent along. Encrypted (S/MIME, PGP) parts show a short
   notice instead of the body.
 - **Drafts from other mail apps** show in the Drafts folder but are read-only here.
 - **No UnifiedPush.** This is on purpose: background sync is WorkManager only.

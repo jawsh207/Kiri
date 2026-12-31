@@ -182,7 +182,7 @@
     <string name="open">Open</string>
     <string name="attachment_saved">Saved to Downloads</string>
     <string name="attachment_no_app">No app found to open this file.</string>
-    <string name="message_cut">This message is over 8 MB, so only its start is shown. Some files may be missing here, and its files cannot be saved in Kiri yet.</string>
+    <string name="message_cut">This message is over 8 MB. A very long text may be cut off here. Its files can be saved one by one.</string>
     <string name="message_too_large">This message is too large to load safely.</string>
     <string name="remote_blocked_note">Remote images are blocked.</string>
     <string name="scripts_blocked_note">Scripts, trackers and forms were removed.</string>
