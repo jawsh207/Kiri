@@ -26,8 +26,11 @@ enum class MailFlag(val wire: String) {
     Starred("\\Flagged"),
 }
 
-/** The selected mailbox's state. */
-data class SelectInfo(val exists: Int, val uidValidity: Long)
+/**
+ * The selected mailbox's state. [highestModSeq] is the number of its newest change, or null when the
+ * server does not count changes.
+ */
+data class SelectInfo(val exists: Int, val uidValidity: Long, val highestModSeq: Long? = null)
 
 /**
  * A small IMAP4rev1 client for one account, written for Kiri. It only opens TLS
@@ -147,6 +150,7 @@ class ImapClient(
                 SelectInfo(
                     exists = ImapWire.parseExists(lines) ?: 0,
                     uidValidity = ImapWire.parseUidValidity(lines) ?: 0L,
+                    highestModSeq = if ("CONDSTORE" in capabilities) ImapWire.parseHighestModSeq(lines) else null,
                 )
             }
             "NO" -> null
@@ -190,7 +194,7 @@ class ImapClient(
     /** Fetches selected headers, flags, size and server date for [uids]. Never marks as read. */
     fun fetchHeaders(uids: List<Long>): List<FetchedHeader> {
         if (uids.isEmpty()) return emptyList()
-        val fields = "FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES"
+        val fields = "FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES ${OutgoingMail.COPY_HEADER.uppercase(Locale.US)}"
         val out = mutableListOf<FetchedHeader>()
         for (chunk in uids.chunked(40)) {
             val response = command(
@@ -207,11 +211,15 @@ class ImapClient(
         return out
     }
 
-    /** The current flags of [uids], in upper case. A message that is missing from the answer is gone. */
-    fun fetchFlags(uids: Collection<Long>): Map<Long, Set<String>> {
+    /**
+     * The current flags of [uids], in upper case. A message that is missing from the answer is gone. With
+     * [changedSince] only messages that changed after that number are in the answer.
+     */
+    fun fetchFlags(uids: Collection<Long>, changedSince: Long? = null): Map<Long, Set<String>> {
+        val only = if (changedSince == null) "" else " (CHANGEDSINCE $changedSince)"
         val out = HashMap<Long, Set<String>>()
         for (chunk in uids.chunked(500)) {
-            for (line in command("UID FETCH ${chunk.joinToString(",")} (UID FLAGS)").untagged) {
+            for (line in command("UID FETCH ${chunk.joinToString(",")} (UID FLAGS)$only").untagged) {
                 if (!line.text.contains("FLAGS", ignoreCase = true)) continue
                 val meta = ImapWire.parseFetchMeta(line.text) ?: continue
                 out[meta.uid] = meta.flags
@@ -269,23 +277,32 @@ class ImapClient(
         var offset = 0L
         while (true) {
             val piece = fetchPiece(uid, part.section, offset)
-            decoder.write(piece)
-            offset += piece.size
+            decoder.write(piece.bytes)
+            offset += piece.bytes.size
             // The size the server gave can be a little off, so only an answer that is short ends it.
-            if (piece.isEmpty() || (piece.size < PIECE_BYTES && offset >= part.encodedBytes)) break
+            if (piece.isAll || piece.bytes.isEmpty() || (piece.bytes.size < PIECE_BYTES && offset >= part.encodedBytes)) break
+            if (offset > part.encodedBytes * 2 + PIECE_BYTES) throw MailException(MailErrorKind.Protocol)
         }
-        if (offset == 0L && part.encodedBytes > 0) throw MailException(MailErrorKind.Protocol)
+        // A file that is clearly too short was cut off, and must not pass for the whole one.
+        if ((offset == 0L && part.encodedBytes > 0) || offset < part.encodedBytes / 10 * 9) throw MailException(MailErrorKind.Protocol)
         decoder.finish()
     }
 
-    private fun fetchPiece(uid: Long, section: String, offset: Long): ByteArray {
+    /** Some bytes of a part. [isAll] is set when the server ignored the range and sent the whole part. */
+    private class Piece(val bytes: ByteArray, val isAll: Boolean)
+
+    private fun fetchPiece(uid: Long, section: String, offset: Long): Piece {
         for (line in command("UID FETCH $uid (UID BODY.PEEK[$section]<$offset.$PIECE_BYTES>)").untagged) {
             if (!line.text.contains("BODY[$section]", ignoreCase = true)) continue
             if (ImapWire.parseFetchMeta(line.text)?.uid != uid) continue
-            line.literals.firstOrNull()?.let { return it }
             // A short piece may come as a quoted string, and nothing at all as NIL.
-            val quoted = QUOTED_PIECE.find(line.text)?.groupValues?.get(1) ?: return ByteArray(0)
-            return quoted.replace(Regex("\\\\(.)"), "$1").toByteArray(Charsets.UTF_8)
+            val bytes = line.literals.firstOrNull()
+                ?: QUOTED_PIECE.find(line.text)?.groupValues?.get(1)?.replace(Regex("\\\\(.)"), "$1")?.toByteArray(Charsets.UTF_8)
+                ?: ByteArray(0)
+            // The answer says where the piece starts. Anything else would be put together wrongly.
+            val start = line.text.substringAfter("[$section]").let { PIECE_START.find(it)?.groupValues?.get(1)?.toLongOrNull() }
+            if (bytes.isNotEmpty() && (start ?: 0L) != offset) throw MailException(MailErrorKind.Protocol)
+            return Piece(bytes, isAll = start == null)
         }
         // The message is gone, or the server does not know this part.
         throw MailException(MailErrorKind.Protocol)
@@ -369,7 +386,8 @@ class ImapClient(
 
     /**
      * Appends [message] to [folder] with [flags]. Returns the new UID when the server sends
-     * APPENDUID (UIDPLUS), else null. The message is sent as one IMAP literal.
+     * APPENDUID (UIDPLUS), else null. The message is sent as one IMAP literal. The error is
+     * [MailErrorKind.NotStored] when the server does not take it.
      */
     fun append(folder: String, message: ByteArray, flags: String = "\\Seen"): Long? {
         if (message.size > MAX_APPEND_BYTES) throw MailException(MailErrorKind.TooLarge)
@@ -382,21 +400,23 @@ class ImapClient(
                 val line = readLogicalLine()
                 val text = line.text
                 if (text.startsWith("+")) {
-                    output.write(message)
-                    output.write(CRLF)
-                    output.flush()
+                    watchedWrite(tcp, output) {
+                        it.write(message)
+                        it.write(CRLF)
+                        it.flush()
+                    }
                     val usual = socket?.soTimeout ?: 0
                     if (message.size > 1_000_000) socket?.soTimeout = APPEND_TIMEOUT_MS
                     val response = readResponse(tag)
                     socket?.soTimeout = usual
-                    if (!response.status.equals("OK", ignoreCase = true)) throw MailException(MailErrorKind.Protocol)
+                    if (!response.status.equals("OK", ignoreCase = true)) throw MailException(MailErrorKind.NotStored)
                     uid = APPENDUID.find(response.text)?.groupValues?.get(1)?.toLongOrNull()
                     return@networkCall
                 }
                 if (text.startsWith("$tag ")) done = line
             }
             // The server refused before accepting the literal.
-            if (!done!!.text.startsWith("$tag OK", ignoreCase = true)) throw MailException(MailErrorKind.Protocol)
+            if (!done!!.text.startsWith("$tag OK", ignoreCase = true)) throw MailException(MailErrorKind.NotStored)
             uid = APPENDUID.find(done!!.text)?.groupValues?.get(1)?.toLongOrNull()
         }
         return uid
@@ -474,7 +494,7 @@ class ImapClient(
         val literalAt = mutableListOf<Int>()
         var totalLiterals = 0
         while (true) {
-            val line = readRawLine()
+            val line = readRawLine(partOfLong = text.take(LINE_START_CHARS).contains("BODYSTRUCTURE", ignoreCase = true))
             val literal = LITERAL.find(line)
             if (literal != null) {
                 text.append(line, 0, literal.range.first)
@@ -492,8 +512,11 @@ class ImapClient(
         return LogicalLine(text.toString(), literals, literalAt)
     }
 
-    /** Reads one CRLF- or LF-ended line. The line end is not included in the result. */
-    private fun readRawLine(): String {
+    /**
+     * Reads one CRLF- or LF-ended line. The line end is not included in the result. [partOfLong] is set
+     * when it goes on with an answer that may be long.
+     */
+    private fun readRawLine(partOfLong: Boolean = false): String {
         val bytes = java.io.ByteArrayOutputStream(128)
         var limit = MAX_LINE_BYTES
         while (true) {
@@ -505,9 +528,8 @@ class ImapClient(
             if (value == '\n'.code) break
             if (value != '\r'.code) {
                 if (bytes.size() >= limit) {
-                    // A SEARCH reply puts every UID on one line, so it alone may be longer.
-                    if (limit == MAX_SEARCH_LINE_BYTES || !isSearchLine(bytes)) throw MailException(MailErrorKind.Protocol)
-                    limit = MAX_SEARCH_LINE_BYTES
+                    if (limit == MAX_LONG_LINE_BYTES || !(partOfLong || mayBeLong(bytes))) throw MailException(MailErrorKind.Protocol)
+                    limit = MAX_LONG_LINE_BYTES
                 }
                 bytes.write(value)
             }
@@ -515,8 +537,11 @@ class ImapClient(
         return String(bytes.toByteArray(), Charsets.ISO_8859_1)
     }
 
-    private fun isSearchLine(bytes: java.io.ByteArrayOutputStream): Boolean =
-        String(bytes.toByteArray(), 0, 9, Charsets.ISO_8859_1).equals("* SEARCH ", ignoreCase = true)
+    /** A SEARCH reply has every UID on one line, and a BODYSTRUCTURE every part. Only those may be longer. */
+    private fun mayBeLong(bytes: java.io.ByteArrayOutputStream): Boolean {
+        val start = String(bytes.toByteArray(), 0, LINE_START_CHARS, Charsets.ISO_8859_1)
+        return start.startsWith("* SEARCH ", ignoreCase = true) || start.contains("BODYSTRUCTURE", ignoreCase = true)
+    }
 
     private fun readExactly(count: Int): ByteArray {
         val bytes = ByteArray(count)
@@ -542,11 +567,13 @@ class ImapClient(
 
     private companion object {
         const val MAX_LINE_BYTES = 64 * 1024
-        const val MAX_SEARCH_LINE_BYTES = 4 * 1024 * 1024
+        const val MAX_LONG_LINE_BYTES = 4 * 1024 * 1024
+        const val LINE_START_CHARS = 200
         const val MAX_RESPONSE_LINES = 10_000
         /** How much of a file is asked for at a time. */
         const val PIECE_BYTES = 1024 * 1024
         private val SECTION = Regex("[1-9]\\d{0,4}(\\.[1-9]\\d{0,4}){0,50}")
+        private val PIECE_START = Regex("^<(\\d{1,18})>")
         private val QUOTED_PIECE = Regex("BODY\\[[^]]*](?:<\\d+>)? \"((?:[^\"\\\\]|\\\\.)*)\"", RegexOption.IGNORE_CASE)
         const val MAX_LITERAL_BYTES = 10 * 1024 * 1024
         const val MAX_APPEND_BYTES = 26 * 1024 * 1024

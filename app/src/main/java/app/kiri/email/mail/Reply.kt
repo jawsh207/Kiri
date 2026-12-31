@@ -3,6 +3,7 @@ package app.kiri.email.mail
 import app.kiri.email.data.Account
 import app.kiri.email.data.ComposeSeed
 import app.kiri.email.data.Folder
+import app.kiri.email.data.ForwardSource
 import app.kiri.email.data.FullMessage
 import java.net.URI
 import java.net.URLDecoder
@@ -77,7 +78,8 @@ object Reply {
             if (message.attachments.isNotEmpty() && !withFiles) append("Files not included: ").append(message.attachments.joinToString(", ") { it.name }).append('\n')
             append('\n').append(message.bodyText.trimEnd().take(MAX_FORWARD_CHARS)).append('\n')
         }
-        return ComposeSeed(subject = subject, body = body, filesOf = summary.id.takeIf { withFiles && message.attachments.isNotEmpty() })
+        return ComposeSeed(subject = subject, body = body, filesOf = ForwardSource(summary.id, summary.accountId, summary.messageId).encode()
+            .takeIf { withFiles && message.attachments.isNotEmpty() })
     }
 }
 
@@ -87,12 +89,15 @@ object TextLinks {
     data class Link(val start: Int, val end: Int, val url: String)
 
     private const val MAX_LINKS = 500
+
+    /** How many places that look like a link are tried, so that odd text cannot take forever. */
+    private const val MAX_TRIED = 2_000
     private val PATTERN = Regex(
         "(?<![\\p{L}\\p{N}_@./-])(?:https?://[^\\s<>\"]{1,2000}|www\\.[^\\s<>\"]{1,2000}|[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63}){1,8})",
         RegexOption.IGNORE_CASE,
     )
 
-    fun find(text: String): List<Link> = PATTERN.findAll(text).mapNotNull { match ->
+    fun find(text: String): List<Link> = PATTERN.findAll(text).take(MAX_TRIED).mapNotNull { match ->
         val shown = trimEnd(match.value)
         val url = when {
             shown.startsWith("http", ignoreCase = true) && "://" in shown -> shown
@@ -105,11 +110,19 @@ object TextLinks {
     /** Leaves out the punctuation of the sentence around a link, but keeps brackets that belong to it. */
     private fun trimEnd(raw: String): String {
         var end = raw.length
+        // How many more brackets close than open, up to [end].
+        val extra = mutableMapOf(')' to 0, ']' to 0, '}' to 0)
+        for (char in raw) when (char) {
+            ')', ']', '}' -> extra[char] = extra.getValue(char) + 1
+            '(' -> extra[')'] = extra.getValue(')') - 1
+            '[' -> extra[']'] = extra.getValue(']') - 1
+            '{' -> extra['}'] = extra.getValue('}') - 1
+        }
         while (end > 0) {
             val last = raw[end - 1]
-            val open = when (last) { ')' -> '('; ']' -> '['; '}' -> '{'; else -> null }
-            val loose = if (open == null) last in ".,;:!?'*_" else raw.take(end).let { part -> part.count { it == last } > part.count { it == open } }
-            if (!loose) break
+            val count = extra[last]
+            if (if (count == null) last !in ".,;:!?'*_" else count <= 0) break
+            if (count != null) extra[last] = count - 1
             end--
         }
         return raw.substring(0, end)

@@ -126,6 +126,22 @@ data class MovedMail(val messageId: String, val from: Folder, val to: Folder, va
 /** A file added to a message that is being written. */
 data class DraftFile(val id: String, val info: Attachment)
 
+/**
+ * Where the files of a forward come from. The message can be moved before they are loaded, which gives it
+ * another [id], so its [messageId] is kept to find it again.
+ */
+data class ForwardSource(val id: String, val accountId: String, val messageId: String) {
+    fun encode(): String = "$id\n$accountId\n$messageId"
+
+    companion object {
+        /** Reads [encode] back. Builds before this one kept only the id. */
+        fun decode(text: String): ForwardSource {
+            val parts = text.split('\n')
+            return ForwardSource(parts[0], parts.getOrElse(1) { "" }, parts.getOrElse(2) { "" })
+        }
+    }
+}
+
 /** What the compose screen starts with. */
 data class ComposeSeed(
     val to: String = "",
@@ -140,7 +156,7 @@ data class ComposeSeed(
     val files: List<DraftFile> = emptyList(),
     /** The account it belongs to, or null for the one that is open. */
     val accountId: String? = null,
-    /** A forwarded message whose files still have to be added. Until then this cannot be sent. */
+    /** An encoded [ForwardSource] whose files still have to be added. Until then this cannot be sent. */
     val filesOf: String? = null,
     /** Why the last try to send this message failed, shown when it is opened for editing. */
     val sendError: MailErrorKind? = null,

@@ -1,5 +1,6 @@
 package app.kiri.email.mail
 
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import javax.net.ssl.SSLContext
@@ -41,6 +42,59 @@ open class TlsSockets(private val sslContext: () -> SSLContext) {
     fun connectTls(host: String, port: Int, onSocket: (Socket) -> Unit = {}): SSLSocket =
         upgrade(openTcp(host, port, onSocket), host, port)
 }
+
+/**
+ * Runs [write] with a stream to [out] that is watched. A read from a socket can time out, but a write
+ * cannot: when the network stalls it would wait for many minutes. So when nothing has moved for
+ * [limitMs], [tcp] is closed and the write fails. [tcp] must be the plain socket, because closing a TLS
+ * socket can itself wait for the write.
+ */
+internal fun watchedWrite(tcp: Socket?, out: OutputStream, limitMs: Long = STALL_LIMIT_MS, write: (OutputStream) -> Unit) {
+    val lock = Object()
+    var done = false
+    var movedAt = System.nanoTime()
+    val watcher = Thread {
+        synchronized(lock) {
+            while (!done) {
+                val left = limitMs - (System.nanoTime() - movedAt) / 1_000_000
+                if (left <= 0) {
+                    runCatching { tcp?.close() }
+                    return@Thread
+                }
+                lock.wait(left)
+            }
+        }
+    }
+    watcher.isDaemon = true
+    watcher.start()
+    try {
+        write(object : OutputStream() {
+            override fun write(value: Int) = write(byteArrayOf(value.toByte()), 0, 1)
+
+            override fun write(bytes: ByteArray, from: Int, count: Int) {
+                var at = from
+                val end = from + count
+                // In small steps, so that a slow connection still shows that it moves.
+                while (at < end) {
+                    val step = minOf(STALL_STEP_BYTES, end - at)
+                    out.write(bytes, at, step)
+                    at += step
+                    synchronized(lock) { movedAt = System.nanoTime() }
+                }
+            }
+
+            override fun flush() = out.flush()
+        })
+    } finally {
+        synchronized(lock) {
+            done = true
+            lock.notifyAll()
+        }
+    }
+}
+
+private const val STALL_LIMIT_MS = 60_000L
+private const val STALL_STEP_BYTES = 16 * 1024
 
 private val systemTls: SSLContext by lazy {
     SSLContext.getInstance("TLS").apply { init(null, null, null) }

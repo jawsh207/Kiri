@@ -45,6 +45,18 @@ enum class MailErrorKind {
 
     /** The mailbox is already one of the accounts in Kiri. */
     AlreadyAdded,
+
+    /** The mail server did not take a copy for one of its folders, for example because the mailbox is full. */
+    NotStored,
+
+    /** A file could not be written on this phone. */
+    PhoneStorage,
+
+    /** Files that the compose screen shows are not on this phone any more. */
+    FilesMissing,
+
+    /** The forwarded message is in none of the folders on the server. */
+    MessageGone,
 }
 
 class MailException(val kind: MailErrorKind) : Exception(kind.name)
@@ -67,6 +79,10 @@ fun mailErrorRes(error: Throwable): Int = when (error) {
         MailErrorKind.Sending -> R.string.error_sending
         MailErrorKind.FolderChanged -> R.string.error_folder_changed
         MailErrorKind.AlreadyAdded -> R.string.error_already_added
+        MailErrorKind.NotStored -> R.string.error_not_stored
+        MailErrorKind.PhoneStorage -> R.string.error_phone_storage
+        MailErrorKind.FilesMissing -> R.string.error_files_missing
+        MailErrorKind.MessageGone -> R.string.error_message_gone
     }
     else -> R.string.error_generic
 }

@@ -23,6 +23,8 @@ data class ParsedHeaders(
     val references: String,
     val dateMillis: Long?,
     val replyTo: String = "",
+    /** True for a draft just as Kiri uploaded it. See [OutgoingMail.COPY_HEADER]. */
+    val ownCopy: Boolean = false,
 )
 
 /** The cleaned content of a message. */
@@ -280,6 +282,7 @@ object MimeParser {
             references = cleanReferences(first("references")),
             dateMillis = date,
             replyTo = Addresses.formatList(parseAddressHeader(first("reply-to"))),
+            ownCopy = date != null && first(OutgoingMail.COPY_HEADER.lowercase(Locale.US)).toLongOrNull() == Math.floorDiv(date, 1000L),
         )
     }
 

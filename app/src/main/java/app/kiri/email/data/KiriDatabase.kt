@@ -35,6 +35,8 @@ data class IncomingHeader(
     val references: String,
     val sizeBytes: Long,
     val replyTo: String = "",
+    /** True for a draft just as Kiri uploaded it. */
+    val ownCopy: Boolean = false,
 )
 
 /** A sent message kept only on this phone (also appended to the server's Sent folder). */
@@ -280,8 +282,8 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             db.delete("accounts", "id = ?", arrayOf(accountId))
             db.delete(
                 "meta",
-                "key = ? OR key = ? OR key = ? OR key = ? OR key LIKE ? OR key LIKE ? OR key LIKE ? OR key LIKE ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ?",
-                arrayOf("label_$accountId", "baseline_$accountId", "highest_uid_$accountId", "seen_uid_$accountId", "depth_${accountId}_%", "older_${accountId}_%", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId", "draft_deletes_$accountId", "outbox_failed_$accountId", "unread_$accountId", "pinned_$accountId", "delimiter_$accountId", "smtp_size_$accountId"),
+                "key = ? OR key = ? OR key = ? OR key = ? OR key LIKE ? OR key LIKE ? OR key LIKE ? OR key LIKE ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key LIKE ?",
+                arrayOf("label_$accountId", "baseline_$accountId", "highest_uid_$accountId", "seen_uid_$accountId", "depth_${accountId}_%", "older_${accountId}_%", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId", "draft_deletes_$accountId", "outbox_failed_$accountId", "unread_$accountId", "pinned_$accountId", "delimiter_$accountId", "smtp_size_$accountId", "draft_waits_$accountId", "modseq_${accountId}_%"),
             )
             db.setTransactionSuccessful()
         } finally {
@@ -769,6 +771,16 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         db.rawQuery("SELECT data FROM file_parts WHERE file_id = ? AND part = CAST(? AS INTEGER)", arrayOf(id, part.toString())).use { cursor ->
             return if (cursor.moveToFirst()) cursor.getBlob(0) else null
         }
+    }
+
+    /** A received message with this Message-ID, best one that has its text. For one that was moved. */
+    @Synchronized
+    fun findMessage(accountId: String, messageId: String): String? {
+        db.rawQuery(
+            "SELECT id FROM messages WHERE account_id = ? AND message_id = ? COLLATE NOCASE AND uid IS NOT NULL AND folder != ? " +
+                "ORDER BY has_body DESC LIMIT 1",
+            arrayOf(accountId, messageId, Folder.Drafts.key),
+        ).use { cursor -> return if (cursor.moveToFirst()) cursor.getString(0) else null }
     }
 
     /** Removes files whose message was never saved, because Kiri was closed at that moment. */

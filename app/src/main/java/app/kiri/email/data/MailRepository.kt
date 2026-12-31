@@ -70,10 +70,23 @@ class MailRepository(
     private val sending: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val _changes = MutableStateFlow(0)
 
+    /** The draft on the compose screen, if any. A sync never removes it, or its files would go too. */
+    @Volatile
+    var openDraft: () -> String? = { null }
+
     /** Goes up when the Outbox changes or the background job syncs, so open screens can follow. */
     val changes: StateFlow<Int> = _changes.asStateFlow()
 
     private fun locks(accountId: String): AccountLocks = accountLocks.computeIfAbsent(accountId) { AccountLocks() }
+
+    /**
+     * Runs [block] with the folders of an account locked, and with [drafts] also its drafts. The drafts
+     * always come first: an upload can hold them for minutes, and must not hold up the folders with that.
+     */
+    private suspend fun <T> withFolders(accountId: String, drafts: Boolean = false, block: suspend () -> T): T {
+        val locks = locks(accountId)
+        return if (drafts) locks.drafts.withLock { locks.folders.withLock { block() } } else locks.folders.withLock { block() }
+    }
 
     /** Every account, in the order they were added. */
     suspend fun accounts(): List<Account> = withContext(Dispatchers.IO) { db.accounts() }
@@ -179,14 +192,12 @@ class MailRepository(
 
     /** Removes one account with its saved mail and password. The other accounts are not touched. */
     suspend fun removeAccount(accountId: String) = withContext(Dispatchers.IO) {
-        locks(accountId).folders.withLock {
-            locks(accountId).drafts.withLock {
-                // Delete the rows before the password, so a failed delete never leaves an
-                // account that can no longer open its mail.
-                db.deleteAccount(accountId)
-                secrets.removePassword(accountId)
-                journal.clear(accountId)
-            }
+        withFolders(accountId, drafts = true) {
+            // Delete the rows before the password, so a failed delete never leaves an
+            // account that can no longer open its mail.
+            db.deleteAccount(accountId)
+            secrets.removePassword(accountId)
+            journal.clear(accountId)
         }
         sessions.closeAll()
     }
@@ -327,33 +338,33 @@ class MailRepository(
 
     /** The background sync of the Inbox. Counts new mail for notifications. */
     suspend fun syncInbox(accountId: String): SyncOutcome = ImapSessions.cancellable {
-        locks(accountId).folders.withLock {
+        withFolders(accountId) {
             val outcome = syncFolderInternal(accountId, Folder.Inbox)
             _changes.update { it + 1 }
-            syncDraftCopies(accountId)
             outcome
         }
     }
 
-    /** Syncs one folder with the server. A missing server folder is empty, not an error. */
+    /** Syncs one folder with the server. A missing server folder is empty, not an error. [syncDrafts] is to follow. */
     suspend fun syncFolder(accountId: String, folder: Folder): Unit = ImapSessions.cancellable {
         if (folder == Folder.Outbox) return@cancellable
-        locks(accountId).folders.withLock {
+        // An upload must not end halfway through a sync of Drafts, or it looks like another app's draft.
+        withFolders(accountId, drafts = folder == Folder.Drafts) {
             if (folder == Folder.Starred) {
                 syncStarred(accountId)
-                return@withLock
+                return@withFolders
             }
-            if (folder == Folder.Drafts) locks(accountId).drafts.withLock { processPendingDraftDeletesLocked(accountId) }
+            if (folder == Folder.Drafts) processPendingDraftDeletesLocked(accountId)
             syncFolderInternal(accountId, folder)
             // Kiri is open and shows this mail, so a later notification does not count it again.
             if (folder == Folder.Inbox) markInboxSeen(accountId)
-            syncDraftCopies(accountId)
         }
     }
 
     private fun highestKey(accountId: String): String = "highest_uid_$accountId"
     private fun seenKey(accountId: String): String = "seen_uid_$accountId"
     private fun depthKey(accountId: String, folder: Folder): String = "depth_${accountId}_${folder.key}"
+    private fun modSeqKey(accountId: String, folder: Folder): String = "modseq_${accountId}_${folder.key}"
     private fun olderKey(accountId: String, folder: Folder): String = "older_${accountId}_${folder.key}"
 
     private fun markInboxSeen(accountId: String) {
@@ -425,15 +436,28 @@ class MailRepository(
                 val noted = MailFlag.entries.flatMap { flag -> listOf(true, false).flatMap { db.pendingFlagUids(account.id, folder, flag, it) } }.toSet()
                 val starredSet = starred.toHashSet()
                 val old = cached.keys.filter { first != null && it < first && it !in starredSet && it !in noted }.toSet()
-                val flags = imap.fetchFlags(cached.keys - old)
+                val checked = cached.keys - old
+                // A server that counts its changes is asked only for those since the last sync.
+                val since = db.meta(modSeqKey(account.id, folder))?.toLongOrNull()?.takeIf { !replaced }
+                val newest = info.highestModSeq
+                val counted = since != null && newest != null && newest >= since
+                val flags = when {
+                    !counted -> imap.fetchFlags(checked)
+                    newest == since -> emptyMap()
+                    else -> imap.fetchFlags(checked, changedSince = since)
+                }
+                // Such an answer does not say what is gone, so that is asked apart.
+                val present = if (counted) imap.existingUids(checked.filter { it !in keepSet }) else flags.keys
                 if (db.account(account.id) == null) return@use SyncOutcome(0)
-                val stale = cached.keys.filter { it in old || (it !in keepSet && it !in flags) }
+                val stale = cached.keys.filter { it in old || (it !in keepSet && it !in present) }
                 db.batch {
                     if (stale.isNotEmpty()) db.deleteFolderUids(account.id, folder, stale)
                     // Sent mail always counts as read, whatever the server says.
                     if (folder != Folder.Sent) applyFlags(account.id, folder, MailFlag.Read, flags)
                     applyFlags(account.id, folder, MailFlag.Starred, flags)
                     db.setMeta(olderKey(account.id, folder), if (info.exists > keep.size) "1" else "0")
+                    // The number from before the flags were read, so a change since then is seen next time.
+                    if (newest == null) db.removeMeta(modSeqKey(account.id, folder)) else db.setMeta(modSeqKey(account.id, folder), newest.toString())
                 }
                 // The headers of a message never change, so only new mail is fetched. Drafts are few,
                 // and all of them are needed to tell Kiri's own copies from those of other apps.
@@ -444,12 +468,14 @@ class MailRepository(
                 db.upsertHeaders(rows)
                 if (folder == Folder.Sent) db.deleteLocalSentCopies(account.id)
 
+                // Older mail that the user loaded is fetched when it is opened, not all of it ahead.
+                val offline = keep.takeLast(TRACKED_MESSAGES).toHashSet() + starredSet
                 val chosen = mutableListOf<Long>()
                 var planned = 0L
                 for ((uid, bytes) in db.withoutBody(account.id, folder)) {
                     if (chosen.size >= PREFETCH_MAX_MESSAGES) break
                     val size = if (bytes > 0) bytes else PREFETCH_MAX_BYTES
-                    if (uid !in wantedSet || size > PREFETCH_MAX_BYTES || planned + size > PREFETCH_TOTAL_BYTES) continue
+                    if (uid !in wantedSet || uid !in offline || size > PREFETCH_MAX_BYTES || planned + size > PREFETCH_TOTAL_BYTES) continue
                     chosen += uid
                     planned += size
                 }
@@ -501,14 +527,15 @@ class MailRepository(
             val messageId = row.messageId.takeIf { it.isNotBlank() }?.lowercase(Locale.ROOT)
             val same = messageId?.let { byMessageId[it] }
             // Without a known UID, the Message-ID is all that links an upload to its draft.
-            val mine = byUid[row.uid] ?: same?.takeIf { it.serverUid == null && row.uid !in listed }
+            // Another one that is just as Kiri uploads them is left from an upload that broke off.
+            val mine = byUid[row.uid] ?: same?.takeIf { row.ownCopy || (it.serverUid == null && row.uid !in listed) }
             when {
                 mine != null -> {
                     own.getOrPut(mine.id) { mutableListOf() } += row.uid
                     hidden += row.uid
                 }
                 // About to be removed from the server. What another app wrote was listed before.
-                messageId != null && messageId in waiting && row.uid !in listed -> hidden += row.uid
+                messageId != null && messageId in waiting && (row.ownCopy || row.uid !in listed) -> hidden += row.uid
                 else -> {
                     if (same != null) replaced += same.id
                     rows += row
@@ -524,6 +551,8 @@ class MailRepository(
                 uid == null -> db.updateDraftLink(accountId, draft.id, draft.dateMillis, false, null, null)
                 uid in own[draft.id].orEmpty() -> Unit
                 imap.existingUids(listOf(uid)).isNotEmpty() -> Unit
+                // On screen now. It stays until it is closed, with its files.
+                draft.id == openDraft() -> Unit
                 // Changed, sent or deleted on another device: the copy here is out of date.
                 draft.id in replaced || imap.searchHeader("Message-ID", draft.messageId).isEmpty() -> db.deleteUnchangedDraft(accountId, draft)
             }
@@ -554,6 +583,7 @@ class MailRepository(
             references = parsed.references,
             sizeBytes = header.sizeBytes,
             replyTo = parsed.replyTo,
+            ownCopy = parsed.ownCopy,
         )
     }
 
@@ -603,7 +633,7 @@ class MailRepository(
     suspend fun openMessage(messageId: String): FullMessage? = ImapSessions.cancellable {
         var summary = db.summary(messageId) ?: return@cancellable null
         if (!summary.hasBody && !summary.folder.isLocalOnly && summary.uid != null) {
-            if (summary.sizeBytes > MAX_BODY_BYTES) storeBigBody(summary) else storeBodies(summary.accountId, summary.folder, listOf(fetchBody(summary)))
+            loadBody(summary)
             summary = db.summary(messageId) ?: return@cancellable null
             if (!summary.hasBody) throw MailException(MailErrorKind.Protocol)
         }
@@ -613,6 +643,9 @@ class MailRepository(
         }
         db.fullMessage(messageId)?.copy(summary = summary)
     }
+
+    private fun loadBody(summary: MessageSummary) =
+        if (summary.sizeBytes > MAX_BODY_BYTES) storeBigBody(summary) else storeBodies(summary.accountId, summary.folder, listOf(fetchBody(summary)))
 
     /** Downloads one whole message from its server folder, within the size limit. */
     private fun fetchBody(summary: MessageSummary): FetchedBody {
@@ -624,14 +657,20 @@ class MailRepository(
 
     /**
      * Loads what is shown of a message that is too big to load whole: its start, which holds the text
-     * in nearly all mail, and the server's list of its files.
+     * in nearly all mail, and the server's list of its files. Without that list the text is still shown.
      */
     private fun storeBigBody(summary: MessageSummary) {
-        val (body, files) = withMessage(summary) { imap, uid ->
-            val start = imap.fetchStart(uid, BODY_START_BYTES) ?: throw MailException(MailErrorKind.Protocol)
-            start to imap.fetchFiles(uid)
+        var start: FetchedBody? = null
+        val files = try {
+            withMessage(summary) { imap, uid ->
+                start = imap.fetchStart(uid, BODY_START_BYTES) ?: throw MailException(MailErrorKind.Protocol)
+                imap.fetchFiles(uid)
+            }
+        } catch (error: MailException) {
+            if (start == null || error.kind !in setOf(MailErrorKind.Protocol, MailErrorKind.TooLarge)) throw error
+            null
         }
-        storeBodies(summary.accountId, summary.folder, listOf(body), files?.map { it.info })
+        storeBodies(summary.accountId, summary.folder, listOfNotNull(start), files?.map { it.info })
     }
 
     /**
@@ -707,12 +746,56 @@ class MailRepository(
         if (limit == null || db.account(accountId) == null) db.removeMeta(sizeLimitKey(accountId)) else db.setMeta(sizeLimitKey(accountId), limit.toString())
     }
 
-    /** Copies all files of the message [messageId] to the draft [draftId], with one download. At most [room] bytes. */
-    suspend fun copyFiles(messageId: String, draftId: String, room: Long): List<DraftFile> = ImapSessions.cancellable {
-        val message = db.fullMessage(messageId) ?: throw MailException(MailErrorKind.Protocol)
-        // All of them or none, so that no file is missing without notice.
-        val files = when {
-            message.summary.uid == null -> db.draftFiles(messageId).map { it.info to wholeFile(it) }
+    /** Copies all files of a forwarded message to the draft [draftId], with one download. At most [room] bytes. */
+    suspend fun copyFiles(from: ForwardSource, draftId: String, room: Long): List<DraftFile> = ImapSessions.cancellable {
+        val here = if (db.summary(from.id) != null) from.id else from.messageId.takeIf { it.isNotBlank() }?.let { db.findMessage(from.accountId, it) }
+        val files = try {
+            here?.let { filesOf(it, room) }
+        } catch (error: MailException) {
+            // What the phone knows can be out of date. Then the message is looked for on the server.
+            if (from.messageId.isBlank() || error.kind !in setOf(MailErrorKind.Protocol, MailErrorKind.FolderChanged)) throw error
+            null
+        } ?: filesOf(findOnServer(from), room)
+        val before = db.draftFiles(draftId)
+        val total = files.sumOf { it.second.size.toLong() } + before.sumOf { it.info.sizeBytes }
+        if (files.size + before.size > Attachments.MAX_FILES || total > room) {
+            throw MailException(MailErrorKind.TooLargeToSend)
+        }
+        db.addForwarded(draftId, files)
+    }
+
+    /** Looks through the folders for a message that was moved, saves its header and returns its new id. */
+    private fun findOnServer(from: ForwardSource): String {
+        if (from.messageId.isBlank()) throw MailException(MailErrorKind.MessageGone)
+        val account = db.account(from.accountId) ?: throw MailException(MailErrorKind.MessageGone)
+        val password = secrets.getPassword(account.id) ?: throw MailException(MailErrorKind.Auth)
+        val usual = listOf(Folder.Archive, Folder.Trash, Folder.Inbox, Folder.Sent)
+        val folders = (usual + storedFolders(account.id)).distinct().filter { it != Folder.Drafts && !it.isLocalOnly }.take(MAX_COUNTED_FOLDERS)
+        return networkCall {
+            sessions.use(account, password) { imap ->
+                for (folder in folders) {
+                    val path = cachedPath(account.id, folder) ?: continue
+                    val info = imap.selectOrNull(path) ?: continue
+                    val key = validityKey(account.id, folder)
+                    val saved = db.meta(key)?.toLongOrNull() ?: 0L
+                    if (saved != 0L && info.uidValidity != 0L && saved != info.uidValidity) continue
+                    val uid = newestCopy(imap, from.messageId) ?: continue
+                    val header = imap.fetchHeaders(listOf(uid)).firstOrNull { it.uid == uid } ?: continue
+                    if (saved == 0L && info.uidValidity != 0L) db.setMeta(key, info.uidValidity.toString())
+                    db.upsertHeaders(listOf(incomingHeader(account.id, folder, header)))
+                    return@use messageId(account.id, folder, uid)
+                }
+                throw MailException(MailErrorKind.MessageGone)
+            }
+        }
+    }
+
+    /** All files of a message, or an error, so that no file is missing without notice. */
+    private fun filesOf(id: String, room: Long): List<Pair<Attachment, ByteArray>> {
+        db.summary(id)?.takeIf { !it.hasBody && it.uid != null }?.let { loadBody(it) }
+        val message = db.fullMessage(id) ?: throw MailException(MailErrorKind.Protocol)
+        return when {
+            message.summary.uid == null -> db.draftFiles(id).map { it.info to wholeFile(it) }
             message.summary.sizeBytes > MAX_BODY_BYTES -> {
                 val loaded = mutableListOf<Pair<Attachment, ByteArray>>()
                 var left = room
@@ -735,12 +818,6 @@ class MailRepository(
                 }
             }
         }
-        val before = db.draftFiles(draftId)
-        val total = files.sumOf { it.second.size.toLong() } + before.sumOf { it.info.sizeBytes }
-        if (files.size + before.size > Attachments.MAX_FILES || total > room) {
-            throw MailException(MailErrorKind.TooLargeToSend)
-        }
-        db.addForwarded(draftId, files)
     }
 
     /**
@@ -818,65 +895,64 @@ class MailRepository(
      * what [undoMoves] needs.
      */
     suspend fun deleteMessages(accountId: String, ids: List<String>, allowPermanent: Boolean): List<MovedMail> = withContext(Dispatchers.IO) {
-        locks(accountId).folders.withLock {
-            locks(accountId).drafts.withLock {
-                val summaries = savedMail(accountId, ids)
-                val trashPath = cachedPath(accountId, Folder.Trash)
-                val server = summaries.filter { it.uid != null && !it.folder.isLocalOnly }
-                val sentHere = summaries.filter {
-                    it.uid == null && it.folder == Folder.Sent && it.messageId.isNotBlank() &&
-                        !cachedPath(accountId, Folder.Sent).isNullOrBlank()
-                }
-                if (!allowPermanent && (server + sentHere).any { it.folder == Folder.Trash || trashPath.isNullOrBlank() }) {
-                    throw MailException(MailErrorKind.FolderChanged)
-                }
-                val localDraftRecords = summaries.filter { it.uid == null && it.folder == Folder.Drafts }
-                    .mapNotNull { db.localDraft(accountId, it.id) }
-                val draftKeys = localDraftRecords.map { it.messageId }.filter { it.isNotBlank() }.distinct()
-                if (draftKeys.isNotEmpty()) queueDraftDeletes(accountId, draftKeys)
-                val local = summaries.filter { it.uid == null && it !in sentHere }
-                val queued = local.filter { it.folder == Folder.Outbox }.map { it.id }
-                val claimed = queued.filterTo(mutableSetOf()) { sending.add(it) }
-                try {
-                    // A message on its way cannot be called back, so it must not look deleted.
-                    if (claimed.size < queued.size) throw MailException(MailErrorKind.Sending)
-                    if (local.isNotEmpty()) db.deleteMessages(accountId, local.map { it.id })
-                } finally {
-                    sending.removeAll(claimed)
-                    if (queued.isNotEmpty()) outboxChanged()
-                }
-                if (draftKeys.isNotEmpty() && removeServerDrafts(accountId, draftKeys)) {
-                    removePendingDraftDeletes(accountId, draftKeys)
-                }
-                if (server.isEmpty() && sentHere.isEmpty()) return@withLock emptyList()
-                val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
-                val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
-                networkCall {
-                    sessions.use(account, password) { imap ->
-                        for ((folder, rows) in server.groupBy { it.folder }) {
-                            selectForAction(imap, accountId, folder)
-                            val uids = rows.mapNotNull { it.uid }
-                            if (folder == Folder.Trash || trashPath.isNullOrBlank()) {
-                                imap.deletePermanently(uids)
-                            } else {
-                                imap.move(uids, trashPath)
-                            }
+        val hasDrafts = savedMail(accountId, ids).any { it.folder == Folder.Drafts }
+        withFolders(accountId, drafts = hasDrafts) {
+            val summaries = savedMail(accountId, ids)
+            val trashPath = cachedPath(accountId, Folder.Trash)
+            val server = summaries.filter { it.uid != null && !it.folder.isLocalOnly }
+            val sentHere = summaries.filter {
+                it.uid == null && it.folder == Folder.Sent && it.messageId.isNotBlank() &&
+                    !cachedPath(accountId, Folder.Sent).isNullOrBlank()
+            }
+            if (!allowPermanent && (server + sentHere).any { it.folder == Folder.Trash || trashPath.isNullOrBlank() }) {
+                throw MailException(MailErrorKind.FolderChanged)
+            }
+            val localDraftRecords = summaries.filter { it.uid == null && it.folder == Folder.Drafts }
+                .mapNotNull { db.localDraft(accountId, it.id) }
+            val draftKeys = localDraftRecords.map { it.messageId }.filter { it.isNotBlank() }.distinct()
+            if (draftKeys.isNotEmpty()) queueDraftDeletes(accountId, draftKeys)
+            val local = summaries.filter { it.uid == null && it !in sentHere }
+            val queued = local.filter { it.folder == Folder.Outbox }.map { it.id }
+            val claimed = queued.filterTo(mutableSetOf()) { sending.add(it) }
+            try {
+                // A message on its way cannot be called back, so it must not look deleted.
+                if (claimed.size < queued.size) throw MailException(MailErrorKind.Sending)
+                if (local.isNotEmpty()) db.deleteMessages(accountId, local.map { it.id })
+            } finally {
+                sending.removeAll(claimed)
+                if (queued.isNotEmpty()) outboxChanged()
+            }
+            if (draftKeys.isNotEmpty() && removeServerDrafts(accountId, draftKeys)) {
+                removePendingDraftDeletes(accountId, draftKeys)
+            }
+            if (server.isEmpty() && sentHere.isEmpty()) return@withFolders emptyList()
+            val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
+            val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
+            networkCall {
+                sessions.use(account, password) { imap ->
+                    for ((folder, rows) in server.groupBy { it.folder }) {
+                        selectForAction(imap, accountId, folder)
+                        val uids = rows.mapNotNull { it.uid }
+                        if (folder == Folder.Trash || trashPath.isNullOrBlank()) {
+                            imap.deletePermanently(uids)
+                        } else {
+                            imap.move(uids, trashPath)
                         }
-                        if (sentHere.isNotEmpty()) {
-                            selectForAction(imap, accountId, Folder.Sent)
-                            val uids = sentHere.flatMap { imap.searchHeader("Message-ID", it.messageId) }.distinct()
-                            when {
-                                uids.isEmpty() -> Unit
-                                trashPath.isNullOrBlank() -> imap.deletePermanently(uids)
-                                else -> imap.move(uids, trashPath)
-                            }
+                    }
+                    if (sentHere.isNotEmpty()) {
+                        selectForAction(imap, accountId, Folder.Sent)
+                        val uids = sentHere.flatMap { imap.searchHeader("Message-ID", it.messageId) }.distinct()
+                        when {
+                            uids.isEmpty() -> Unit
+                            trashPath.isNullOrBlank() -> imap.deletePermanently(uids)
+                            else -> imap.move(uids, trashPath)
                         }
                     }
                 }
-                val moved = if (trashPath.isNullOrBlank()) emptyList() else movedMail(server.filter { it.folder != Folder.Trash }, Folder.Trash)
-                db.deleteMessages(accountId, (server + sentHere).map { it.id })
-                moved
             }
+            val moved = if (trashPath.isNullOrBlank()) emptyList() else movedMail(server.filter { it.folder != Folder.Trash }, Folder.Trash)
+            db.deleteMessages(accountId, (server + sentHere).map { it.id })
+            moved
         }
     }
 
@@ -985,6 +1061,8 @@ class MailRepository(
         // The compose screen says this first. Nothing may go out with files missing.
         check(seed.filesOf == null) { "Files missing" }
         saveDraft(accountId, draftId, seed)
+        val stored = db.draftFiles(draftId).map { it.id }.toSet()
+        if (seed.files.any { it.id !in stored }) throw MailException(MailErrorKind.FilesMissing)
         val messageId = db.localDraft(accountId, draftId)?.messageId
         // The move comes first: a removed server copy would otherwise look like a deleted draft.
         if (!db.moveLocalDraft(accountId, draftId, Folder.Drafts, Folder.Outbox, System.currentTimeMillis())) {
@@ -1033,6 +1111,16 @@ class MailRepository(
             finishSends(accountId)
             var sent = 0
             var failed: MailErrorKind? = null
+            // Kiri was stopped while it waited for the answer to these, so they may have arrived.
+            for (record in journal.unanswered(accountId)) {
+                val queuedAt = db.localDraft(accountId, record.draftId, Folder.Outbox)?.dateMillis
+                if (queuedAt == record.dateMillis && record.draftId !in readFailures(accountId)) {
+                    setFailure(accountId, record.draftId, MailErrorKind.Unconfirmed)
+                    failed = MailErrorKind.Unconfirmed
+                    outboxChanged()
+                }
+                journal.removeUnanswered(record)
+            }
             for (id in db.outboxIds(accountId)) {
                 currentCoroutineContext().ensureActive()
                 if (id in readFailures(accountId) || !sending.add(id)) continue
@@ -1049,6 +1137,7 @@ class MailRepository(
                     if (!OutboxRules.keepsWaiting(kind, queuedAt, System.currentTimeMillis())) {
                         setFailure(accountId, id, kind)
                         failed = kind
+                        journal.unanswered(accountId).filter { it.draftId == id }.forEach { journal.removeUnanswered(it) }
                     }
                 } finally {
                     sending.remove(id)
@@ -1090,8 +1179,21 @@ class MailRepository(
             SmtpClient(account, password, sockets).use { smtp ->
                 smtp.connect()
                 runCatching { noteSizeLimit(accountId, smtp.sizeLimit) }
-                smtp.sendMessage(built.bytes, account.email, Addresses.plainList(draft.to + draft.cc + draft.bcc)) {
-                    runCatching { journal.add(SentRecord(accountId, id, token, message.dateMillis)) }
+                val record = SentRecord(accountId, id, token, message.dateMillis)
+                try {
+                    smtp.sendMessage(
+                        built.bytes,
+                        account.email,
+                        Addresses.plainList(draft.to + draft.cc + draft.bcc),
+                        onLastStep = { runCatching { journal.addUnanswered(record) } },
+                    ) {
+                        runCatching { journal.add(record) }
+                        runCatching { journal.removeUnanswered(record) }
+                    }
+                } catch (error: MailException) {
+                    // The server said no, so it does not have the message.
+                    if (error.kind != MailErrorKind.Unconfirmed) runCatching { journal.removeUnanswered(record) }
+                    throw error
                 }
             }
         }
@@ -1180,16 +1282,54 @@ class MailRepository(
 
     /** Removes the server copies of drafts that were sent or deleted on this phone. */
     suspend fun flushDraftDeletes(accountId: String) = withContext(Dispatchers.IO) {
-        locks(accountId).folders.withLock { locks(accountId).drafts.withLock { processPendingDraftDeletesLocked(accountId) } }
+        locks(accountId).drafts.withLock { processPendingDraftDeletesLocked(accountId) }
     }
 
     /**
      * Uploads a dirty local draft to the server Drafts folder. The new copy is appended before
      * old copies with the same Message-ID are removed, so a failed upload keeps the old copy.
-     * A missing Drafts folder or a network error leaves the draft dirty for a later retry.
+     * A missing Drafts folder or a network error leaves the draft dirty for a later retry by [syncDrafts].
      */
     suspend fun uploadDraft(accountId: String, draftId: String): Unit = ImapSessions.cancellable {
-        locks(accountId).folders.withLock { locks(accountId).drafts.withLock { uploadDraftLocked(accountId, draftId) } }
+        locks(accountId).drafts.withLock { tryUpload(accountId, draftId) }
+    }
+
+    /** Uploads one draft and notes how long to wait before the next try when that fails. */
+    private suspend fun tryUpload(accountId: String, draftId: String) {
+        val draft = db.localDraft(accountId, draftId) ?: return
+        try {
+            uploadDraftLocked(accountId, draftId)
+            noteWait(accountId, draftId, null)
+        } catch (error: Exception) {
+            // Stopped by the user or by a lock, which says nothing about the server.
+            currentCoroutineContext().ensureActive()
+            val refused = (error as? MailException)?.kind in setOf(MailErrorKind.NotStored, MailErrorKind.TooLarge)
+            runCatching {
+                val before = draftWaits(accountId)[draftId]
+                noteWait(accountId, draftId, DraftRules.after(before, draft.dateMillis, refused, draft.seed.files.isNotEmpty(), System.currentTimeMillis()))
+            }
+            throw error
+        }
+    }
+
+    private fun waitsKey(accountId: String): String = "draft_waits_$accountId"
+
+    private fun draftWaits(accountId: String): Map<String, DraftWait> = DraftRules.decode(db.meta(waitsKey(accountId)).orEmpty())
+
+    /** Only with the drafts locked. */
+    private fun noteWait(accountId: String, draftId: String, wait: DraftWait?) {
+        val before = draftWaits(accountId)
+        if (wait == null && draftId !in before) return
+        val here = db.localDrafts(accountId).map { it.id }.toSet()
+        val all = (if (wait == null) before - draftId else before + (draftId to wait)).filterKeys { it in here }
+        if (all.isEmpty() || db.account(accountId) == null) db.removeMeta(waitsKey(accountId)) else db.setMeta(waitsKey(accountId), DraftRules.encode(all))
+    }
+
+    /** Drafts that are only on this phone because the mail server did not take them. */
+    suspend fun refusedDrafts(accountId: String): Set<String> = withContext(Dispatchers.IO) {
+        val waits = draftWaits(accountId).filterValues { it.refused }
+        if (waits.isEmpty()) emptySet()
+        else db.localDrafts(accountId).filter { it.dirty && waits[it.id]?.dateMillis == it.dateMillis }.map { it.id }.toSet()
     }
 
     private fun uploadDraftLocked(accountId: String, draftId: String) {
@@ -1204,6 +1344,9 @@ class MailRepository(
             sessions.use(account, password) { imap ->
                 if (imap.selectOrNull(path) == null) return@use null
                 val existing = imap.searchHeader("Message-ID", draft.messageId).toSet()
+                // Left from an upload that broke off before Kiri got the number of the copy.
+                val leftovers = if ((existing - setOfNotNull(draft.serverUid)).isEmpty()) emptySet()
+                else imap.fetchHeaders(existing.sorted()).filter { MimeParser.parseHeaders(it.headerBytes).ownCopy }.map { it.uid }.toSet()
                 val appended = imap.append(path, built.bytes, "\\Draft \\Seen")
                 val uid = appended ?: imap.searchHeader("Message-ID", draft.messageId).firstOrNull { it !in existing }
                 if (uid == null) return@use null
@@ -1212,7 +1355,7 @@ class MailRepository(
                 // Only the copy that Kiri uploaded before is replaced. One with another number was
                 // written by another mail app. When the number is not known, listed drafts are not Kiri's.
                 val listed = db.listedDraftUids(accountId, draft.messageId)
-                val old = existing.filter { it != uid && if (draft.serverUid != null) it == draft.serverUid else it !in listed }
+                val old = existing.filter { it != uid && (it in leftovers || if (draft.serverUid != null) it == draft.serverUid else it !in listed) }
                 if (old.isNotEmpty()) imap.deletePermanently(old)
                 uid
             }
@@ -1297,13 +1440,18 @@ class MailRepository(
         }
     }
 
-    /** Retries queued draft deletions, then uploads dirty local drafts. */
-    private suspend fun syncDraftCopies(accountId: String) {
+    /**
+     * Retries queued draft deletions, then uploads changed local drafts. It follows a sync, but apart from
+     * it: a draft with files can take minutes, and the synced mail and other folders do not wait for that.
+     */
+    suspend fun syncDrafts(accountId: String): Unit = ImapSessions.cancellable {
         locks(accountId).drafts.withLock {
             processPendingDraftDeletesLocked(accountId)
+            val waits = draftWaits(accountId)
             for (draft in db.localDrafts(accountId).filter { it.dirty }) {
+                if (DraftRules.mustWait(waits[draft.id], draft.dateMillis, System.currentTimeMillis())) continue
                 try {
-                    uploadDraftLocked(accountId, draft.id)
+                    tryUpload(accountId, draft.id)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {

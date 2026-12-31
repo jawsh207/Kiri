@@ -17,9 +17,25 @@ Fixes:
 - A sent message is noted as sent as soon as the server has it.
 - Web and email addresses in plain-text mail can be tapped.
 - Signing out, updating a password and locking no longer wait for a slow server.
+- A message is never sent without its files. A sync no longer removes a draft that is open in Compose, and
+  Send stops when a file is not on the phone any more.
+- When Android stops Kiri while the mail server confirms a message, the message is marked **Not sent**
+  with a note that it may have arrived. It is not sent again by itself.
+- Sending stops after a minute in which nothing moves, so one stuck connection does not hold up the Outbox.
+- A file that arrives incomplete is not saved as if it were whole, and a full phone is no longer reported as
+  a network problem.
+- An upload of a draft that broke off no longer leaves a second draft.
+- A forward finds the files of the original also when that was moved meanwhile.
+- Changing **From** says at once when the files are too large for the other account.
+- A message that crashes the web view twice is shown as plain text.
 
 Faster and lighter:
 
+- Uploading a draft with files no longer holds up new mail, archiving, moving and deleting.
+- A draft that the mail server does not take is marked **Only on this phone** and tried again after a day or
+  when it changes, not at every sync.
+- With mail servers that support it, a sync asks only for read marks and stars that changed.
+- Text is loaded ahead for the newest 200 messages of a folder. Older ones load when you open them.
 - A sync fetches headers only for new mail, and connections are shared for a minute.
 - While you write, the server's copy of a draft is updated less often.
 - Mail that is no longer among the newest leaves the phone, unless it is starred.

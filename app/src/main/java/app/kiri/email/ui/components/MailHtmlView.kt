@@ -34,7 +34,8 @@ import javax.net.ssl.HttpsURLConnection
  * images. JavaScript, file access, cookies and storage are off. Every network request is
  * blocked; only https images on the message's image list load, and only after the user taps
  * Show remote images. Allowed images are fetched by the app with redirect, type and size
- * checks. Links go through [onOpenLink].
+ * checks. Links go through [onOpenLink]. [onFailed] runs when the message keeps crashing the WebView, so
+ * that it can be shown in another way.
  */
 @Composable
 fun MailHtmlView(
@@ -42,10 +43,13 @@ fun MailHtmlView(
     imagesAllowed: Boolean,
     imageUrls: Set<String>,
     onOpenLink: (String) -> Unit,
+    onFailed: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val latestOnOpenLink = rememberUpdatedState(onOpenLink)
-    // If the WebView renderer dies, make a fresh view instead of leaving a dead one on screen.
+    val latestOnFailed = rememberUpdatedState(onFailed)
+    // If the WebView renderer dies, make a fresh view instead of leaving a dead one on screen. Once:
+    // Android can stop it to free memory, but a second time it is the message.
     var generation by remember { mutableIntStateOf(0) }
     key(generation) {
         AndroidView(
@@ -53,7 +57,7 @@ fun MailHtmlView(
             factory = { context ->
                 MailWebView(context).apply {
                     onLink = { url -> latestOnOpenLink.value(url) }
-                    onRendererGone = { generation++ }
+                    onRendererGone = { if (generation == 0) generation++ else latestOnFailed.value() }
                 }
             },
             onRelease = { it.destroy() },

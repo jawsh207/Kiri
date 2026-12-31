@@ -581,6 +581,7 @@ private fun MessageTab(
         syncing = ui.syncing,
         query = ui.query,
         outbox = ui.outbox,
+        refusedDrafts = ui.refusedDrafts,
         error = ui.accountSettings.lastSyncError,
         showError = !ui.searchActive,
         selectedIds = selectedIds,
@@ -649,6 +650,7 @@ private fun MessagePage(
     syncing: Boolean,
     query: String,
     outbox: OutboxStatus,
+    refusedDrafts: Set<String>,
     error: String?,
     showError: Boolean,
     selectedIds: Set<String>,
@@ -720,6 +722,8 @@ private fun MessagePage(
                                     else -> R.string.waiting
                                 },
                             )
+                        } else if (message.id in refusedDrafts) {
+                            stringResource(R.string.draft_only_here)
                         } else {
                             null
                         },

@@ -222,6 +222,21 @@ class FakeImapServer(
     val structures = java.util.concurrent.ConcurrentHashMap<Long, String>()
     val sections = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
 
+    /** The number of the newest change. With it the server counts changes (CONDSTORE). */
+    @Volatile var modSeq: Long? = null
+
+    /** The number of the last change of a message. One without a number never changed. */
+    val changedAt = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
+    /** Answers an upload with NO after it has the whole message, as a full mailbox does. */
+    @Volatile var refuseAppend: Boolean = false
+
+    /** Stores an uploaded message and then hangs up without an answer. */
+    @Volatile var dropAfterAppend: Boolean = false
+
+    /** Sends the whole part, whatever range was asked for. */
+    @Volatile var ignoreRange: Boolean = false
+
     /** Keeps appended messages in [messages], under UIDs that go up from here. */
     @Volatile var storeAppendedFrom: Long? = null
     private val sessionCount = java.util.concurrent.atomic.AtomicInteger()
@@ -275,6 +290,7 @@ class FakeImapServer(
                         val extras = buildList {
                             if (moveCapable) add("MOVE")
                             if (uidPlus) add("UIDPLUS")
+                            if (modSeq != null) add("CONDSTORE")
                             if (extendedList) add("SPECIAL-USE LIST-EXTENDED")
                         }.joinToString(" ")
                         val caps = if (tls == TlsMode.StartTls && !tlsActive) "IMAP4rev1 STARTTLS" else "IMAP4rev1 AUTH=PLAIN $extras"
@@ -328,6 +344,7 @@ class FakeImapServer(
                     command == "SELECT" -> {
                         wire.write("* ${messages.size} EXISTS\r\n")
                         wire.write("* OK [UIDVALIDITY $uidValidity] UIDs valid\r\n")
+                        modSeq?.let { wire.write("* OK [HIGHESTMODSEQ $it] Highest\r\n") }
                         wire.write("* FLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft)\r\n")
                         wire.write("$tag OK [READ-WRITE] SELECT completed\r\n")
                     }
@@ -408,11 +425,13 @@ class FakeImapServer(
                             wire.readLine()
                             appended += data
                             val uid = storeAppendedFrom ?: 100L
-                            if (storeAppendedFrom != null) {
+                            if (storeAppendedFrom != null && !refuseAppend) {
                                 storeAppendedFrom = uid + 1
                                 messages += StoredMessage(uid, data, mutableSetOf(), "17-Jun-2025 10:30:00 +0000")
                             }
-                            wire.write("$tag OK [APPENDUID $uidValidity $uid] APPEND completed\r\n")
+                            if (dropAfterAppend) break
+                            if (refuseAppend) wire.write("$tag NO [OVERQUOTA] Mailbox is full\r\n")
+                            else wire.write("$tag OK [APPENDUID $uidValidity $uid] APPEND completed\r\n")
                         }
                     }
                     command == "LOGOUT" -> {
@@ -443,10 +462,12 @@ class FakeImapServer(
         val limit = Regex("BODY\\.PEEK\\[]<0\\.(\\d+)>").find(commandLine)?.groupValues?.get(1)?.toInt()
         if (hangOnBodies && commandLine.contains("BODY.PEEK[]")) Thread.sleep(60_000)
         if (headersOnly) flagUpdate?.let { wire.write("$it\r\n") }
+        val since = Regex("CHANGEDSINCE (\\d+)").find(commandLine)?.groupValues?.get(1)?.toLong()
         var seq = 0
         for (message in sortedMessages()) {
             seq++
             if (message.uid !in wanted) continue
+            if (since != null && (changedAt[message.uid] ?: 0) <= since) continue
             if (commandLine.contains("BODYSTRUCTURE")) {
                 structures[message.uid]?.let { wire.write("* $seq FETCH (UID ${message.uid} BODYSTRUCTURE $it)\r\n") }
                 continue
@@ -455,6 +476,12 @@ class FakeImapServer(
             if (piece != null) {
                 val (section, from, count) = piece.destructured
                 val bytes = sections["${message.uid}/$section"] ?: continue
+                if (ignoreRange) {
+                    wire.write("* $seq FETCH (UID ${message.uid} BODY[$section] {${bytes.size}}\r\n")
+                    wire.write(bytes)
+                    wire.write(")\r\n")
+                    continue
+                }
                 val start = minOf(from.toInt(), bytes.size)
                 val part = bytes.copyOfRange(start, minOf(start + count.toInt(), bytes.size))
                 if (part.isEmpty()) {

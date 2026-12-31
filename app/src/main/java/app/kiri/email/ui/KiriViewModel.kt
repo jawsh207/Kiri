@@ -29,6 +29,7 @@ import app.kiri.email.data.FilePick
 import app.kiri.email.data.Folder
 import app.kiri.email.data.FolderInfo
 import app.kiri.email.data.FolderList
+import app.kiri.email.data.ForwardSource
 import app.kiri.email.data.FullMessage
 import app.kiri.email.data.MailRepository
 import app.kiri.email.data.MessageSummary
@@ -53,7 +54,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -96,6 +99,8 @@ data class KiriUiState(
     val listReady: Boolean = false,
     /** True when the server has older mail in [folder] than this phone. */
     val hasOlder: Boolean = false,
+    /** Drafts that the mail server did not take, so they are only on this phone. */
+    val refusedDrafts: Set<String> = emptySet(),
     val syncing: Boolean = false,
     val searchActive: Boolean = false,
     val query: String = "",
@@ -144,6 +149,9 @@ class ComposeUiState(private val seed: ComposeSeed, accountId: String) {
     /** True while picked or forwarded files are being read. */
     val addingFiles = mutableStateOf(false)
 
+    /** How many jobs add files now. Picked files can follow forwarded ones. */
+    var addingJobs = 0
+
     /** The forwarded message whose files are still missing here. Kept with the draft until they are added. */
     val filesOf = mutableStateOf(seed.filesOf)
 
@@ -158,6 +166,7 @@ class ComposeUiState(private val seed: ComposeSeed, accountId: String) {
     val hasDraft = mutableStateOf(seed.draftId != null)
 
     /** The id of the draft on this phone. A draft that moves to another account gets a new one. */
+    @Volatile
     var draftKey: String = seed.draftId ?: UUID.randomUUID().toString()
         private set
 
@@ -238,6 +247,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Screens above the tabs. Kept here so rotation does not throw the back stack away. */
     val screens = mutableStateListOf<Screen>(Screen.Home)
+    @Volatile
     private var composeState: ComposeUiState? = null
     private var composeSeed: ComposeSeed? = null
 
@@ -298,6 +308,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             it.error.value = seed.sendError?.let { kind -> app.getString(mailErrorRes(MailException(kind))) }
             composeState = it
             composeSeed = seed
+            container.repository.openDraft = { composeState?.draftKey }
             addForwardedFiles(it)
         }
     }
@@ -309,6 +320,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         container.onLeaveScreen = null
+        if (composeState != null) container.repository.openDraft = { null }
         runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
         dataScope.cancel()
         super.onCleared()
@@ -438,9 +450,10 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             emptyList()
         }
         val hasOlder = attempt { container.repository.hasOlder(account.id, folder) }.getOrDefault(false)
+        val refused = if (folder == Folder.Drafts) attempt { container.repository.refusedDrafts(account.id) }.getOrDefault(emptySet()) else emptySet()
         _ui.update { current ->
             if (current.account?.id == account.id && current.folder == folder && current.query == query) {
-                current.copy(messages = list.filter { it.id !in hidden }, listReady = true, hasOlder = hasOlder)
+                current.copy(refusedDrafts = refused, messages = list.filter { it.id !in hidden }, listReady = true, hasOlder = hasOlder)
             } else {
                 current
             }
@@ -515,8 +528,10 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             for (account in state.accounts) {
                 if (account.id == state.account?.id) continue
                 launch {
-                    recordSync(account.id, attempt { container.repository.syncFolder(account.id, Folder.Inbox) })
+                    val synced = attempt { container.repository.syncFolder(account.id, Folder.Inbox) }
+                    recordSync(account.id, synced)
                     loadMessages()
+                    if (synced.isSuccess) attempt { container.repository.syncDrafts(account.id) }
                 }
             }
         }
@@ -558,7 +573,9 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(syncing = true) }
         syncJob = dataScope.launch {
             try {
-                recordSync(accountId, attempt { container.repository.syncFolder(accountId, folder) })
+                val synced = attempt { container.repository.syncFolder(accountId, folder) }
+                recordSync(accountId, synced)
+                if (synced.isSuccess) syncDrafts(accountId)
                 if (_ui.value.account?.id == accountId) {
                     val folders = attempt { container.repository.folders(accountId) }.getOrNull()
                     if (folders != null) _ui.update { if (it.account?.id == accountId) it.copy(folders = folders) else it }
@@ -583,6 +600,14 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
+        }
+    }
+
+    /** Uploads the drafts that still have to go to the server, behind everything else. */
+    private fun syncDrafts(accountId: String) {
+        dataScope.launch {
+            attempt { container.repository.syncDrafts(accountId) }
+            if (_ui.value.folder == Folder.Drafts) loadMessages()
         }
     }
 
@@ -734,6 +759,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(signOutError = null) }
         searchJob?.cancel()
         stopSync()
+        // Removing the account waits for an upload that is under way.
+        draftUploadJob?.cancel()
         dataScope.launch {
             // Delete storage and the password before leaving the account, so a process death
             // cannot leave a half-signed-out account behind.
@@ -865,6 +892,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 compose.saved.value = seed
                 compose.hasDraft.value = compose.hasContent()
+                // Said now, and not only when the message is sent.
+                if (!filesFit(compose)) compose.error.value = overLimitText(accountId)
                 deleteDraft(oldAccount, oldKey)
             }
         }
@@ -899,8 +928,10 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                     loadMessages()
                 } catch (error: CancellationException) {
                     throw error
-                } catch (_: Exception) {
-                    // The local draft is safe; the Drafts sync retries the upload.
+                } catch (error: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    // The local draft is safe; [syncDrafts] retries the upload.
+                    if (_ui.value.folder == Folder.Drafts) loadMessages()
                 } finally {
                     draftUploading = false
                 }
@@ -979,12 +1010,12 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         if (compose.filesOf.value == null || compose.addingFiles.value) return
         compose.error.value = null
         compose.forwardJob = addFiles(compose) {
-            val messageId = compose.filesOf.value ?: return@addFiles
+            val source = compose.filesOf.value ?: return@addFiles
             val seed = compose.current()
             container.repository.saveDraft(compose.accountId.value, compose.draftKey, seed)
             compose.saved.value = seed
             compose.hasDraft.value = true
-            val added = container.repository.copyFiles(messageId, compose.draftKey, container.repository.fileRoom(compose.accountId.value))
+            val added = container.repository.copyFiles(ForwardSource.decode(source), compose.draftKey, container.repository.fileRoom(compose.accountId.value))
             compose.filesOf.value = null
             compose.files.value += added
         }
@@ -1000,6 +1031,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Runs [add] while nothing else can save, send or move the message, then saves it. */
     private fun addFiles(compose: ComposeUiState, add: suspend () -> Unit): Job {
+        compose.addingJobs++
         compose.addingFiles.value = true
         return dataScope.launch {
             try {
@@ -1014,7 +1046,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (compose.current() != compose.saved.value && !compose.sent.value && !compose.closed.value) saveDraft(compose)
             } finally {
-                compose.addingFiles.value = false
+                compose.addingFiles.value = --compose.addingJobs > 0
             }
         }
     }
@@ -1023,6 +1055,17 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         val room = attempt { container.repository.fileRoom(accountId) }.getOrDefault(Attachments.MAX_TOTAL_BYTES)
         return if (room >= Attachments.MAX_TOTAL_BYTES) app.getString(R.string.files_too_large)
         else app.getString(R.string.files_over_server_limit, Formatter.formatShortFileSize(app, room))
+    }
+
+    /** False when the files are more than the mail server of the chosen account takes. */
+    private suspend fun filesFit(compose: ComposeUiState): Boolean {
+        val total = compose.files.value.sumOf { it.info.sizeBytes }
+        return total == 0L || total <= attempt { container.repository.fileRoom(compose.accountId.value) }.getOrDefault(Attachments.MAX_TOTAL_BYTES)
+    }
+
+    private suspend fun overLimitText(accountId: String): String {
+        val room = attempt { container.repository.fileRoom(accountId) }.getOrDefault(Attachments.MAX_TOTAL_BYTES)
+        return app.getString(R.string.files_over_limit_of_account, Formatter.formatShortFileSize(app, room))
     }
 
     fun removeFile(compose: ComposeUiState, file: DraftFile) {
@@ -1053,6 +1096,11 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
                 val from = compose.accountId.value
+                if (!filesFit(compose)) {
+                    compose.sending.value = false
+                    compose.error.value = overLimitText(from)
+                    return@launch
+                }
                 attempt { container.repository.queueMessage(from, compose.draftKey, compose.current()) }.onFailure { error ->
                     compose.sending.value = false
                     compose.error.value = app.getString(mailErrorRes(error))
