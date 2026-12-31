@@ -53,7 +53,7 @@ class AttachmentsTest {
             ),
         ).content
         assertTrue(content.html.contains("src=\"data:image/png;base64,AQID\""))
-        assertEquals("Too big or not used in the text: listed, never dropped", listOf("photo.jpg", "big.png"), content.attachments.map { it.name })
+        assertEquals("Too big or not used in the text: listed, never dropped", listOf("photo.jpg", "big.png", "logo.png"), content.attachments.map { it.name })
         assertTrue("Kiri's own pictures need no tap", content.images.isEmpty())
     }
 

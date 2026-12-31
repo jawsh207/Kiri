@@ -304,7 +304,7 @@ object OutgoingMail {
     fun buildDraft(account: Account, seed: ComposeSeed, messageId: String, dateMillis: Long, files: List<OutgoingFile> = emptyList()): BuiltMessage {
         val addresses = listOf("To" to seed.to, "Cc" to seed.cc, "Bcc" to seed.bcc)
             .filter { it.second.isNotBlank() }.joinToString("") { (name, typed) -> draftAddressHeader(name, typed) }
-        return assemble(account, "$addresses$COPY_HEADER: ${Math.floorDiv(dateMillis, 1000L)}\r\n", seed.subject, dateMillis, messageId, seed.inReplyTo, seed.references, seed.body, files)
+        return assemble(account, "$addresses$COPY_HEADER: ${Math.floorDiv(dateMillis, 1000L)}\r\n", seed.subject, dateMillis, messageId, seed.inReplyTo, seed.references, seed.text, files)
     }
 
     /** The part that messages and drafts share. [ownHeaders] are complete header lines. */

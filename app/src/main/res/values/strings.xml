@@ -212,6 +212,13 @@
     <string name="files_too_large">Not all files were added. A message can have up to 20 files with 18 MB in total.</string>
     <string name="files_over_server_limit">Not all files were added. Your mail server takes about %1$s of files per message.</string>
     <string name="files_over_limit_of_account">These files are too large for this account. Its mail server takes about %1$s of files per message.</string>
+    <string name="forwarded_text">Forwarded message</string>
+    <string name="forwarded_text_remove">Remove</string>
+    <plurals name="pictures_in_text">
+        <item quantity="one">%1$d picture in the text</item>
+        <item quantity="other">%1$d pictures in the text</item>
+    </plurals>
+    <string name="pictures_show">Show</string>
     <string name="forward_files_title">Forwarded files</string>
     <string name="forward_files_summary">Not added yet</string>
     <string name="forward_files_retry">Try again</string>

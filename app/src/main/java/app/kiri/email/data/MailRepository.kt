@@ -15,6 +15,7 @@ import app.kiri.email.mail.MailboxInfo
 import app.kiri.email.mail.MimeParser
 import app.kiri.email.mail.OutgoingFile
 import app.kiri.email.mail.OutgoingMail
+import app.kiri.email.mail.ParsedContent
 import app.kiri.email.mail.RemoteImages
 import app.kiri.email.mail.SecureSocket
 import app.kiri.email.mail.SmtpClient
@@ -273,6 +274,10 @@ class MailRepository(
         for (folder in Folder.standardServerFolders) roles[folder]?.let { paths[folder.key] = it }
         for (folder in folders) {
             if (folder.isCustom) paths[folder.key] = folder.path
+        }
+        // Drafts and the Outbox live on the phone as well. A list without the Inbox is not a whole one.
+        if (usable.any { it.name.equals("INBOX", ignoreCase = true) }) {
+            db.forgetOtherFolders(account.id, paths.keys + Folder.Drafts.key + Folder.Outbox.key)
         }
         paths
     }
@@ -593,7 +598,8 @@ class MailRepository(
     }
 
     private fun incomingHeader(accountId: String, folder: Folder, header: FetchedHeader): IncomingHeader {
-        val parsed = MimeParser.parseHeaders(header.headerBytes)
+        // A header that cannot be read must not hold up the rest either.
+        val parsed = runCatching { MimeParser.parseHeaders(header.headerBytes) }.getOrElse { MimeParser.parseHeaders(ByteArray(0)) }
         val date = MimeParser.parseInternalDate(header.internalDate) ?: parsed.dateMillis ?: System.currentTimeMillis()
         return IncomingHeader(
             id = messageId(accountId, folder, header.uid),
@@ -1228,7 +1234,7 @@ class MailRepository(
                         cc = recipients(seed.cc),
                         bcc = recipients(seed.bcc),
                         subject = seed.subject,
-                        body = seed.body,
+                        body = seed.text,
                         inReplyTo = seed.inReplyTo.takeIf { it.isNotBlank() },
                         references = seed.references.takeIf { it.isNotBlank() },
                         dateMillis = message.dateMillis,
@@ -1236,7 +1242,7 @@ class MailRepository(
                     )
                     // With the same Message-ID as the message that was sent.
                     val token = message.messageId.removePrefix("<").substringBefore('@')
-                    imap.append(sentPath, OutgoingMail.build(account, draft, token).bytes)
+                    imap.append(sentPath, OutgoingMail.build(account, draft, token).bytes, dateMillis = message.dateMillis)
                 }
             }
         }
@@ -1262,7 +1268,7 @@ class MailRepository(
             cc = recipients(seed.cc),
             bcc = recipients(seed.bcc),
             subject = seed.subject,
-            body = seed.body,
+            body = seed.text,
             inReplyTo = seed.inReplyTo.takeIf { it.isNotBlank() },
             references = seed.references.takeIf { it.isNotBlank() },
             dateMillis = message.dateMillis,
@@ -1327,10 +1333,10 @@ class MailRepository(
                         to = Addresses.formatList(to),
                         cc = Addresses.formatList(cc),
                         subject = MimeParser.cleanHeaderText(draft.seed.subject).ifBlank { "(No subject)" },
-                        preview = MimeParser.collapse(draft.seed.body).take(MimeParser.MAX_PREVIEW_CHARS),
+                        preview = MimeParser.collapse(draft.seed.text).take(MimeParser.MAX_PREVIEW_CHARS),
                         dateMillis = record.dateMillis,
                         messageId = OutgoingMail.messageId(account, record.messageToken),
-                        bodyText = draft.seed.body,
+                        bodyText = draft.seed.text,
                         bcc = Addresses.formatList(Addresses.parseUserList(draft.seed.bcc).orEmpty()),
                         inReplyTo = draft.seed.inReplyTo,
                         references = draft.seed.references,
@@ -1578,20 +1584,32 @@ class MailRepository(
         }
     }
 
+    /**
+     * The content of a message. One that Kiri cannot read gets a note instead, or it would end every sync of
+     * its folder.
+     */
+    private fun readContent(raw: ByteArray): ParsedContent = try {
+        MimeParser.parse(raw).content
+    } catch (_: Exception) {
+        ParsedContent(MimeParser.UNREADABLE_NOTICE, "", MimeParser.UNREADABLE_NOTICE)
+    } catch (_: StackOverflowError) {
+        ParsedContent(MimeParser.UNREADABLE_NOTICE, "", MimeParser.UNREADABLE_NOTICE)
+    }
+
     /** Saves the text of [bodies]. [files] is a better list of files than an incomplete message gives. */
     private fun storeBodies(accountId: String, folder: Folder, bodies: List<FetchedBody>, files: List<Attachment>? = null) {
         if (db.account(accountId) == null) return
         for (body in bodies) {
             val id = messageId(accountId, folder, body.uid)
             if (db.summary(id) == null) continue
-            val parsed = MimeParser.parse(body.bytes)
+            val content = readContent(body.bytes)
             db.updateBody(
                 id = id,
-                preview = parsed.content.preview,
-                bodyText = parsed.content.text,
-                bodyHtml = parsed.content.html,
-                remoteImages = RemoteImages.encode(parsed.content.images),
-                attachments = Attachments.encode(files ?: parsed.content.attachments),
+                preview = content.preview,
+                bodyText = content.text,
+                bodyHtml = content.html,
+                remoteImages = RemoteImages.encode(content.images),
+                attachments = Attachments.encode(files ?: content.attachments),
             )
         }
     }

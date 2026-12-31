@@ -17,6 +17,7 @@ object Reply {
     private val DATE = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", Locale.getDefault())
     private const val MAX_QUOTE_CHARS = 12_000
     private const val MAX_FORWARD_CHARS = 200_000
+    private const val LONG_FORWARD_CHARS = 10_000
 
     fun seed(message: FullMessage, account: Account, all: Boolean): ComposeSeed {
         val summary = message.summary
@@ -78,7 +79,9 @@ object Reply {
             if (message.attachments.isNotEmpty() && !withFiles) append("Files not included: ").append(message.attachments.joinToString(", ") { it.name }).append('\n')
             append('\n').append(message.bodyText.trimEnd().take(MAX_FORWARD_CHARS)).append('\n')
         }
-        return ComposeSeed(subject = subject, body = body, filesOf = ForwardSource(summary.id, summary.accountId, summary.messageId).encode()
+        // A text field works through all it holds at every key press, so a long text is kept beside it.
+        val long = body.length > LONG_FORWARD_CHARS
+        return ComposeSeed(subject = subject, body = if (long) "" else body, quote = if (long) body else "", filesOf = ForwardSource(summary.id, summary.accountId, summary.messageId).encode()
             .takeIf { withFiles && message.attachments.isNotEmpty() })
     }
 }

@@ -6,6 +6,9 @@ import java.io.BufferedInputStream
 import java.io.Closeable
 import java.io.OutputStream
 import java.net.Socket
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** One message header from a UID FETCH. */
@@ -387,14 +390,16 @@ class ImapClient(
     /**
      * Appends [message] to [folder] with [flags]. Returns the new UID when the server sends
      * APPENDUID (UIDPLUS), else null. The message is sent as one IMAP literal. The error is
-     * [MailErrorKind.NotStored] when the server does not take it.
+     * [MailErrorKind.NotStored] when the server does not take it. [dateMillis] is the date it gets there.
      */
-    fun append(folder: String, message: ByteArray, flags: String = "\\Seen"): Long? {
+    fun append(folder: String, message: ByteArray, flags: String = "\\Seen", dateMillis: Long? = null): Long? {
         if (message.size > MAX_APPEND_BYTES) throw MailException(MailErrorKind.TooLarge)
+        // Without a date, the server takes the time of the upload.
+        val date = dateMillis?.let { " \"${INTERNAL_DATE.format(Instant.ofEpochMilli(it).atOffset(ZoneOffset.UTC))}\"" }.orEmpty()
         var uid: Long? = null
         networkCall {
             val tag = newTag()
-            write("$tag APPEND ${ImapWire.quote(folder)} ($flags) {${message.size}}\r\n")
+            write("$tag APPEND ${ImapWire.quote(folder)} ($flags)$date {${message.size}}\r\n")
             var done: LogicalLine? = null
             while (done == null) {
                 val line = readLogicalLine()
@@ -573,6 +578,7 @@ class ImapClient(
         /** How much of a file is asked for at a time. */
         const val PIECE_BYTES = 1024 * 1024
         private val SECTION = Regex("[1-9]\\d{0,4}(\\.[1-9]\\d{0,4}){0,50}")
+        private val INTERNAL_DATE = DateTimeFormatter.ofPattern("dd-MMM-yyyy HH:mm:ss Z", Locale.US)
         private val PIECE_START = Regex("^<(\\d{1,18})>")
         private val QUOTED_PIECE = Regex("BODY\\[[^]]*](?:<\\d+>)? \"((?:[^\"\\\\]|\\\\.)*)\"", RegexOption.IGNORE_CASE)
         const val MAX_LITERAL_BYTES = 10 * 1024 * 1024

@@ -54,6 +54,7 @@ object MimeParser {
     const val MAX_PICTURE_BYTES = 1024 * 1024
     const val MAX_TEXT_CHARS = 1_000_000
     const val MAX_PREVIEW_CHARS = 160
+    const val UNREADABLE_NOTICE = "Kiri could not read this message."
     const val ENCRYPTED_NOTICE = "This message is encrypted. Kiri cannot read it yet."
 
     private const val MAX_ID_CHARS = 2000
@@ -88,14 +89,14 @@ object MimeParser {
         if (text.isEmpty() && html.isNotEmpty()) text = HtmlSanitizer.toPlainText(html).take(MAX_TEXT_CHARS)
         if (text.isEmpty() && html.isEmpty()) text = acc.unsupported.orEmpty()
         val preview = collapse(text).take(MAX_PREVIEW_CHARS)
-        return ParsedMessage(headers, ParsedContent(text, html, preview, clean.images, acc.attachments))
+        return ParsedMessage(headers, ParsedContent(text, html, preview, clean.images, acc.attachments + acc.shown.map { it.first }))
     }
 
     /** The decoded bytes of the attachment at [index] in the list that [parse] gives, or null. */
     fun attachmentBytes(raw: ByteArray, index: Int): ByteArray? {
         val acc = Accumulator(wanted = index)
         walk(raw, acc, 0)
-        return acc.wantedBytes
+        return acc.wantedBytes ?: acc.shown.getOrNull(index - acc.attachments.size)?.second
     }
 
     /** One encoded word: its charset, encoding letter, payload and the index just past it. */
@@ -384,6 +385,9 @@ object MimeParser {
         /** Pictures sent with the message and shown in its HTML: Content-ID to data address. */
         val pictures = mutableMapOf<String, String>()
         var pictureBytes = 0
+
+        /** The same pictures as files. They come after all others in the list. */
+        val shown = mutableListOf<Pair<Attachment, ByteArray>>()
     }
 
     private data class ContentType(val type: String, val params: Map<String, String>)
@@ -465,7 +469,7 @@ object MimeParser {
         }
         val isText = contentType.type == "text/plain" || contentType.type == "text/html"
         val hasText = acc.sections.any { it.plain.isNotBlank() || it.html.isNotBlank() }
-        if (addPicture(acc, contentType.type, headers, split.bodyBytes)) return
+        if (addPicture(acc, fileName, contentType.type, headers, split.bodyBytes)) return
         val isFile = when {
             isText -> hasText && fileName.isNotEmpty()
             fileName.isNotEmpty() || contentType.type == "text/calendar" -> true
@@ -509,15 +513,16 @@ object MimeParser {
      * Keeps a picture that the HTML shows in place, such as a pasted screenshot. False when it is
      * not one, or when it is too big to store inside the HTML; it is then listed as a file.
      */
-    private fun addPicture(acc: Accumulator, type: String, headers: Map<String, List<String>>, body: ByteArray): Boolean {
+    private fun addPicture(acc: Accumulator, name: String, type: String, headers: Map<String, List<String>>, body: ByteArray): Boolean {
         val id = headers["content-id"]?.firstOrNull()?.trim()?.trim('<', '>').orEmpty()
         if (id.isEmpty() || type !in HtmlSanitizer.PICTURE_TYPES) return false
         // The ID has to match exactly, because the HTML is given its pictures by that ID.
-        val shown = Regex("(?i:src\\s*=\\s*[\"']?\\s*cid:)" + Regex.escape(id))
+        val shown = Regex("(?i:src\\s*+=\\s*+[\"']?+\\s*+cid:)" + Regex.escape(id))
         if (acc.sections.none { shown.containsMatchIn(it.html) }) return false
         val bytes = decodeFile(headers, body)
         if (bytes.isEmpty() || acc.pictureBytes + bytes.size > MAX_PICTURE_BYTES) return false
         acc.pictureBytes += bytes.size
+        acc.shown += Attachments.create(name.ifEmpty { "picture." + type.substringAfter('/') }, type, bytes.size.toLong()).copy(inText = true) to bytes
         acc.pictures[id] = "data:$type;base64," + Base64.getEncoder().encodeToString(bytes)
         return true
     }

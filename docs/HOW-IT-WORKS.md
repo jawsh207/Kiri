@@ -207,6 +207,13 @@ Downloads through Android's media store, which needs no permission. Kiri does no
 save screen, because opening another screen would lock Kiri when app lock is on. A saved file is no
 longer encrypted by Kiri.
 
+Mail can hold anything, so no pattern used on it may try the same characters in many ways: the time to read a
+message grows only with its size. `MimeParserTest` checks that with hostile mail. A message that still cannot be
+read gets a note as its text, so it does not end the sync of its folder.
+
+Pictures that a message shows in its text come last in its list of files, folded into one row. A forward takes
+them along.
+
 HTML is cleaned to remove trackers. Scripts, frames, objects, forms, SVG, canvas, every event
 attribute, unsafe links, CSS `@import`, tracker hosts and tracking pixels (1x1 or hidden) are
 removed. Cleaned CSS never contains `</`, so it cannot end its `<style>` block and add HTML that

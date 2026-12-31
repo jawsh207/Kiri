@@ -64,12 +64,18 @@ class EncryptedDatabaseTest {
                 "has_body, has_html, remote_blocked, message_id, in_reply_to, refs, size_bytes, body_text, body_html, reply_to) VALUES " +
                 "('a:INBOX:7', 'a', 'Inbox', 7, 'Ann', 'ann@example.com', 'me@example.com', '', 'Hello', 'Hi', 5, 0, 1, 1, 0, 0, '<m@x>', '', '', 9, 'Hi there', '', 'list@example.com')",
         )
+        old.execSQL("INSERT INTO messages SELECT 'a:INBOX:8', account_id, folder, 8, draft_uid, draft_dirty, from_name, from_address, to_addrs, cc_addrs, bcc_addrs, " +
+            "'Picture', preview, date_millis, read, 0, has_body, has_html, remote_blocked, '<n@x>', in_reply_to, refs, size_bytes, body_text, " +
+            "'<img src=\"data:image/png;base64,AA\">', remote_images, reply_to, seen_pending, star_pending, attachments FROM messages")
         old.close()
 
         assertEquals(account, db.accounts().single())
         val message = db.fullMessage("a:INBOX:7")!!
         assertEquals("Hi there", message.bodyText)
         assertEquals("list@example.com", message.summary.replyTo)
+        // Its picture is not in the list of files yet, so it is read once more.
+        assertFalse(db.summary("a:INBOX:8")!!.hasBody)
+        assertTrue(db.summary("a:INBOX:7")!!.hasBody)
         assertEquals(listOf("Hello"), db.messages("a", Folder.Starred, "").map { it.subject })
         draftWithFile()
         // It opens again with the same key, as after an unlock.
@@ -100,7 +106,9 @@ class EncryptedDatabaseTest {
     private fun draftWithFile() {
         val bytes = ByteArray(Attachments.PIECE_BYTES * 3 + 5) { (it * 31).toByte() }
         val file = db.addFile("d", Attachment("a.bin", "application/octet-stream", 0), bytes)
-        db.saveDraft("a", "d", "Me", "me@example.com", ComposeSeed(to = "bob@example.com", body = "x", files = listOf(file)), 9)
+        db.saveDraft("a", "d", "Me", "me@example.com", ComposeSeed(to = "bob@example.com", body = "x", quote = "y", files = listOf(file)), 9)
+        assertEquals("xy", db.localDraft("a", "d")!!.seed.text)
+        assertEquals("xy", db.fullMessage("d")!!.bodyText)
         assertEquals(listOf(file), db.localDraft("a", "d")!!.seed.files)
         val back = generateSequence(0) { it + 1 }.map { db.filePart(file.id, it) }.takeWhile { it != null }.fold(ByteArray(0)) { all, part -> all + part!! }
         assertArrayEquals(bytes, back)

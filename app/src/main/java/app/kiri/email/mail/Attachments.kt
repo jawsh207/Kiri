@@ -2,8 +2,11 @@ package app.kiri.email.mail
 
 import java.io.ByteArrayOutputStream
 
-/** A file sent with a message. For received mail only this is stored; the file stays on the server. */
-data class Attachment(val name: String, val type: String, val sizeBytes: Long)
+/**
+ * A file sent with a message. For received mail only this is stored; the file stays on the server.
+ * [inText] marks a picture that the message shows in its text.
+ */
+data class Attachment(val name: String, val type: String, val sizeBytes: Long, val inText: Boolean = false)
 
 /**
  * A file to send. [read] hands over its bytes in order, in pieces whose length is a multiple of 57
@@ -14,6 +17,9 @@ class OutgoingFile(val info: Attachment, val read: ((ByteArray) -> Unit) -> Unit
 /** Reads attachment names safely and keeps the list as text for the database. */
 object Attachments {
     private const val MAX_NAME_CHARS = 120
+
+    /** Follows the type of a picture shown in the text. No type can hold it. */
+    private const val IN_TEXT = ";shown"
 
     /** The most that the files of one message can be together. Base64 makes it 25 MB, a common limit. */
     const val MAX_TOTAL_BYTES = 18_000_000L
@@ -86,11 +92,11 @@ object Attachments {
     }
 
     /** One line per file. The name comes last and cannot hold a line break. */
-    fun encode(list: List<Attachment>): String = list.joinToString("\n") { "${it.sizeBytes}|${it.type}|${it.name}" }
+    fun encode(list: List<Attachment>): String = list.joinToString("\n") { "${it.sizeBytes}|${it.type}${if (it.inText) IN_TEXT else ""}|${it.name}" }
 
     fun decode(text: String): List<Attachment> = text.split('\n').mapNotNull { line ->
         val parts = line.split('|', limit = 3)
         val size = parts[0].toLongOrNull()
-        if (parts.size < 3 || size == null) null else Attachment(parts[2], parts[1], size)
+        if (parts.size < 3 || size == null) null else Attachment(parts[2], parts[1].removeSuffix(IN_TEXT), size, inText = parts[1].endsWith(IN_TEXT))
     }
 }

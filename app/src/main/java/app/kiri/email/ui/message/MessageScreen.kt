@@ -56,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -505,15 +506,31 @@ private fun messageActions(
 private fun AttachmentList(viewModel: KiriViewModel, message: FullMessage) {
     val context = LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(SEGMENT_GAP)) {
+        // Pictures in the text are seen already, and there can be many small ones.
+        val pictures = message.attachments.count { it.inText }
+        var showPictures by remember(message.summary.id) { mutableStateOf(false) }
+        val files = message.attachments.size - pictures
+        val rows = files + if (pictures == 0) 0 else if (showPictures) pictures else 1
         message.attachments.forEachIndexed { index, attachment ->
+            if (attachment.inText && !showPictures) {
+                if (index == files) {
+                    ListRow(
+                        icon = Icons.Outlined.Image,
+                        title = pluralStringResource(R.plurals.pictures_in_text, pictures, pictures),
+                        shape = segmentShape(index, rows),
+                        trailing = { TextButton(onClick = { showPictures = true }) { Text(stringResource(R.string.pictures_show)) } },
+                    )
+                }
+                return@forEachIndexed
+            }
             val key = viewModel.attachmentKey(message.summary.id, index)
             val save = viewModel.attachmentSaves[key]
             val uri = save?.uri
             ListRow(
-                icon = Icons.Outlined.AttachFile,
+                icon = if (attachment.inText) Icons.Outlined.Image else Icons.Outlined.AttachFile,
                 title = attachment.name,
                 summary = Formatter.formatShortFileSize(context, attachment.sizeBytes),
-                shape = segmentShape(index, message.attachments.size),
+                shape = segmentShape(index, rows),
                 trailing = {
                     when {
                         uri != null -> TextButton(onClick = {

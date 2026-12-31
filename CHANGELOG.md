@@ -17,6 +17,12 @@ Fixes:
 - A sent message is noted as sent as soon as the server has it.
 - Web and email addresses in plain-text mail can be tapped.
 - Signing out, updating a password and locking no longer wait for a slow server.
+- A mail made to be slow to read can no longer stop the Inbox from syncing, and one that Kiri cannot read
+  no longer holds up its folder.
+- Forwarding takes along the pictures that a message shows in its text. They can also be saved.
+- The copy in the server's Sent folder has the time the message was sent, also when it gets there later.
+- Starred mail of a folder that was deleted or renamed on another device goes away.
+- A star or a read mark no longer jumps back for a moment when two refreshes overlap.
 - A message is never sent without its files. A sync no longer removes a draft that is open in Compose, and
   Send stops when a file is not on the phone any more.
 - When Android stops Kiri while the mail server confirms a message, the message is marked **Not sent**
@@ -38,6 +44,8 @@ Fixes:
 
 Faster and lighter:
 
+- A long forwarded text stands below the message instead of in the text field, which made typing slow.
+- Leaving Kiri does not wait for a large file that is being stored.
 - A very long plain-text message opens with its start and a **Show all** button.
 - Lists open faster, because they no longer read the text of every stored message.
 - A draft with files is not uploaded while you still write it, and opening Drafts does not wait for one.

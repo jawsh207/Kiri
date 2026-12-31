@@ -144,6 +144,9 @@ class ComposeUiState(private val seed: ComposeSeed, accountId: String) {
     val bcc = mutableStateOf(seed.bcc)
     val subject = mutableStateOf(seed.subject)
     val body = mutableStateOf(seed.body)
+
+    /** The text of a long forwarded message, which is sent after [body]. */
+    val quote = mutableStateOf(seed.quote)
     val files = mutableStateOf(seed.files)
 
     /** True while picked or forwarded files are being read. */
@@ -180,6 +183,7 @@ class ComposeUiState(private val seed: ComposeSeed, accountId: String) {
         bcc = bcc.value,
         subject = subject.value.replace('\n', ' '),
         body = body.value,
+        quote = quote.value,
         inReplyTo = seed.inReplyTo,
         references = seed.references,
         draftId = draftKey,
@@ -193,7 +197,7 @@ class ComposeUiState(private val seed: ComposeSeed, accountId: String) {
         draftKey = newDraftKey
     }
 
-    fun hasContent(): Boolean = files.value.isNotEmpty() || listOf(to, cc, bcc, subject, body).any { it.value.isNotBlank() }
+    fun hasContent(): Boolean = files.value.isNotEmpty() || listOf(to, cc, bcc, subject, body, quote).any { it.value.isNotBlank() }
 }
 
 /** One archive, delete or move that is on its way to the server. */
@@ -263,6 +267,10 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private var lastSyncAt = 0L
+
+    /** Counts the times the list was read, so that an older answer never replaces a newer one. */
+    private var listReads = 0
+    private var listShown = 0
 
     /** True while Android's file picker is in front, so the user is still working on the message. */
     private var picking = false
@@ -452,6 +460,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         val account = state.account ?: return
         val folder = state.folder
         val query = state.query
+        val turn = ++listReads
         val list = try {
             container.repository.messages(account.id, folder, query)
         } catch (error: CancellationException) {
@@ -462,6 +471,9 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         }
         val hasOlder = attempt { container.repository.hasOlder(account.id, folder) }.getOrDefault(false)
         val refused = if (folder == Folder.Drafts) attempt { container.repository.refusedDrafts(account.id) }.getOrDefault(emptySet()) else emptySet()
+        // Another read that started later was quicker.
+        if (turn < listShown) return
+        listShown = turn
         _ui.update { current ->
             if (current.account?.id == account.id && current.folder == folder && current.query == query) {
                 current.copy(refusedDrafts = refused, messages = list.filter { it.id !in hidden }, listReady = true, hasOlder = hasOlder)
@@ -1006,7 +1018,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             return null
         }
         val seed = openDraft(pick.draftId)?.copy(accountId = pick.accountId) ?: return null
-        val empty = seed.files.isEmpty() && listOf(seed.to, seed.cc, seed.bcc, seed.subject, seed.body).all { it.isBlank() }
+        val empty = seed.files.isEmpty() && listOf(seed.to, seed.cc, seed.bcc, seed.subject, seed.text).all { it.isBlank() }
         if (pick.uris.isNotEmpty() || !empty) return seed
         deleteDraft(pick.accountId, pick.draftId)
         return null
