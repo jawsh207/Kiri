@@ -3,9 +3,10 @@ package app.kiri.email.ui
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
-import android.util.Log
 import android.net.Uri
 import android.os.SystemClock
+import android.text.format.Formatter
+import android.util.Log
 import androidx.annotation.PluralsRes
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -23,18 +24,26 @@ import app.kiri.email.data.AccountSettings
 import app.kiri.email.data.AppSettings
 import app.kiri.email.data.ComposeSeed
 import app.kiri.email.data.Downloads
+import app.kiri.email.data.DraftFile
+import app.kiri.email.data.FilePick
 import app.kiri.email.data.Folder
 import app.kiri.email.data.FolderInfo
 import app.kiri.email.data.FolderList
 import app.kiri.email.data.FullMessage
+import app.kiri.email.data.MailRepository
 import app.kiri.email.data.MessageSummary
 import app.kiri.email.data.MovedMail
 import app.kiri.email.data.OutboxStatus
+import app.kiri.email.data.PickedFiles
 import app.kiri.email.data.UnsentMail
+import app.kiri.email.mail.Attachments
+import app.kiri.email.mail.MailErrorKind
 import app.kiri.email.mail.MailException
 import app.kiri.email.mail.MailFlag
 import app.kiri.email.mail.Reply
 import app.kiri.email.mail.mailErrorRes
+import java.util.UUID
+import javax.crypto.Cipher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -57,8 +66,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.util.UUID
-import javax.crypto.Cipher
 
 /** What the account list and the tab badges tell about one account. */
 data class AccountNews(val unread: Int = 0, val outbox: OutboxStatus = OutboxStatus()) {
@@ -132,6 +139,16 @@ class ComposeUiState(private val seed: ComposeSeed, accountId: String) {
     val bcc = mutableStateOf(seed.bcc)
     val subject = mutableStateOf(seed.subject)
     val body = mutableStateOf(seed.body)
+    val files = mutableStateOf(seed.files)
+
+    /** True while picked or forwarded files are being read. */
+    val addingFiles = mutableStateOf(false)
+
+    /** The forwarded message whose files are still missing here. Kept with the draft until they are added. */
+    val filesOf = mutableStateOf(seed.filesOf)
+
+    /** The download of those files. Leaving the screen stops it; the note above lets it start again. */
+    var forwardJob: Job? = null
     val showCcBcc = mutableStateOf(seed.cc.isNotBlank() || seed.bcc.isNotBlank())
     val sending = mutableStateOf(false)
     val error = mutableStateOf<String?>(null)
@@ -157,6 +174,8 @@ class ComposeUiState(private val seed: ComposeSeed, accountId: String) {
         inReplyTo = seed.inReplyTo,
         references = seed.references,
         draftId = draftKey,
+        files = files.value,
+        filesOf = filesOf.value,
     )
 
     /** Makes this a message of another account, which has no draft of it yet. */
@@ -165,7 +184,7 @@ class ComposeUiState(private val seed: ComposeSeed, accountId: String) {
         draftKey = newDraftKey
     }
 
-    fun hasContent(): Boolean = listOf(to, cc, bcc, subject, body).any { it.value.isNotBlank() }
+    fun hasContent(): Boolean = files.value.isNotEmpty() || listOf(to, cc, bcc, subject, body).any { it.value.isNotBlank() }
 }
 
 /** One archive, delete or move that is on its way to the server. */
@@ -274,11 +293,12 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     fun composeUiState(seed: ComposeSeed): ComposeUiState {
         val current = composeState
         if (current != null && composeSeed === seed) return current
-        return ComposeUiState(seed, _ui.value.account?.id.orEmpty()).also {
+        return ComposeUiState(seed, seed.accountId ?: _ui.value.account?.id.orEmpty()).also {
             // A message that failed opens with the reason, so the user knows what to change.
             it.error.value = seed.sendError?.let { kind -> app.getString(mailErrorRes(MailException(kind))) }
             composeState = it
             composeSeed = seed
+            addForwardedFiles(it)
         }
     }
 
@@ -378,6 +398,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             val account = accounts.firstOrNull { it.id == lastOpen } ?: accounts.firstOrNull()
             // A message accepted while Kiri was locking is still in the Outbox. Move it to Sent.
             for (each in accounts) attempt { container.repository.completeSends(each.id) }
+            attempt { container.repository.removeStrayFiles() }
             val folders = if (account != null) {
                 attempt { container.repository.folders(account.id) }
                     .getOrDefault(FolderList.ordered(emptyList()))
@@ -857,6 +878,12 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     private fun scheduleDraftUpload(accountId: String, draftId: String, now: Boolean) {
         pendingDraftUpload = accountId to draftId
         if (now) draftUploadNow = true
+        // A draft with files is too big to upload over and over. It goes when the user leaves it.
+        val open = composeState
+        if (!now && open != null && open.draftKey == draftId && open.files.value.isNotEmpty()) {
+            if (!draftUploading) draftUploadJob?.cancel()
+            return
+        }
         // A running upload picks this up when it is done. A waiting one is only cut short.
         if (draftUploadJob?.isActive == true && (draftUploading || !now)) return
         draftUploadJob?.cancel()
@@ -894,6 +921,120 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         null
     }
 
+    /**
+     * Saves the draft and then runs [open] to show the file picker. The draft must be saved even when
+     * it is empty: Kiri may lock or be closed meanwhile, and the files need a message to go to.
+     */
+    fun pickFiles(compose: ComposeUiState, open: (accountId: String, draftId: String) -> Unit) {
+        if (compose.addingFiles.value || compose.sending.value || compose.leaving.value || compose.sent.value || compose.closed.value) return
+        compose.error.value = null
+        dataScope.launch {
+            compose.storing.withLock {
+                val seed = compose.current()
+                attempt { container.repository.saveDraft(compose.accountId.value, compose.draftKey, seed) }.onSuccess {
+                    compose.saved.value = seed
+                    compose.hasDraft.value = true
+                    open(compose.accountId.value, compose.draftKey)
+                }.onFailure { error -> compose.error.value = app.getString(mailErrorRes(error)) }
+            }
+        }
+    }
+
+    /**
+     * Adds the files of [pick] to its draft when that is still open. Otherwise Kiri locked or was
+     * closed meanwhile, and this returns the draft to open first.
+     */
+    suspend fun filesPicked(pick: FilePick): ComposeSeed? {
+        val compose = composeState
+        if (compose != null && compose.draftKey == pick.draftId) {
+            if (pick.uris.isNotEmpty()) {
+                addPickedFiles(compose, pick.uris)
+            } else if (!compose.hasContent()) {
+                compose.hasDraft.value = false
+                deleteDraft(pick.accountId, pick.draftId)
+            }
+            return null
+        }
+        val seed = openDraft(pick.draftId)?.copy(accountId = pick.accountId) ?: return null
+        val empty = seed.files.isEmpty() && listOf(seed.to, seed.cc, seed.bcc, seed.subject, seed.body).all { it.isBlank() }
+        if (pick.uris.isNotEmpty() || !empty) return seed
+        deleteDraft(pick.accountId, pick.draftId)
+        return null
+    }
+
+    fun addPickedFiles(compose: ComposeUiState, uris: List<Uri>) = addFiles(compose) {
+        for (uri in uris) {
+            if (compose.files.value.size >= Attachments.MAX_FILES) throw MailException(MailErrorKind.TooLargeToSend)
+            val room = container.repository.fileRoom(compose.accountId.value) - compose.files.value.sumOf { it.info.sizeBytes }
+            val (info, bytes) = io { PickedFiles.read(app, uri, room) }
+            compose.files.value += container.repository.addFile(compose.draftKey, info, bytes)
+        }
+    }
+
+    /**
+     * Adds the files of the forwarded message, if any are still missing. The draft is saved first with
+     * a note of them: when Kiri locks or the download fails, opening the draft again carries on.
+     */
+    fun addForwardedFiles(compose: ComposeUiState) {
+        if (compose.filesOf.value == null || compose.addingFiles.value) return
+        compose.error.value = null
+        compose.forwardJob = addFiles(compose) {
+            val messageId = compose.filesOf.value ?: return@addFiles
+            val seed = compose.current()
+            container.repository.saveDraft(compose.accountId.value, compose.draftKey, seed)
+            compose.saved.value = seed
+            compose.hasDraft.value = true
+            val added = container.repository.copyFiles(messageId, compose.draftKey, container.repository.fileRoom(compose.accountId.value))
+            compose.filesOf.value = null
+            compose.files.value += added
+        }
+    }
+
+    /** The user sends the forward without the files that could not be added. */
+    fun leaveOutForwardedFiles(compose: ComposeUiState) {
+        if (compose.addingFiles.value || compose.sending.value || compose.leaving.value || compose.sent.value || compose.closed.value) return
+        compose.error.value = null
+        compose.filesOf.value = null
+        dataScope.launch { saveDraft(compose) }
+    }
+
+    /** Runs [add] while nothing else can save, send or move the message, then saves it. */
+    private fun addFiles(compose: ComposeUiState, add: suspend () -> Unit): Job {
+        compose.addingFiles.value = true
+        return dataScope.launch {
+            try {
+                compose.storing.withLock {
+                    // A tap on Send meanwhile waits for this, and does not send when it failed.
+                    val error = attempt { add() }.exceptionOrNull() ?: return@withLock
+                    compose.error.value = when ((error as? MailException)?.kind) {
+                        MailErrorKind.TooLargeToSend -> tooLargeText(compose.accountId.value)
+                        null -> app.getString(R.string.file_unreadable)
+                        else -> app.getString(mailErrorRes(error))
+                    }
+                }
+                if (compose.current() != compose.saved.value && !compose.sent.value && !compose.closed.value) saveDraft(compose)
+            } finally {
+                compose.addingFiles.value = false
+            }
+        }
+    }
+
+    private suspend fun tooLargeText(accountId: String): String {
+        val room = attempt { container.repository.fileRoom(accountId) }.getOrDefault(Attachments.MAX_TOTAL_BYTES)
+        return if (room >= Attachments.MAX_TOTAL_BYTES) app.getString(R.string.files_too_large)
+        else app.getString(R.string.files_over_server_limit, Formatter.formatShortFileSize(app, room))
+    }
+
+    fun removeFile(compose: ComposeUiState, file: DraftFile) {
+        if (compose.sending.value || compose.leaving.value || compose.sent.value || compose.closed.value) return
+        compose.error.value = null
+        compose.files.value -= file
+        dataScope.launch {
+            compose.storing.withLock { attempt { container.repository.removeFile(file.id) } }
+            if (compose.hasContent() && !compose.sent.value && !compose.closed.value) saveDraft(compose)
+        }
+    }
+
     /** Puts the message in the Outbox, which closes the compose screen, and starts sending it. */
     fun sendCompose(compose: ComposeUiState) {
         if (compose.sending.value || compose.sent.value) return
@@ -904,6 +1045,11 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                 // The sender was being changed and that failed. Nothing may go from the old account.
                 if (compose.error.value != null) {
                     compose.sending.value = false
+                    return@launch
+                }
+                if (compose.filesOf.value != null) {
+                    compose.sending.value = false
+                    compose.error.value = app.getString(R.string.forward_files_missing)
                     return@launch
                 }
                 val from = compose.accountId.value
@@ -1045,6 +1191,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     fun leaveCompose(compose: ComposeUiState) {
         if (compose.sending.value || compose.leaving.value || compose.sent.value || compose.closed.value) return
         compose.leaving.value = true
+        compose.forwardJob?.cancel()
         dataScope.launch {
             if (compose.hasContent()) {
                 val result = saveDraft(compose, uploadNow = true)
@@ -1131,7 +1278,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** The starting fields for Forward. */
-    fun forwardSeed(message: FullMessage): ComposeSeed = Reply.forward(message)
+    fun forwardSeed(message: FullMessage): ComposeSeed =
+        Reply.forward(message, withFiles = message.summary.uid == null || message.summary.sizeBytes <= MailRepository.MAX_BODY_BYTES)
 
     fun setBackgroundSync(enabled: Boolean) {
         viewModelScope.launch { container.settings.setBackgroundSync(enabled) }

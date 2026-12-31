@@ -1,6 +1,7 @@
 package app.kiri.email.data
 
 import app.kiri.email.mail.Addresses
+import app.kiri.email.mail.Attachment
 import app.kiri.email.mail.Attachments
 import app.kiri.email.mail.FetchedBody
 import app.kiri.email.mail.FetchedHeader
@@ -12,12 +13,17 @@ import app.kiri.email.mail.MailException
 import app.kiri.email.mail.MailFlag
 import app.kiri.email.mail.MailboxInfo
 import app.kiri.email.mail.MimeParser
+import app.kiri.email.mail.OutgoingFile
 import app.kiri.email.mail.OutgoingMail
 import app.kiri.email.mail.RemoteImages
 import app.kiri.email.mail.SecureSocket
 import app.kiri.email.mail.SmtpClient
 import app.kiri.email.mail.TlsSockets
 import app.kiri.email.mail.networkCall
+import java.io.ByteArrayOutputStream
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -29,9 +35,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.util.Locale
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The one place that combines the network, the encrypted database and the Keystore secrets.
@@ -105,7 +108,7 @@ class MailRepository(
             createdAt = now,
             login = form.login.filter { it.code >= 0x20 }.trim().take(254).takeIf { it != email }.orEmpty(),
         )
-        val boxes = checkSignIn(probe, form.password)
+        val (boxes, sizeLimit) = checkSignIn(probe, form.password)
         val roles = ImapWire.specialFolders(boxes)
         val id = UUID.randomUUID().toString()
         val account = probe.copy(id = id, sentFolder = roles[Folder.Sent] ?: "Sent")
@@ -113,6 +116,7 @@ class MailRepository(
         try {
             db.insertAccount(account)
             storeFolderState(account, boxes)
+            noteSizeLimit(id, sizeLimit)
         } catch (error: Throwable) {
             runCatching { db.deleteAccount(id) }
             secrets.removePassword(id)
@@ -121,16 +125,21 @@ class MailRepository(
         account
     }
 
-    /** Signs in to both servers of [account]. Returns the mailboxes, which a new account needs. */
-    private fun checkSignIn(account: Account, password: String): List<MailboxInfo> {
+    /** Signs in to both servers of [account]. Returns the mailboxes, which a new account needs, and the size limit for mail. */
+    private fun checkSignIn(account: Account, password: String): Pair<List<MailboxInfo>, Long?> {
         val boxes = networkCall {
             ImapClient(account, password, sockets).use { imap ->
                 imap.connect()
                 imap.listMailboxes()
             }
         }
-        networkCall { SmtpClient(account, password, sockets).use { smtp -> smtp.connect() } }
-        return boxes
+        val limit = networkCall {
+            SmtpClient(account, password, sockets).use { smtp ->
+                smtp.connect()
+                smtp.sizeLimit
+            }
+        }
+        return boxes to limit
     }
 
     /**
@@ -141,7 +150,7 @@ class MailRepository(
     suspend fun updatePassword(accountId: String, password: String) = withContext(Dispatchers.IO) {
         if (password.isEmpty()) throw MailException(MailErrorKind.Auth)
         val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
-        checkSignIn(account, password)
+        val (_, sizeLimit) = checkSignIn(account, password)
         secrets.putPassword(accountId, password)
         sessions.closeAll()
         // The account can have been removed during the check. Its password must not stay behind.
@@ -149,6 +158,7 @@ class MailRepository(
             secrets.removePassword(accountId)
             throw MailException(MailErrorKind.NotConfigured)
         }
+        noteSizeLimit(accountId, sizeLimit)
         for ((id, kind) in readFailures(accountId)) if (kind == MailErrorKind.Auth) setFailure(accountId, id, null)
         outboxChanged()
     }
@@ -622,10 +632,65 @@ class MailRepository(
         }
     }
 
-    /** The bytes of one attachment. They are fetched each time and never stored by Kiri. */
+    /**
+     * The bytes of one attachment. Those of received mail are fetched each time and never stored by
+     * Kiri. A message written here has its own.
+     */
     suspend fun attachmentBytes(messageId: String, index: Int): ByteArray = ImapSessions.cancellable {
         val summary = db.summary(messageId) ?: throw MailException(MailErrorKind.Protocol)
+        if (summary.uid == null) {
+            return@cancellable wholeFile(db.draftFiles(messageId).getOrNull(index) ?: throw MailException(MailErrorKind.Protocol))
+        }
         MimeParser.attachmentBytes(fetchBody(summary).bytes, index) ?: throw MailException(MailErrorKind.Protocol)
+    }
+
+    /** Reads the stored pieces of [file] in order. */
+    private fun readFile(file: DraftFile, take: (ByteArray) -> Unit) {
+        var part = 0
+        while (true) take(db.filePart(file.id, part++) ?: return)
+    }
+
+    private fun wholeFile(file: DraftFile): ByteArray {
+        val out = ByteArrayOutputStream(file.info.sizeBytes.toInt())
+        readFile(file) { out.write(it) }
+        return out.toByteArray()
+    }
+
+    private fun outgoing(files: List<DraftFile>): List<OutgoingFile> = files.map { file -> OutgoingFile(file.info) { take -> readFile(file, take) } }
+
+    /** Adds a file to the draft [draftId]. The caller has checked the limits in [Attachments]. */
+    suspend fun addFile(draftId: String, info: Attachment, bytes: ByteArray): DraftFile = withContext(Dispatchers.IO) { db.addFile(draftId, info, bytes) }
+
+    suspend fun removeFile(id: String) = withContext(Dispatchers.IO) { db.deleteFile(id) }
+
+    /** Tidies up after Kiri was closed while a file was being added. Only when nothing is being written. */
+    suspend fun removeStrayFiles() = withContext(Dispatchers.IO) { db.deleteStrayFiles() }
+
+    /** How many bytes of files a message of [accountId] can have, by what its mail server last said. */
+    suspend fun fileRoom(accountId: String): Long = withContext(Dispatchers.IO) { Attachments.roomFor(db.meta(sizeLimitKey(accountId))?.toLongOrNull()) }
+
+    private fun sizeLimitKey(accountId: String): String = "smtp_size_$accountId"
+
+    private fun noteSizeLimit(accountId: String, limit: Long?) {
+        if (limit == null) db.removeMeta(sizeLimitKey(accountId)) else db.setMeta(sizeLimitKey(accountId), limit.toString())
+    }
+
+    /** Copies all files of the message [messageId] to the draft [draftId], with one download. At most [room] bytes. */
+    suspend fun copyFiles(messageId: String, draftId: String, room: Long): List<DraftFile> = ImapSessions.cancellable {
+        val message = db.fullMessage(messageId) ?: throw MailException(MailErrorKind.Protocol)
+        val own = if (message.summary.uid == null) db.draftFiles(messageId) else emptyList()
+        val raw = if (message.summary.uid == null) null else fetchBody(message.summary).bytes
+        // All of them or none, so that no file is missing without notice.
+        val files = message.attachments.mapIndexed { index, info ->
+            info to ((if (raw != null) MimeParser.attachmentBytes(raw, index) else own.getOrNull(index)?.let { wholeFile(it) })
+                ?: throw MailException(MailErrorKind.Protocol))
+        }
+        val before = db.draftFiles(draftId)
+        val total = files.sumOf { it.second.size.toLong() } + before.sumOf { it.info.sizeBytes }
+        if (files.size + before.size > Attachments.MAX_FILES || total > room) {
+            throw MailException(MailErrorKind.TooLargeToSend)
+        }
+        db.addForwarded(draftId, files)
     }
 
     /**
@@ -867,6 +932,8 @@ class MailRepository(
      * draft copy is removed, so that another device does not offer a message already on its way.
      */
     suspend fun queueMessage(accountId: String, draftId: String, seed: ComposeSeed) = withContext(Dispatchers.IO) {
+        // The compose screen says this first. Nothing may go out with files missing.
+        check(seed.filesOf == null) { "Files missing" }
         saveDraft(accountId, draftId, seed)
         val messageId = db.localDraft(accountId, draftId)?.messageId
         // The move comes first: a removed server copy would otherwise look like a deleted draft.
@@ -965,12 +1032,14 @@ class MailRepository(
             inReplyTo = seed.inReplyTo.takeIf { it.isNotBlank() },
             references = seed.references.takeIf { it.isNotBlank() },
             dateMillis = message.dateMillis,
+            files = outgoing(seed.files),
         )
         val token = OutboxRules.messageToken(id, message.dateMillis)
         val built = OutgoingMail.build(account, draft, token)
         networkCall {
             SmtpClient(account, password, sockets).use { smtp ->
                 smtp.connect()
+                runCatching { noteSizeLimit(accountId, smtp.sizeLimit) }
                 smtp.sendMessage(built.bytes, account.email, Addresses.plainList(draft.to + draft.cc + draft.bcc)) {
                     runCatching { journal.add(SentRecord(accountId, id, token, message.dateMillis)) }
                 }
@@ -1080,7 +1149,7 @@ class MailRepository(
         val password = secrets.getPassword(accountId) ?: return
         val path = cachedPath(accountId, Folder.Drafts)
         if (path.isNullOrBlank()) return
-        val built = OutgoingMail.buildDraft(account, draft.seed, draft.messageId, draft.dateMillis)
+        val built = OutgoingMail.buildDraft(account, draft.seed, draft.messageId, draft.dateMillis, outgoing(draft.seed.files))
         val newUid = networkCall {
             sessions.use(account, password) { imap ->
                 if (imap.selectOrNull(path) == null) return@use null

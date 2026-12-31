@@ -4,6 +4,7 @@ import app.kiri.email.mail.Attachment
 import app.kiri.email.mail.ImapWire
 import app.kiri.email.mail.MailAddress
 import app.kiri.email.mail.MailErrorKind
+import app.kiri.email.mail.OutgoingFile
 import app.kiri.email.mail.RemoteImage
 
 /** How a connection is protected. Kiri never uses an unencrypted connection. */
@@ -122,6 +123,9 @@ data class FullMessage(
 /** A message that was moved to another server folder. [row] brings it back on screen at once. */
 data class MovedMail(val messageId: String, val from: Folder, val to: Folder, val row: SavedRow)
 
+/** A file added to a message that is being written. */
+data class DraftFile(val id: String, val info: Attachment)
+
 /** What the compose screen starts with. */
 data class ComposeSeed(
     val to: String = "",
@@ -132,6 +136,12 @@ data class ComposeSeed(
     val inReplyTo: String = "",
     val references: String = "",
     val draftId: String? = null,
+    /** The files to send, in order. Their bytes are in the database. */
+    val files: List<DraftFile> = emptyList(),
+    /** The account it belongs to, or null for the one that is open. */
+    val accountId: String? = null,
+    /** A forwarded message whose files still have to be added. Until then this cannot be sent. */
+    val filesOf: String? = null,
     /** Why the last try to send this message failed, shown when it is opened for editing. */
     val sendError: MailErrorKind? = null,
 )
@@ -146,6 +156,7 @@ data class OutgoingDraft(
     val inReplyTo: String? = null,
     val references: String? = null,
     val dateMillis: Long = System.currentTimeMillis(),
+    val files: List<OutgoingFile> = emptyList(),
 )
 
 /**

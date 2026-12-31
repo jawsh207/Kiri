@@ -9,6 +9,7 @@ import net.zetetic.database.NoopTarget
 import net.zetetic.database.sqlcipher.SQLiteConnection
 import net.zetetic.database.sqlcipher.SQLiteDatabase
 import net.zetetic.database.sqlcipher.SQLiteDatabaseHook
+import app.kiri.email.mail.Attachment
 import app.kiri.email.mail.Attachments
 import app.kiri.email.mail.MailFlag
 import app.kiri.email.mail.RemoteImages
@@ -64,7 +65,7 @@ data class LocalDraftRecord(
 class SavedRow(val id: String, val values: ContentValues)
 
 private const val DRAFT_COLUMNS =
-    "id, to_addrs, cc_addrs, bcc_addrs, subject, body_text, in_reply_to, refs, message_id, date_millis, draft_uid, draft_dirty"
+    "id, to_addrs, cc_addrs, bcc_addrs, subject, body_text, in_reply_to, refs, message_id, date_millis, draft_uid, draft_dirty, files_from"
 
 /** Splits a search into up to eight folded words. */
 internal fun searchWords(query: String): List<String> =
@@ -78,7 +79,7 @@ internal fun matchesSearchWords(words: List<String>, fields: List<String>): Bool
 }
 
 /** Goes up when the tables change. A change also has to say what happens to a file of the version before. */
-private const val SCHEMA_VERSION = 9
+private const val SCHEMA_VERSION = 11
 
 /** The version of Kiri 0.1.0, the oldest that can be on a phone. */
 private const val OLDEST_VERSION = 8
@@ -134,7 +135,8 @@ private fun createSchema(db: SQLiteDatabase) {
             reply_to TEXT NOT NULL DEFAULT '',
             seen_pending INTEGER NOT NULL DEFAULT 0,
             star_pending INTEGER NOT NULL DEFAULT 0,
-            attachments TEXT NOT NULL DEFAULT ''
+            attachments TEXT NOT NULL DEFAULT '',
+            files_from TEXT NOT NULL DEFAULT ''
         )
         """.trimIndent(),
     )
@@ -142,7 +144,30 @@ private fun createSchema(db: SQLiteDatabase) {
     db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_uid ON messages(account_id, folder, uid) WHERE uid IS NOT NULL")
     db.execSQL(MESSAGE_ID_INDEX)
     db.execSQL("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
+    createFileTables(db)
     db.version = SCHEMA_VERSION
+}
+
+/**
+ * Files added to messages written here. The bytes are in pieces, as one row can only hold so much.
+ * They go with their message, however that is removed.
+ */
+private fun createFileTables(db: SQLiteDatabase) {
+    db.execSQL(
+        "CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY NOT NULL, message_id TEXT NOT NULL, " +
+            "position INTEGER NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL, size_bytes INTEGER NOT NULL)",
+    )
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_files_message ON files(message_id, position)")
+    db.execSQL(
+        "CREATE TABLE IF NOT EXISTS file_parts (file_id TEXT NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (file_id, part))",
+    )
+    db.execSQL(
+        "CREATE TRIGGER IF NOT EXISTS files_gone AFTER DELETE ON files BEGIN DELETE FROM file_parts WHERE file_id = OLD.id; END",
+    )
+    db.execSQL(
+        "CREATE TRIGGER IF NOT EXISTS message_gone AFTER DELETE ON messages WHEN OLD.uid IS NULL " +
+            "BEGIN DELETE FROM files WHERE message_id = OLD.id; END",
+    )
 }
 
 private const val MESSAGE_ID_INDEX = "CREATE INDEX IF NOT EXISTS idx_messages_message_id ON messages(account_id, message_id COLLATE NOCASE)"
@@ -157,6 +182,8 @@ private fun upgradeSchema(db: SQLiteDatabase, from: Int) {
         db.execSQL("ALTER TABLE accounts ADD COLUMN login TEXT NOT NULL DEFAULT ''")
         db.execSQL(MESSAGE_ID_INDEX)
     }
+    if (from < 10) createFileTables(db)
+    if (from < 11) db.execSQL("ALTER TABLE messages ADD COLUMN files_from TEXT NOT NULL DEFAULT ''")
     db.version = SCHEMA_VERSION
 }
 
@@ -253,8 +280,8 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             db.delete("accounts", "id = ?", arrayOf(accountId))
             db.delete(
                 "meta",
-                "key = ? OR key = ? OR key = ? OR key = ? OR key LIKE ? OR key LIKE ? OR key LIKE ? OR key LIKE ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ?",
-                arrayOf("label_$accountId", "baseline_$accountId", "highest_uid_$accountId", "seen_uid_$accountId", "depth_${accountId}_%", "older_${accountId}_%", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId", "draft_deletes_$accountId", "outbox_failed_$accountId", "unread_$accountId", "pinned_$accountId", "delimiter_$accountId"),
+                "key = ? OR key = ? OR key = ? OR key = ? OR key LIKE ? OR key LIKE ? OR key LIKE ? OR key LIKE ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ?",
+                arrayOf("label_$accountId", "baseline_$accountId", "highest_uid_$accountId", "seen_uid_$accountId", "depth_${accountId}_%", "older_${accountId}_%", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId", "draft_deletes_$accountId", "outbox_failed_$accountId", "unread_$accountId", "pinned_$accountId", "delimiter_$accountId", "smtp_size_$accountId"),
             )
             db.setTransactionSuccessful()
         } finally {
@@ -429,21 +456,24 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
     fun finishSend(sent: LocalSent, draftId: String) {
         db.beginTransaction()
         try {
-            val removed = db.delete(
-                "messages",
-                "account_id = ? AND id = ? AND folder = ? AND uid IS NULL",
-                arrayOf(sent.accountId, draftId, Folder.Outbox.key),
-            )
-            if (removed > 0) insertSent(sent)
+            if (localDraft(sent.accountId, draftId, Folder.Outbox) != null) {
+                val sentId = UUID.randomUUID().toString()
+                val files = Attachments.encode(draftFiles(draftId).map { it.info })
+                // The files go with the message, before removing the old row would take them along.
+                db.execSQL("UPDATE files SET message_id = ? WHERE message_id = ?", arrayOf<Any?>(sentId, draftId))
+                db.delete("messages", "account_id = ? AND id = ?", arrayOf(sent.accountId, draftId))
+                insertSent(sent, sentId, files)
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
     }
 
-    private fun insertSent(sent: LocalSent) {
+    private fun insertSent(sent: LocalSent, id: String, files: String) {
         val values = ContentValues().apply {
-            put("id", UUID.randomUUID().toString())
+            put("id", id)
+            put("attachments", files)
             put("account_id", sent.accountId)
             put("folder", Folder.Sent.key)
             putNull("uid")
@@ -500,7 +530,6 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             put("message_id", "<$draftId@kiri.local>")
             put("in_reply_to", seed.inReplyTo)
             put("refs", seed.references)
-            put("size_bytes", seed.body.toByteArray(Charsets.UTF_8).size.toLong())
             put("body_text", seed.body)
             put("body_html", "")
             put("remote_images", "")
@@ -509,6 +538,14 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         try {
             // Signing out can finish first. Its mail must not come back.
             checkNotNull(account(accountId)) { "Account removed" }
+            // A message that changes its sender gets a new id, and its files follow it.
+            for (file in seed.files) db.execSQL("UPDATE files SET message_id = ? WHERE id = ?", arrayOf<Any?>(draftId, file.id))
+            val files = draftFiles(draftId).map { it.info }
+            values.put("attachments", Attachments.encode(files))
+            values.put("size_bytes", seed.body.toByteArray(Charsets.UTF_8).size + files.sumOf { it.sizeBytes })
+            // [addForwarded] clears this. A save that was under way then must not bring it back, or the
+            // files would be added twice.
+            if (seed.filesOf == null) values.put("files_from", "")
             val updated = db.update(
                 "messages",
                 values,
@@ -518,6 +555,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             if (updated == 0) {
                 values.put("id", draftId)
                 values.putNull("draft_uid")
+                values.put("files_from", seed.filesOf.orEmpty())
                 db.insertOrThrow("messages", null, values)
             }
             db.setTransactionSuccessful()
@@ -587,6 +625,8 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
                         inReplyTo = cursor.getString(6),
                         references = cursor.getString(7),
                         draftId = id,
+                        files = draftFiles(id),
+                        filesOf = cursor.getString(12).ifEmpty { null },
                     ),
                     messageId = cursor.getString(8),
                     dateMillis = cursor.getLong(9),
@@ -660,7 +700,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
     @Synchronized
     fun draftSeed(id: String): ComposeSeed? {
         db.rawQuery(
-            "SELECT to_addrs, cc_addrs, bcc_addrs, subject, body_text, in_reply_to, refs FROM messages WHERE id = ? AND folder = ? AND uid IS NULL",
+            "SELECT to_addrs, cc_addrs, bcc_addrs, subject, body_text, in_reply_to, refs, files_from FROM messages WHERE id = ? AND folder = ? AND uid IS NULL",
             arrayOf(id, Folder.Drafts.key),
         ).use { cursor ->
             if (!cursor.moveToFirst()) return null
@@ -673,8 +713,68 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
                 inReplyTo = cursor.getString(5),
                 references = cursor.getString(6),
                 draftId = id,
+                files = draftFiles(id),
+                filesOf = cursor.getString(7).ifEmpty { null },
             )
         }
+    }
+
+    // ---- Files of messages written here --------------------------------------------------
+
+    /** The files of a message written here, in the order they were added. */
+    @Synchronized
+    fun draftFiles(messageId: String): List<DraftFile> {
+        val out = mutableListOf<DraftFile>()
+        db.rawQuery("SELECT id, name, type, size_bytes FROM files WHERE message_id = ? ORDER BY position ASC", arrayOf(messageId)).use { cursor ->
+            while (cursor.moveToNext()) out += DraftFile(cursor.getString(0), Attachment(cursor.getString(1), cursor.getString(2), cursor.getLong(3)))
+        }
+        return out
+    }
+
+    /** Stores a file for [messageId], after the ones it has. The message itself may be saved later. */
+    @Synchronized
+    fun addFile(messageId: String, info: Attachment, bytes: ByteArray): DraftFile {
+        val file = DraftFile(UUID.randomUUID().toString(), info.copy(sizeBytes = bytes.size.toLong()))
+        batch {
+            db.execSQL(
+                "INSERT INTO files (id, message_id, position, name, type, size_bytes) " +
+                    "VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM files WHERE message_id = ?), ?, ?, ?)",
+                arrayOf<Any?>(file.id, messageId, messageId, info.name, info.type, bytes.size),
+            )
+            for ((part, start) in (bytes.indices step Attachments.PIECE_BYTES).withIndex()) {
+                db.execSQL(
+                    "INSERT INTO file_parts (file_id, part, data) VALUES (?, ?, ?)",
+                    arrayOf<Any?>(file.id, part, bytes.copyOfRange(start, minOf(start + Attachments.PIECE_BYTES, bytes.size))),
+                )
+            }
+        }
+        return file
+    }
+
+    /** Adds the files of a forwarded message to [draftId] and notes that none are missing any more. */
+    @Synchronized
+    fun addForwarded(draftId: String, files: List<Pair<Attachment, ByteArray>>): List<DraftFile> = batch {
+        db.execSQL("UPDATE messages SET files_from = '' WHERE id = ? AND uid IS NULL", arrayOf<Any?>(draftId))
+        files.map { (info, bytes) -> addFile(draftId, info, bytes) }
+    }
+
+    @Synchronized
+    fun deleteFile(id: String) {
+        db.delete("files", "id = ?", arrayOf(id))
+    }
+
+    /** One piece of a file, or null after the last. */
+    @Synchronized
+    fun filePart(id: String, part: Int): ByteArray? {
+        db.rawQuery("SELECT data FROM file_parts WHERE file_id = ? AND part = CAST(? AS INTEGER)", arrayOf(id, part.toString())).use { cursor ->
+            return if (cursor.moveToFirst()) cursor.getBlob(0) else null
+        }
+    }
+
+    /** Removes files whose message was never saved, because Kiri was closed at that moment. */
+    @Synchronized
+    fun deleteStrayFiles() {
+        db.execSQL("DELETE FROM files WHERE message_id NOT IN (SELECT id FROM messages WHERE uid IS NULL)")
     }
 
     @Synchronized

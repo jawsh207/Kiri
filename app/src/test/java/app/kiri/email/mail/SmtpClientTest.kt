@@ -309,4 +309,61 @@ class SmtpClientTest {
             thread.join(1000)
         }
     }
+
+    private fun file(name: String, type: String, bytes: ByteArray) = OutgoingFile(Attachment(name, type, bytes.size.toLong())) { take ->
+        for (start in bytes.indices step Attachments.PIECE_BYTES) take(bytes.copyOfRange(start, minOf(start + Attachments.PIECE_BYTES, bytes.size)))
+    }
+
+    private fun withFiles(vararg files: OutgoingFile) = OutgoingMail.build(
+        TestTls.account("localhost", 1, TlsMode.Implicit, smtp = true),
+        OutgoingDraft(to = listOf(MailAddress("", "alice@example.com")), subject = "Files", body = "See files", files = files.toList()),
+    )
+
+    @Test
+    fun filesArriveAsTheyWere() {
+        val random = java.util.Random(1)
+        // Sizes around a line of base64 and around a stored piece, where a mistake would show.
+        val sizes = listOf(0, 1, 56, 57, 58, 114, Attachments.PIECE_BYTES - 1, Attachments.PIECE_BYTES, Attachments.PIECE_BYTES + 1, 700_001)
+        val contents = sizes.map { size -> ByteArray(size).also { random.nextBytes(it) } }
+        val built = withFiles(*contents.mapIndexed { index, bytes -> file("f$index.bin", "application/octet-stream", bytes) }.toTypedArray())
+        val parsed = MimeParser.parse(built.bytes).content
+        assertEquals("See files", parsed.text)
+        assertEquals(sizes.indices.map { "f$it.bin" }, parsed.attachments.map { it.name })
+        contents.forEachIndexed { index, bytes -> assertArrayEquals("size ${bytes.size}", bytes, MimeParser.attachmentBytes(built.bytes, index)) }
+        assertTrue(String(built.bytes, Charsets.US_ASCII).split("\r\n").all { it.length <= 78 })
+    }
+
+    @Test
+    fun fileNamesKeepTheirLettersAndCannotAddHeaders() {
+        val long = "Übersicht ".repeat(11) + ".pdf"
+        val names = listOf("plan (1).pdf", "Résumé 日本.pdf", long, "a\r\nBcc: x@example.com.txt", "it's; 100%.txt")
+        val built = withFiles(*names.map { file(it, "application/pdf", byteArrayOf(1)) }.toTypedArray())
+        val parsed = MimeParser.parse(built.bytes).content.attachments.map { it.name }
+        assertEquals(listOf(names[0], names[1], long), parsed.take(3))
+        assertEquals("it's; 100%.txt", parsed[4])
+        val lines = String(built.bytes, Charsets.US_ASCII).split("\r\n")
+        assertFalse(lines.any { it.startsWith("Bcc:") })
+        assertTrue(lines.all { it.length < 200 })
+        val mail = String(withFiles(file("m.eml", "message/rfc822", byteArrayOf(1))).bytes)
+        assertFalse(mail.contains("message/rfc822"))
+    }
+
+    @Test
+    fun aFileThatIsNotAsLongAsNotedIsNotSent() {
+        for (size in listOf(5L, 500L)) {
+            expectKind(MailErrorKind.Protocol) { withFiles(OutgoingFile(Attachment("a", "text/plain", size)) { it(ByteArray(100)) }) }
+        }
+    }
+
+    @Test
+    fun aMessageOverTheServersLimitIsNotStarted() {
+        FakeSmtpServer(TlsMode.Implicit).use { server ->
+            val account = TestTls.account("localhost", server.port, TlsMode.Implicit, smtp = true)
+            SmtpClient(account, password, TestTls.sockets()).use { smtp ->
+                smtp.connect()
+                expectKind(MailErrorKind.TooLargeToSend) { smtp.sendMessage(ByteArray(5_242_881), account.email, listOf("alice@example.com")) }
+            }
+            assertTrue(server.commands.none { it.startsWith("MAIL") })
+        }
+    }
 }

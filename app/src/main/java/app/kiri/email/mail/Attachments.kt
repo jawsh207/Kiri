@@ -2,12 +2,32 @@ package app.kiri.email.mail
 
 import java.io.ByteArrayOutputStream
 
-/** A file sent with a message. Only this description is stored; the file stays on the server. */
+/** A file sent with a message. For received mail only this is stored; the file stays on the server. */
 data class Attachment(val name: String, val type: String, val sizeBytes: Long)
+
+/**
+ * A file to send. [read] hands over its bytes in order, in pieces whose length is a multiple of 57
+ * except the last. That is one line of base64, so each piece can be encoded by itself.
+ */
+class OutgoingFile(val info: Attachment, val read: ((ByteArray) -> Unit) -> Unit)
 
 /** Reads attachment names safely and keeps the list as text for the database. */
 object Attachments {
     private const val MAX_NAME_CHARS = 120
+
+    /** The most that the files of one message can be together. Base64 makes it 25 MB, a common limit. */
+    const val MAX_TOTAL_BYTES = 18_000_000L
+    const val MAX_FILES = 20
+
+    /** How much of a message is not files: its text, the headers and some room to spare. */
+    private const val TEXT_ROOM_BYTES = 200_000L
+
+    /** How big the files of one message can be when the mail server takes messages up to [serverLimit]. */
+    fun roomFor(serverLimit: Long?): Long =
+        if (serverLimit == null) MAX_TOTAL_BYTES else ((serverLimit - TEXT_ROOM_BYTES) / 78 * 57).coerceIn(0, MAX_TOTAL_BYTES)
+
+    /** Bytes per stored piece of a file: a multiple of 57, and small enough for one database row. */
+    const val PIECE_BYTES = 57 * 4_000
     private val TYPE = Regex("^[a-z0-9][a-z0-9.+-]{0,60}/[a-z0-9][a-z0-9.+-]{0,80}$")
     private val UNSAFE = Regex("[\\\\/:*?\"<>|]")
 
