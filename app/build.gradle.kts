@@ -17,6 +17,7 @@ android {
         targetSdk = 36 // Android 16
         versionCode = versionLines[0].toInt()
         versionName = versionLines[1]
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     // Unit tests run on the computer, not a phone. Android calls the tested code happens to make
@@ -97,6 +98,9 @@ dependencies {
     implementation(libs.jsoup)
 
     testImplementation(libs.junit)
+    androidTestImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.ext.junit)
 }
 
 // APKs are named kiri-dev.apk / kiri-release.apk.

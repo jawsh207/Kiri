@@ -118,6 +118,7 @@ import app.kiri.email.ui.components.segmentShape
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 
 /**
@@ -665,6 +666,9 @@ private fun MessagePage(
 ) {
     val context = LocalContext.current
     val selectionMode = selectedIds.isNotEmpty()
+    // With thousands of messages this is too much work for every tap. A new day moves them on.
+    val today = LocalDate.now()
+    val daySections = remember(messages, today, context) { sections(messages, today, context) }
     ListPage(
         listState = listState,
         // An empty list has its own loading shape in the middle, so the one at the top stays away.
@@ -699,7 +703,6 @@ private fun MessagePage(
                 }
             }
         } else {
-            val daySections = sections(messages, context)
             for (section in daySections) {
                 item(key = "header:${section.title}") {
                     SectionHeader(section.title, modifier = Modifier.animateItem())
@@ -932,9 +935,8 @@ private class DaySection(val title: String, val messages: List<MessageSummary>)
 private val WHITESPACE_SPLIT = Regex("\\s+")
 
 /** Splits the already newest-first list into Today, Yesterday and Earlier. */
-private fun sections(messages: List<MessageSummary>, context: android.content.Context): List<DaySection> {
+private fun sections(messages: List<MessageSummary>, today: LocalDate, context: android.content.Context): List<DaySection> {
     val zone = ZoneId.systemDefault()
-    val today = Instant.now().atZone(zone).toLocalDate()
     val yesterday = today.minusDays(1)
     val todayLabel = context.getString(R.string.section_today)
     val yesterdayLabel = context.getString(R.string.section_yesterday)

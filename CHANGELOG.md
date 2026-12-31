@@ -38,6 +38,7 @@ Fixes:
 
 Faster and lighter:
 
+- A very long plain-text message opens with its start and a **Show all** button.
 - Lists open faster, because they no longer read the text of every stored message.
 - A draft with files is not uploaded while you still write it, and opening Drafts does not wait for one.
 - Uploading a draft with files no longer holds up new mail, archiving, moving and deleting.

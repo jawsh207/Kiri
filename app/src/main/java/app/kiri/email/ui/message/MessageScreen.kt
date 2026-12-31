@@ -283,6 +283,9 @@ private fun MessageContent(
     val ccLine = summary.cc.takeIf { it.isNotBlank() }?.let { stringResource(R.string.message_cc, it) }
     val recipients = listOfNotNull(toLine, ccLine).joinToString(" · ")
     val hasImages = message.bodyHtml.isNotBlank() && message.remoteImages.isNotEmpty()
+    // A very long text holds up the screen while it is laid out, so all of it is only shown on request.
+    var showAll by remember(summary.id) { mutableStateOf(false) }
+    val shownText = remember(message.bodyText, showAll) { if (showAll) message.bodyText else startOfText(message.bodyText) }
     // The WebView could not draw this message, so its text is shown instead.
     var plainOnly by remember(summary.id) { mutableStateOf(false) }
     val imageUrls = remember(message.remoteImages) { message.remoteImages.map { it.url }.toSet() }
@@ -382,7 +385,10 @@ private fun MessageContent(
                     }
                     message.bodyText.isNotBlank() -> {
                         SelectionContainer {
-                            Text(linkedText(message.bodyText, onOpenLink), style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface)
+                            Text(linkedText(shownText, onOpenLink), style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface)
+                        }
+                        if (shownText.length < message.bodyText.length) {
+                            TextButton(onClick = { showAll = true }) { Text(stringResource(R.string.show_all_text)) }
                         }
                     }
                     else -> {
@@ -415,6 +421,17 @@ private fun MessageContent(
         }
         Spacer(Modifier.height(32.dp))
     }
+}
+
+/** How much of a long text is shown at first. */
+private const val FIRST_CHARS = 40_000
+
+/** The first part of a long text, up to the end of a line, or all of a shorter one. */
+private fun startOfText(text: String): String {
+    if (text.length <= FIRST_CHARS) return text
+    val lineEnd = text.lastIndexOf('\n', FIRST_CHARS)
+    if (lineEnd > FIRST_CHARS / 2) return text.substring(0, lineEnd)
+    return text.substring(0, if (text[FIRST_CHARS - 1].isHighSurrogate()) FIRST_CHARS - 1 else FIRST_CHARS)
 }
 
 /**
