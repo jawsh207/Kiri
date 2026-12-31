@@ -150,6 +150,8 @@ data class ComposeSeed(
     val bcc: String = "",
     val subject: String = "",
     val body: String = "",
+    /** The text of a long forwarded message. It is sent after [body], but not edited with it. */
+    val quote: String = "",
     val inReplyTo: String = "",
     val references: String = "",
     val draftId: String? = null,
@@ -161,7 +163,10 @@ data class ComposeSeed(
     val filesOf: String? = null,
     /** Why the last try to send this message failed, shown when it is opened for editing. */
     val sendError: MailErrorKind? = null,
-)
+) {
+    /** All of the text, as it is sent. */
+    val text: String get() = body + quote
+}
 
 /** A message the user has asked to send. */
 data class OutgoingDraft(

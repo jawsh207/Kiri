@@ -480,4 +480,12 @@ class ImapClientTest {
         assertFalse(MimeParser.parseHeaders(edited.toByteArray()).ownCopy)
         assertFalse(MimeParser.parseHeaders("Subject: x\r\n\r\n".toByteArray()).ownCopy)
     }
+
+    @Test
+    fun anUploadCanCarryItsDate() {
+        FakeImapServer().use { server ->
+            withClient(server) { it.append("Sent Items", "x".toByteArray(), dateMillis = 1_750_000_000_000) }
+            assertTrue(server.commands.any { "(\\Seen) \"15-Jun-2025 15:06:40 +0000\" {1}" in it })
+        }
+    }
 }

@@ -36,14 +36,16 @@ object HtmlSanitizer {
             "textarea, meta, base, link, svg, canvas, video, audio, source, track, template"
     private val EVENT_ATTR = Regex("^on", RegexOption.IGNORE_CASE)
     private val UNSAFE_SCHEME = Regex("^\\s*(javascript|vbscript|data|file|content|blob|about|intent):", RegexOption.IGNORE_CASE)
+    // Mail can hold anything, so no pattern here may try the same run of characters in many ways. The + after
+    // a repeat stops that: what it took is never given back.
     private val CSS_IMPORT = Regex("@import[^;]*(;|$)", RegexOption.IGNORE_CASE)
-    private val CSS_URL = Regex("url\\(\\s*(?:\"([^\"]*)\"|'([^']*)'|([^)\\s'\"]*))\\s*\\)", RegexOption.IGNORE_CASE)
+    private val CSS_URL = Regex("url\\(\\s*+(?:\"([^\"]*+)\"|'([^']*+)'|([^()\\s'\"]*+))\\s*+\\)", RegexOption.IGNORE_CASE)
     private val CSS_DANGEROUS = Regex("expression\\s*\\(|javascript\\s*:|behavior\\s*:|-moz-binding", RegexOption.IGNORE_CASE)
     private val STYLE_DIM = Regex(
-        "(?:^|;)\\s*(width|height)\\s*:\\s*([0-9]*\\.?[0-9]+)\\s*(px|em|rem|%|pt|vw|vh)?\\s*(?:!important\\s*)?(?:;|$)",
+        "(?:^|;)\\s*+(width|height)\\s*+:\\s*+([0-9]{1,20}(?:\\.[0-9]{0,20})?|\\.[0-9]{1,20})\\s*+(px|em|rem|%|pt|vw|vh)?+\\s*+(?:!important\\s*+)?+(?:;|$)",
         RegexOption.IGNORE_CASE,
     )
-    private val DIMENSION = Regex("^([0-9]*\\.?[0-9]+)(px)?$", RegexOption.IGNORE_CASE)
+    private val DIMENSION = Regex("^([0-9]{1,20}(?:\\.[0-9]{0,20})?|\\.[0-9]{1,20})(px)?$", RegexOption.IGNORE_CASE)
     private val WHITESPACE = Regex("\\s+")
     private val BLANK_LINES = Regex("\n{3,}")
     private val HIDDEN_STYLE = Regex("(?:^|;)(?:display:none|visibility:hidden)(?:;|!|\\z)")

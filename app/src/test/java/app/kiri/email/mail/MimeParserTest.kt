@@ -1,5 +1,6 @@
 package app.kiri.email.mail
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -305,5 +306,63 @@ class MimeParserTest {
         val found = ImapWire.specialFolders(boxes)
         assertEquals(listOf("Archive", "Drafts", "Sent", "Trash"), found.keys.map { it.key }.sorted())
         assertEquals("Entw&APw-rfe", found.entries.first { it.key.key == "Drafts" }.value)
+    }
+
+    /** Nothing in a message may take more time than its size allows, or one mail stops every sync. */
+    @Test
+    fun hostileMailIsReadInTime() {
+        val spaces = " ".repeat(200_000)
+        val digits = "1".repeat(200_000)
+        fun html(body: String) = "Content-Type: text/html\r\n\r\n${body}hi".toByteArray()
+        val pieces = listOf("url(", "url('", "src=", "src='", "width:", "width:1", ";", "@import", "expression", "&", "<", "=", "(", "cid:", "style=\"")
+        val mails = mutableListOf(
+            html("<style>a{b:url($spaces x y}</style>"),
+            html("<img src='https://a.example/x.png' style='width:5${spaces}x'>"),
+            html("<img src='https://a.example/x.png' style='width:${digits}x'>"),
+            html("<img src='https://a.example/x.png' width='${digits}x'>"),
+            ("Content-Type: multipart/related; boundary=b\r\n\r\n--b\r\nContent-Type: text/html\r\n\r\n<img src=${spaces}z>\r\n--b\r\n" +
+                "Content-Type: image/png\r\nContent-ID: <p>\r\n\r\nabc\r\n--b--").toByteArray(),
+        )
+        for (piece in pieces) {
+            mails += html("<style>" + piece.repeat(60_000) + "</style>")
+            mails += html("<style>" + (piece + "  ").repeat(40_000) + "</style>")
+            mails += html("<img src='https://a.example/x.png' style=\"" + piece.replace("\"", "").repeat(60_000) + "\">")
+            mails += html("<p>" + piece.repeat(60_000) + "</p>")
+        }
+        val slow = mutableListOf<Int>()
+        for ((index, mail) in mails.withIndex()) {
+            var done = false
+            val reader = Thread(null, { MimeParser.parse(mail); done = true }, "reader", 1_000_000).apply { isDaemon = true; start() }
+            reader.join(8_000)
+            if (!done) slow += index
+        }
+        assertEquals("Mails that take too long", emptyList<Int>(), slow)
+    }
+
+    @Test
+    fun sizesInStylesAreStillRead() {
+        fun shown(style: String) = "<img" in MimeParser.parse("Content-Type: text/html\r\n\r\n<p>a</p><img src='https://a.example/x.png' $style>".toByteArray()).content.html
+        assertFalse(shown("style='color:red; width : 1px !important; height:20px'"))
+        assertFalse(shown("style='height:.5px'"))
+        assertFalse(shown("width='1'"))
+        assertFalse(shown("height='0.0px'"))
+        assertTrue(shown("style='width:100%;height:12.5px'"))
+        assertTrue(shown("width='20'"))
+        val css = MimeParser.parse("Content-Type: text/html\r\n\r\n<style>a{background:url( 'https://a.example/b.png' )}b{background:url(http://x.example/c.png)}</style>x".toByteArray()).content
+        assertEquals(listOf("https://a.example/b.png"), css.images.map { it.url })
+        assertFalse("x.example" in css.html)
+    }
+
+    @Test
+    fun picturesInTheTextAreListedAfterTheFiles() {
+        val raw = ("Content-Type: multipart/mixed; boundary=a\r\n\r\n--a\r\nContent-Type: multipart/related; boundary=b\r\n\r\n--b\r\nContent-Type: text/html\r\n\r\n" +
+            "<img src=\"cid:p1\">\r\n--b\r\nContent-Type: image/png; name=shot.png\r\nContent-ID: <p1>\r\nContent-Transfer-Encoding: base64\r\n\r\nAQIDBA==\r\n--b--\r\n" +
+            "--a\r\nContent-Type: application/pdf; name=a.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nCQk=\r\n--a--\r\n").toByteArray()
+        val files = MimeParser.parse(raw).content.attachments
+        assertEquals(listOf("a.pdf" to false, "shot.png" to true), files.map { it.name to it.inText })
+        assertArrayEquals(byteArrayOf(9, 9), MimeParser.attachmentBytes(raw, 0))
+        assertArrayEquals(byteArrayOf(1, 2, 3, 4), MimeParser.attachmentBytes(raw, 1))
+        assertEquals(null, MimeParser.attachmentBytes(raw, 2))
+        assertEquals(files, Attachments.decode(Attachments.encode(files)))
     }
 }

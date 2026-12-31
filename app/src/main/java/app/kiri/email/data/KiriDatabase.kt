@@ -71,7 +71,7 @@ data class LocalDraftRecord(
 class SavedRow(val id: String, val values: ContentValues)
 
 private const val DRAFT_COLUMNS =
-    "id, to_addrs, cc_addrs, bcc_addrs, subject, body_text, in_reply_to, refs, message_id, date_millis, draft_uid, draft_dirty, files_from"
+    "id, to_addrs, cc_addrs, bcc_addrs, subject, body_text, in_reply_to, refs, message_id, date_millis, draft_uid, draft_dirty, files_from, quote_text"
 
 /** Splits a search into up to eight folded words. */
 internal fun searchWords(query: String): List<String> =
@@ -85,7 +85,7 @@ internal fun matchesSearchWords(words: List<String>, fields: List<String>): Bool
 }
 
 /** Goes up when the tables change. A change also has to say what happens to a file of the version before. */
-private const val SCHEMA_VERSION = 11
+private const val SCHEMA_VERSION = 12
 
 /** The version of Kiri 0.1.0, the oldest that can be on a phone. */
 private const val OLDEST_VERSION = 8
@@ -142,7 +142,8 @@ private fun createSchema(db: SQLiteDatabase) {
             seen_pending INTEGER NOT NULL DEFAULT 0,
             star_pending INTEGER NOT NULL DEFAULT 0,
             attachments TEXT NOT NULL DEFAULT '',
-            files_from TEXT NOT NULL DEFAULT ''
+            files_from TEXT NOT NULL DEFAULT '',
+            quote_text TEXT NOT NULL DEFAULT ''
         )
         """.trimIndent(),
     )
@@ -190,6 +191,11 @@ private fun upgradeSchema(db: SQLiteDatabase, from: Int) {
     }
     if (from < 10) createFileTables(db)
     if (from < 11) db.execSQL("ALTER TABLE messages ADD COLUMN files_from TEXT NOT NULL DEFAULT ''")
+    if (from < 12) {
+        db.execSQL("ALTER TABLE messages ADD COLUMN quote_text TEXT NOT NULL DEFAULT ''")
+        // Pictures shown in the text are now listed as well. Such mail is read once more for that.
+        db.execSQL("UPDATE messages SET has_body = 0 WHERE uid IS NOT NULL AND body_html LIKE '%src=\"data:image/%'")
+    }
     db.version = SCHEMA_VERSION
 }
 
@@ -455,6 +461,21 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
     }
 
     /**
+     * Removes the server mail of all folders that are not in [listed], with the notes about them. A folder
+     * that was deleted or renamed on another device would otherwise stay in Starred for good.
+     */
+    fun forgetOtherFolders(accountId: String, listed: Set<String>) = batch {
+        val stored = mutableListOf<String>()
+        db.rawQuery("SELECT DISTINCT folder FROM messages WHERE account_id = ?", arrayOf(accountId)).use { cursor ->
+            while (cursor.moveToNext()) stored += cursor.getString(0)
+        }
+        for (key in stored.filter { it !in listed }) {
+            clearFolder(accountId, Folder.fromKey(key))
+            for (note in listOf("uidvalidity", "modseq", "depth", "older")) removeMeta("${note}_${accountId}_$key")
+        }
+    }
+
+    /**
      * Turns a sent Outbox message into its Sent copy in one step. Does nothing when the message is already
      * gone, so finishing the same send twice cannot make a second copy.
      */
@@ -517,7 +538,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
     fun saveDraft(accountId: String, draftId: String, fromName: String, fromAddress: String, seed: ComposeSeed, dateMillis: Long) {
         val folderKey = Folder.Drafts.key
         val subject = seed.subject.replace('\n', ' ').replace('\r', ' ').trim()
-        val preview = seed.body.replace(Regex("\\s+"), " ").trim().take(160)
+        val preview = seed.text.take(5_000).replace(Regex("\\s+"), " ").trim().take(160)
         val values = ContentValues().apply {
             put("account_id", accountId)
             put("folder", folderKey)
@@ -540,6 +561,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             put("in_reply_to", seed.inReplyTo)
             put("refs", seed.references)
             put("body_text", seed.body)
+            put("quote_text", seed.quote)
             put("body_html", "")
             put("remote_images", "")
         }
@@ -551,7 +573,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             for (file in seed.files) db.execSQL("UPDATE files SET message_id = ? WHERE id = ?", arrayOf<Any?>(draftId, file.id))
             val files = draftFiles(draftId).map { it.info }
             values.put("attachments", Attachments.encode(files))
-            values.put("size_bytes", seed.body.toByteArray(Charsets.UTF_8).size + files.sumOf { it.sizeBytes })
+            values.put("size_bytes", seed.text.toByteArray(Charsets.UTF_8).size + files.sumOf { it.sizeBytes })
             // [addForwarded] clears this. A save that was under way then must not bring it back, or the
             // files would be added twice.
             if (seed.filesOf == null) values.put("files_from", "")
@@ -636,6 +658,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
                         draftId = id,
                         files = draftFiles(id),
                         filesOf = cursor.getString(12).ifEmpty { null },
+                        quote = cursor.getString(13),
                     ),
                     messageId = cursor.getString(8),
                     dateMillis = cursor.getLong(9),
@@ -721,7 +744,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
     @Synchronized
     fun draftSeed(id: String): ComposeSeed? {
         db.rawQuery(
-            "SELECT to_addrs, cc_addrs, bcc_addrs, subject, body_text, in_reply_to, refs, files_from FROM messages WHERE id = ? AND folder = ? AND uid IS NULL",
+            "SELECT to_addrs, cc_addrs, bcc_addrs, subject, body_text, in_reply_to, refs, files_from, quote_text FROM messages WHERE id = ? AND folder = ? AND uid IS NULL",
             arrayOf(id, Folder.Drafts.key),
         ).use { cursor ->
             if (!cursor.moveToFirst()) return null
@@ -736,6 +759,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
                 draftId = id,
                 files = draftFiles(id),
                 filesOf = cursor.getString(7).ifEmpty { null },
+                quote = cursor.getString(8),
             )
         }
     }
@@ -753,16 +777,21 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
     }
 
     /** Stores a file for [messageId], after the ones it has. The message itself may be saved later. */
-    @Synchronized
     fun addFile(messageId: String, info: Attachment, bytes: ByteArray): DraftFile {
-        val file = DraftFile(UUID.randomUUID().toString(), info.copy(sizeBytes = bytes.size.toLong()))
-        batch {
-            db.execSQL(
-                "INSERT INTO files (id, message_id, position, name, type, size_bytes) " +
-                    "VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM files WHERE message_id = ?), ?, ?, ?)",
-                arrayOf<Any?>(file.id, messageId, messageId, info.name, info.type, bytes.size),
-            )
-            for ((part, start) in (bytes.indices step Attachments.PIECE_BYTES).withIndex()) {
+        val file = storeParts(info, bytes)
+        batch { insertFile(messageId, file) }
+        return file
+    }
+
+    /**
+     * Stores the bytes of a file in several short steps, so that a draft can be saved in between. The file
+     * counts only once [insertFile] has noted it. [deleteStrayFiles] removes what is left when that never happens.
+     */
+    private fun storeParts(info: Attachment, bytes: ByteArray): DraftFile {
+        val file = DraftFile(UUID.randomUUID().toString(), info.copy(sizeBytes = bytes.size.toLong(), inText = false))
+        val starts = (bytes.indices step Attachments.PIECE_BYTES).withIndex()
+        for (step in starts.chunked(PARTS_PER_STEP)) batch {
+            for ((part, start) in step) {
                 db.execSQL(
                     "INSERT INTO file_parts (file_id, part, data) VALUES (?, ?, ?)",
                     arrayOf<Any?>(file.id, part, bytes.copyOfRange(start, minOf(start + Attachments.PIECE_BYTES, bytes.size))),
@@ -772,11 +801,27 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         return file
     }
 
+    /** Notes a file whose bytes are stored. Only inside [batch]. */
+    private fun insertFile(messageId: String, file: DraftFile) {
+        val pieces = (file.info.sizeBytes + Attachments.PIECE_BYTES - 1) / Attachments.PIECE_BYTES
+        db.rawQuery("SELECT COUNT(*) FROM file_parts WHERE file_id = ?", arrayOf(file.id)).use { cursor ->
+            check(cursor.moveToFirst() && cursor.getLong(0) == pieces) { "File not stored whole" }
+        }
+        db.execSQL(
+            "INSERT INTO files (id, message_id, position, name, type, size_bytes) " +
+                "VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM files WHERE message_id = ?), ?, ?, ?)",
+            arrayOf<Any?>(file.id, messageId, messageId, file.info.name, file.info.type, file.info.sizeBytes),
+        )
+    }
+
     /** Adds the files of a forwarded message to [draftId] and notes that none are missing any more. */
-    @Synchronized
-    fun addForwarded(draftId: String, files: List<Pair<Attachment, ByteArray>>): List<DraftFile> = batch {
-        db.execSQL("UPDATE messages SET files_from = '' WHERE id = ? AND uid IS NULL", arrayOf<Any?>(draftId))
-        files.map { (info, bytes) -> addFile(draftId, info, bytes) }
+    fun addForwarded(draftId: String, files: List<Pair<Attachment, ByteArray>>): List<DraftFile> {
+        val stored = files.map { (info, bytes) -> storeParts(info, bytes) }
+        batch {
+            db.execSQL("UPDATE messages SET files_from = '' WHERE id = ? AND uid IS NULL", arrayOf<Any?>(draftId))
+            for (file in stored) insertFile(draftId, file)
+        }
+        return stored
     }
 
     @Synchronized
@@ -806,6 +851,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
     @Synchronized
     fun deleteStrayFiles() {
         db.execSQL("DELETE FROM files WHERE message_id NOT IN (SELECT id FROM messages WHERE uid IS NULL)")
+        db.execSQL("DELETE FROM file_parts WHERE file_id NOT IN (SELECT id FROM files)")
     }
 
     @Synchronized
@@ -908,12 +954,12 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
 
     @Synchronized
     fun fullMessage(id: String): FullMessage? {
-        db.rawQuery("SELECT $summaryColumns, reply_to, body_text, body_html, remote_images, attachments FROM messages WHERE id = ?", arrayOf(id)).use { cursor ->
+        db.rawQuery("SELECT $summaryColumns, reply_to, body_text, quote_text, body_html, remote_images, attachments FROM messages WHERE id = ?", arrayOf(id)).use { cursor ->
             if (!cursor.moveToFirst()) return null
             val summary = cursor.toSummary()
             return FullMessage(
                 summary = summary,
-                bodyText = cursor.getString(cursor.getColumnIndexOrThrow("body_text")),
+                bodyText = cursor.getString(cursor.getColumnIndexOrThrow("body_text")) + cursor.getString(cursor.getColumnIndexOrThrow("quote_text")),
                 bodyHtml = cursor.getString(cursor.getColumnIndexOrThrow("body_html")),
                 remoteImages = RemoteImages.decode(cursor.getString(cursor.getColumnIndexOrThrow("remote_images"))),
                 attachments = Attachments.decode(cursor.getString(cursor.getColumnIndexOrThrow("attachments"))),
@@ -1065,6 +1111,9 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
     companion object {
         /** Above the most mail a folder keeps here, with room for older starred mail. */
         const val LIST_LIMIT = 2_500
+
+        /** How many pieces of a file are stored in one step, about 1 MB. */
+        private const val PARTS_PER_STEP = 4
 
         /** Every column of an account, with the user's own name for it from the meta table. */
         private const val ACCOUNT_SELECT =

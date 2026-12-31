@@ -53,6 +53,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kiri.email.R
@@ -94,6 +95,7 @@ fun ComposeScreen(
     var bcc by compose.bcc
     var subject by compose.subject
     var body by compose.body
+    var quote by compose.quote
     val files by compose.files
     val addingFiles by compose.addingFiles
     val filesOf by compose.filesOf
@@ -126,7 +128,7 @@ fun ComposeScreen(
     BackHandler(enabled = true) { requestBack() }
 
     // Save as the user types, after a short pause. Empty drafts are removed instead.
-    LaunchedEffect(from, to, cc, bcc, subject, body, files, filesOf, sending, leaving, sent, closed) {
+    LaunchedEffect(from, to, cc, bcc, subject, body, quote, files, filesOf, sending, leaving, sent, closed) {
         if (sending || leaving || sent || closed) return@LaunchedEffect
         val needsDelete = !compose.hasContent() && hasDraft
         if (!dirty && !needsDelete) return@LaunchedEffect
@@ -282,10 +284,45 @@ fun ComposeScreen(
                     )
                 }
             }
+            if (quote.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                QuotedText(
+                    text = quote,
+                    enabled = !sending && !leaving,
+                    onEdit = {
+                        body += quote
+                        quote = ""
+                    },
+                    onRemove = { quote = "" },
+                )
+            }
             Spacer(Modifier.height(32.dp))
         }
     }
 
+}
+
+/** The start of a long forwarded text, which is sent as it is unless the user wants to change it. */
+@Composable
+private fun QuotedText(text: String, enabled: Boolean, onEdit: () -> Unit, onRemove: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(shape = RoundedCornerShape(24.dp), color = scheme.surfaceBright, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp)) {
+            Text(stringResource(R.string.forwarded_text), style = MaterialTheme.typography.labelLarge, color = scheme.onSurface)
+            Text(
+                remember(text) { text.take(1_000).trim() },
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurfaceVariant,
+                maxLines = 8,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onRemove, enabled = enabled) { Text(stringResource(R.string.forwarded_text_remove)) }
+                TextButton(onClick = onEdit, enabled = enabled) { Text(stringResource(R.string.edit)) }
+            }
+        }
+    }
 }
 
 /** The files that go with the message, each with a button to take it off again. */

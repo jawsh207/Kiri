@@ -571,6 +571,15 @@ class ReplyAndPresetsTest {
     }
 
     @Test
+    fun aLongForwardIsKeptBesideTheTextField() {
+        val base = message(app.kiri.email.data.Folder.Inbox, "Ann", "ann@example.com", "me@example.com", "")
+        val seed = Reply.forward(base.copy(bodyText = "word ".repeat(5_000)), withFiles = true)
+        assertEquals("", seed.body)
+        assertTrue(seed.quote.startsWith("\n\n---------- Forwarded message"))
+        assertEquals("Hi" + seed.quote, seed.copy(body = "Hi").text)
+    }
+
+    @Test
     fun oddTextDoesNotHoldUpTheSearchForLinks() {
         val hostile = ("http://" + ")".repeat(1990) + " ").repeat(500)
         val start = System.nanoTime()
