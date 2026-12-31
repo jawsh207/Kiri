@@ -140,7 +140,7 @@ data class ComposeSeed(
     val files: List<DraftFile> = emptyList(),
     /** The account it belongs to, or null for the one that is open. */
     val accountId: String? = null,
-    /** A forwarded message whose files the compose screen still has to add. */
+    /** A forwarded message whose files still have to be added. Until then this cannot be sent. */
     val filesOf: String? = null,
     /** Why the last try to send this message failed, shown when it is opened for editing. */
     val sendError: MailErrorKind? = null,

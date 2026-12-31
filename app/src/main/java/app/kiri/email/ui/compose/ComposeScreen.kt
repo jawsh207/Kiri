@@ -96,6 +96,7 @@ fun ComposeScreen(
     var body by compose.body
     val files by compose.files
     val addingFiles by compose.addingFiles
+    val filesOf by compose.filesOf
     var showCcBcc by compose.showCcBcc
     val sending by compose.sending
     var error by compose.error
@@ -123,7 +124,7 @@ fun ComposeScreen(
     BackHandler(enabled = true) { requestBack() }
 
     // Save as the user types, after a short pause. Empty drafts are removed instead.
-    LaunchedEffect(from, to, cc, bcc, subject, body, files, sending, leaving, sent, closed) {
+    LaunchedEffect(from, to, cc, bcc, subject, body, files, filesOf, sending, leaving, sent, closed) {
         if (sending || leaving || sent || closed) return@LaunchedEffect
         val needsDelete = !compose.hasContent() && hasDraft
         if (!dirty && !needsDelete) return@LaunchedEffect
@@ -243,9 +244,17 @@ fun ComposeScreen(
                     )
                 }
             }
-            if (files.isNotEmpty() || addingFiles) {
+            if (files.isNotEmpty() || addingFiles || filesOf != null) {
                 Spacer(Modifier.height(12.dp))
-                FileList(files, addingFiles, enabled = !sending && !leaving, onRemove = { viewModel.removeFile(compose, it) })
+                FileList(
+                    files = files,
+                    adding = addingFiles,
+                    missing = filesOf != null && !addingFiles,
+                    enabled = !sending && !leaving,
+                    onRemove = { viewModel.removeFile(compose, it) },
+                    onRetry = { viewModel.addForwardedFiles(compose) },
+                    onLeaveOut = { viewModel.leaveOutForwardedFiles(compose) },
+                )
             }
             Spacer(Modifier.height(12.dp))
             Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceBright, modifier = Modifier.fillMaxWidth()) {
@@ -279,9 +288,17 @@ fun ComposeScreen(
 
 /** The files that go with the message, each with a button to take it off again. */
 @Composable
-private fun FileList(files: List<DraftFile>, adding: Boolean, enabled: Boolean, onRemove: (DraftFile) -> Unit) {
+private fun FileList(
+    files: List<DraftFile>,
+    adding: Boolean,
+    missing: Boolean,
+    enabled: Boolean,
+    onRemove: (DraftFile) -> Unit,
+    onRetry: () -> Unit,
+    onLeaveOut: () -> Unit,
+) {
     val context = LocalContext.current
-    val rows = files.size + if (adding) 1 else 0
+    val rows = files.size + if (adding || missing) 1 else 0
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         files.forEachIndexed { index, file ->
             ListRow(
@@ -302,6 +319,23 @@ private fun FileList(files: List<DraftFile>, adding: Boolean, enabled: Boolean, 
                 title = stringResource(R.string.adding_files),
                 shape = segmentShape(files.size, rows),
                 trailing = { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) },
+            )
+        }
+        // A forward whose files could not be loaded. It is only sent once this is settled.
+        if (missing) {
+            ListRow(
+                icon = Icons.Rounded.AttachFile,
+                title = stringResource(R.string.forward_files_title),
+                summary = stringResource(R.string.forward_files_summary),
+                shape = segmentShape(files.size, rows),
+                trailing = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = onRetry, enabled = enabled) { Text(stringResource(R.string.forward_files_retry)) }
+                        IconButton(onClick = onLeaveOut, enabled = enabled) {
+                            Icon(Icons.Rounded.Close, stringResource(R.string.forward_files_leave_out))
+                        }
+                    }
+                },
             )
         }
     }

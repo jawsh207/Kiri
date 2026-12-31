@@ -106,7 +106,8 @@ The name connects everyday correspondence with clean visual form and calm readin
 - **OAuth 2.0 sign-in.** Kiri uses IMAP/SMTP passwords and app passwords only. Gmail needs
   2-step verification and an app password. Outlook.com takes OAuth only, so Outlook, Hotmail, Live and
   MSN mailboxes cannot be added yet. OAuth 2.0 with PKCE in a Custom Tab is the next sign-in step.
-- **Files** can be up to 20 per message and 18 MB in total. A mail server can allow less. Files of a
+- **Files** can be up to 20 per message and 18 MB in total. A mail server can allow less; Kiri
+  remembers its limit and says so when you attach a file. Files of a
   message over 8 MB are named in a forward but not sent along. Encrypted (S/MIME, PGP) parts show a short
   notice instead of the body.
 - **Drafts from other mail apps** show in the Drafts folder but are read-only here.

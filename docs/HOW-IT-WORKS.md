@@ -243,14 +243,17 @@ of the bottom tabs and swiping between tabs is off, so a stray touch cannot drop
 ## Sending mail
 
 Forward starts a new message with the text, the sender and the date, and then copies the files of the
-message to it with one download: all of them, or none and a notice. Files of a message over 8 MB cannot
+message to it with one download: all of them, or none and a notice. The draft notes which message the files come from (`files_from`)
+until they are there. If Kiri locks, you leave or the download fails, opening the draft starts it
+again, and Send waits until the files are added or you leave them out. Files of a message over 8 MB cannot
 be loaded, so the text only names them.
 
 The paper clip opens Android's file picker. The draft is saved first, even when it is empty, because the
 picker is another app: with app lock on, Kiri locks behind it. The answer is held in `PickedFiles` until
 the draft is open again, after the next unlock if need be. A picked file is read whole and stored in the
 encrypted database at once, so it can be sent later without access to the original. Up to 20 files and
-18 MB fit, which is about 25 MB in the message.
+18 MB fit, which is about 25 MB in the message. A mail server that says it takes less (`SIZE` in the
+answer to EHLO) lowers that. Kiri notes the limit at every sign-in to it.
 
 Compose checks the recipient fields and splits them into addresses. Reply fills the Reply-To
 address or else the sender (or, for your own Sent copy, its recipients), a `Re:` subject, a plain-text quote and the reply

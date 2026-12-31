@@ -19,6 +19,13 @@ object Attachments {
     const val MAX_TOTAL_BYTES = 18_000_000L
     const val MAX_FILES = 20
 
+    /** How much of a message is not files: its text, the headers and some room to spare. */
+    private const val TEXT_ROOM_BYTES = 200_000L
+
+    /** How big the files of one message can be when the mail server takes messages up to [serverLimit]. */
+    fun roomFor(serverLimit: Long?): Long =
+        if (serverLimit == null) MAX_TOTAL_BYTES else ((serverLimit - TEXT_ROOM_BYTES) / 78 * 57).coerceIn(0, MAX_TOTAL_BYTES)
+
     /** Bytes per stored piece of a file: a multiple of 57, and small enough for one database row. */
     const val PIECE_BYTES = 57 * 4_000
     private val TYPE = Regex("^[a-z0-9][a-z0-9.+-]{0,60}/[a-z0-9][a-z0-9.+-]{0,80}$")

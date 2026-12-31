@@ -33,6 +33,10 @@ class SmtpClient(
     private lateinit var output: OutputStream
     private val capabilities = mutableListOf<String>()
 
+    /** The biggest message the server says it takes, or null when it does not say. Known after [connect]. */
+    val sizeLimit: Long?
+        get() = capabilities.firstNotNullOfOrNull { SIZE.matchEntire(it)?.groupValues?.get(1)?.toLongOrNull() }?.takeIf { it > 0 }
+
     fun connect() {
         networkCall {
             val target = when (account.smtpTls) {
@@ -65,7 +69,7 @@ class SmtpClient(
         if (!Addresses.isValid(fromAddress) || recipients.any { !Addresses.isValid(it) }) {
             throw MailException(MailErrorKind.NotConfigured)
         }
-        val limit = capabilities.firstNotNullOfOrNull { SIZE.matchEntire(it)?.groupValues?.get(1)?.toLongOrNull() }?.takeIf { it > 0 }
+        val limit = sizeLimit
         if (message.size > MAX_MESSAGE_BYTES || (limit != null && message.size > limit)) throw MailException(MailErrorKind.TooLargeToSend)
         networkCall {
             try {

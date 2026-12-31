@@ -203,6 +203,12 @@
     <string name="adding_files">Adding files…</string>
     <string name="remove_file">Remove %1$s</string>
     <string name="files_too_large">Not all files were added. A message can have up to 20 files with 18 MB in total.</string>
+    <string name="files_over_server_limit">Not all files were added. Your mail server takes about %1$s of files per message.</string>
+    <string name="forward_files_title">Forwarded files</string>
+    <string name="forward_files_summary">Not added yet</string>
+    <string name="forward_files_retry">Try again</string>
+    <string name="forward_files_leave_out">Leave these files out</string>
+    <string name="forward_files_missing">The files of the forwarded message are missing. Try again, or leave them out with the X.</string>
     <string name="file_unreadable">A file could not be read. Try to attach it again.</string>
     <string name="error_recipients">Enter at least one valid email address in To, Cc or Bcc.</string>
     <string name="error_address">Check the email addresses. Separate them with commas.</string>
