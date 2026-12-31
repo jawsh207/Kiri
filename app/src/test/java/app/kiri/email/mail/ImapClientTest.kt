@@ -452,6 +452,26 @@ class ImapClientTest {
     }
 
     @Test
+    fun timeInWhichTheAppWasStoppedIsNotAStall() {
+        // The writer and the watcher are both held up at once, as when Android freezes the app.
+        val closed = java.util.concurrent.atomic.AtomicBoolean()
+        val socket = object : java.net.Socket() {
+            override fun close() = closed.set(true)
+        }
+        var writes = 0
+        val out = object : java.io.OutputStream() {
+            override fun write(value: Int) = Unit
+            override fun write(bytes: ByteArray, from: Int, count: Int) {
+                writes++
+                Thread.sleep(100)
+            }
+        }
+        watchedWrite(socket, out, 400) { it.write(ByteArray(160_000)) }
+        assertEquals(10, writes)
+        assertFalse(closed.get())
+    }
+
+    @Test
     fun onlyAnUntouchedUploadIsKirisOwn() {
         val account = TestTls.account("localhost", 1, TlsMode.Implicit)
         val raw = String(OutgoingMail.buildDraft(account, app.kiri.email.data.ComposeSeed(body = "x"), "<d@kiri.local>", 1_750_000_000_123).bytes)

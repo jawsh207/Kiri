@@ -273,4 +273,37 @@ class MimeParserTest {
         assertEquals("می\u200Cخواهم 👩\u200D💻 example ab", MimeParser.parse(message).content.text)
         assertEquals("ab", MimeParser.parse(message).headers.subject)
     }
+
+    private fun textOf(type: String, body: ByteArray): String =
+        MimeParser.parse("$type\r\n\r\n".toByteArray() + body).content.text
+
+    @Test
+    fun wronglyLabelledTextIsReadAsTheSenderMeantIt() {
+        val quote = byteArrayOf(0x49, 0x74, 0x92.toByte(), 0x73)
+        assertEquals("It\u2019s", textOf("Content-Type: text/plain; charset=iso-8859-1", quote))
+        assertEquals("It\u2019s", textOf("Content-Type: text/plain; charset=us-ascii", quote))
+        assertEquals("It\u2019s", textOf("Subject: x", quote))
+        assertEquals("caf\u00e9", textOf("Content-Type: text/plain; charset=us-ascii", "caf\u00e9".toByteArray()))
+        assertEquals("caf\u00e9", textOf("Content-Type: text/plain; charset=made-up", "caf\u00e9".toByteArray()))
+        val html = "<html><head><meta charset=\"windows-1251\"></head><body>\u043c\u0438\u0440</body></html>"
+        assertEquals("\u043c\u0438\u0440", textOf("Content-Type: text/html", html.toByteArray(java.nio.charset.Charset.forName("windows-1251"))))
+    }
+
+    @Test
+    fun linesThatTheSendersAppWrappedAreJoined() {
+        val flowed = "Content-Type: text/plain; charset=utf-8; format=flowed"
+        assertEquals("One long paragraph here.\nNext.", textOf(flowed, "One long \r\nparagraph here.\r\nNext.\r\n".toByteArray()))
+        assertEquals("> Quoted and long\nMine", textOf(flowed, "> Quoted \r\n> and long\r\nMine\r\n".toByteArray()))
+        assertEquals("Bye \n-- \nAnn".replace(" \n--", "\n--").lines(), textOf(flowed, "Bye\r\n-- \r\nAnn".toByteArray()).lines())
+        assertEquals("longword", textOf("$flowed; delsp=yes", "long \r\nword".toByteArray()))
+        assertEquals("a \nb", textOf("Content-Type: text/plain", "a \r\nb".toByteArray()))
+    }
+
+    @Test
+    fun foldersWithoutFlagsAreKnownInOtherLanguages() {
+        val boxes = listOf("INBOX", "Gesendet", "Entw&APw-rfe", "Papierkorb", "Archiv").map { MailboxInfo(it, emptySet(), "/") }
+        val found = ImapWire.specialFolders(boxes)
+        assertEquals(listOf("Archive", "Drafts", "Sent", "Trash"), found.keys.map { it.key }.sorted())
+        assertEquals("Entw&APw-rfe", found.entries.first { it.key.key == "Drafts" }.value)
+    }
 }

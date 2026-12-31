@@ -489,7 +489,8 @@ private fun AttachmentList(viewModel: KiriViewModel, message: FullMessage) {
     val context = LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(SEGMENT_GAP)) {
         message.attachments.forEachIndexed { index, attachment ->
-            val save = viewModel.attachmentSaves[viewModel.attachmentKey(message.summary.id, index)]
+            val key = viewModel.attachmentKey(message.summary.id, index)
+            val save = viewModel.attachmentSaves[key]
             val uri = save?.uri
             ListRow(
                 icon = Icons.Outlined.AttachFile,
@@ -501,10 +502,12 @@ private fun AttachmentList(viewModel: KiriViewModel, message: FullMessage) {
                         uri != null -> TextButton(onClick = {
                             val open = Intent(Intent.ACTION_VIEW).setDataAndType(uri, attachment.type)
                                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            try {
-                                context.startActivity(open)
-                            } catch (_: Exception) {
-                                viewModel.showNotice(context.getString(R.string.attachment_no_app))
+                            viewModel.openAttachment(key, uri) {
+                                try {
+                                    context.startActivity(open)
+                                } catch (_: Exception) {
+                                    viewModel.showNotice(context.getString(R.string.attachment_no_app))
+                                }
                             }
                         }) { Text(stringResource(R.string.open)) }
                         save != null -> CircularProgressIndicator(Modifier.padding(end = 12.dp).size(20.dp), strokeWidth = 2.dp)

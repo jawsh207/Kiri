@@ -26,12 +26,15 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -61,6 +64,9 @@ class MailRepository(
 
         /** One pass over the Outbox at a time, so the app and the background job cannot send twice. */
         val outbox = Mutex()
+
+        /** One pass over the copies for the server's Sent folder at a time. */
+        val sentCopies = Mutex()
     }
 
     private val accountLocks = ConcurrentHashMap<String, AccountLocks>()
@@ -69,6 +75,9 @@ class MailRepository(
     /** Outbox messages in use right now. They can be neither edited, deleted nor sent again. */
     private val sending: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val _changes = MutableStateFlow(0)
+
+    /** The jobs that upload drafts or wait to do so, by account. They end when the account goes. */
+    private val uploads = ConcurrentHashMap<String, MutableSet<Job>>()
 
     /** The draft on the compose screen, if any. A sync never removes it, or its files would go too. */
     @Volatile
@@ -192,6 +201,8 @@ class MailRepository(
 
     /** Removes one account with its saved mail and password. The other accounts are not touched. */
     suspend fun removeAccount(accountId: String) = withContext(Dispatchers.IO) {
+        // An upload could take minutes, and nobody needs it any more.
+        uploads[accountId]?.toList()?.forEach { it.cancel() }
         withFolders(accountId, drafts = true) {
             // Delete the rows before the password, so a failed delete never leaves an
             // account that can no longer open its mail.
@@ -207,7 +218,7 @@ class MailRepository(
 
     /** What would be lost with this account: mail not sent yet, and drafts not on the server yet. */
     suspend fun unsentMail(accountId: String): UnsentMail = withContext(Dispatchers.IO) {
-        UnsentMail(db.outboxIds(accountId).size, db.localDrafts(accountId).count { it.dirty })
+        UnsentMail(db.outboxIds(accountId).size, db.localDrafts(accountId).count { it.dirty }, db.unstoredSent(accountId).size)
     }
 
     suspend fun messages(accountId: String, folder: Folder, query: String): List<MessageSummary> =
@@ -345,19 +356,39 @@ class MailRepository(
         }
     }
 
-    /** Syncs one folder with the server. A missing server folder is empty, not an error. [syncDrafts] is to follow. */
-    suspend fun syncFolder(accountId: String, folder: Folder): Unit = ImapSessions.cancellable {
-        if (folder == Folder.Outbox) return@cancellable
-        // An upload must not end halfway through a sync of Drafts, or it looks like another app's draft.
-        withFolders(accountId, drafts = folder == Folder.Drafts) {
-            if (folder == Folder.Starred) {
-                syncStarred(accountId)
-                return@withFolders
+    /**
+     * Syncs one folder with the server. A missing server folder is empty, not an error. [syncDrafts] is to follow. False for Drafts
+     * while one is being uploaded: that can take minutes, so the caller tries again after [syncDrafts].
+     */
+    suspend fun syncFolder(accountId: String, folder: Folder): Boolean = ImapSessions.cancellable {
+        when (folder) {
+            Folder.Outbox -> true
+            Folder.Starred -> {
+                withFolders(accountId) { syncStarred(accountId) }
+                true
             }
-            if (folder == Folder.Drafts) processPendingDraftDeletesLocked(accountId)
-            syncFolderInternal(accountId, folder)
-            // Kiri is open and shows this mail, so a later notification does not count it again.
-            if (folder == Folder.Inbox) markInboxSeen(accountId)
+            Folder.Drafts -> {
+                // An upload must not end halfway through this, or it looks like another app's draft.
+                val drafts = locks(accountId).drafts
+                if (!drafts.tryLock()) return@cancellable false
+                try {
+                    withFolders(accountId) {
+                        processPendingDraftDeletesLocked(accountId)
+                        syncFolderInternal(accountId, folder)
+                    }
+                } finally {
+                    drafts.unlock()
+                }
+                true
+            }
+            else -> {
+                withFolders(accountId) {
+                    syncFolderInternal(accountId, folder)
+                    // Kiri is open and shows this mail, so a later notification does not count it again.
+                    if (folder == Folder.Inbox) markInboxSeen(accountId)
+                }
+                true
+            }
         }
     }
 
@@ -1106,7 +1137,7 @@ class MailRepository(
      * [onSent] runs as soon as the server has a message, before the copy for its Sent folder.
      */
     suspend fun sendOutbox(accountId: String, onSent: () -> Unit = {}): OutboxResult = withContext(Dispatchers.IO) {
-        locks(accountId).outbox.withLock {
+        val result = locks(accountId).outbox.withLock {
             // Messages the server already has must leave the Outbox first, or they would go twice.
             finishSends(accountId)
             var sent = 0
@@ -1146,11 +1177,75 @@ class MailRepository(
             }
             OutboxResult(sent, failed, waiting = readOutbox(accountId).waiting > 0)
         }
+        // After all messages, as a copy with files takes as long as the sending did.
+        storeSentCopies(accountId)
+        result
+    }
+
+    /** True while a message is on its way to a mail server. */
+    val isSending: Boolean get() = sending.isNotEmpty()
+
+    /** Waits until no message is on its way. It needs no data, so it also works while Kiri is locked. */
+    suspend fun awaitSending() {
+        changes.first { sending.isEmpty() }
     }
 
     /**
-     * Sends one Outbox message through SMTP over TLS. Then it becomes the Sent copy, and a
-     * best-effort copy is appended to the provider's Sent mailbox. False if it is already gone.
+     * Puts sent mail into the server's Sent folder that is not there yet. What fails is tried again by
+     * [syncDrafts], with the same waits as a draft.
+     */
+    private suspend fun storeSentCopies(accountId: String) {
+        locks(accountId).sentCopies.withLock {
+            try {
+                val waits = readWaits(sentWaitsKey(accountId))
+                for (message in db.unstoredSent(accountId)) {
+                    currentCoroutineContext().ensureActive()
+                    if (DraftRules.mustWait(waits[message.id], message.dateMillis, System.currentTimeMillis())) continue
+                    val failed = withWait(accountId, sentWaitsKey(accountId), message) { storeSentCopy(accountId, message) }.exceptionOrNull()
+                    // The others would fail in the same way.
+                    if ((failed as? MailException)?.kind == MailErrorKind.Network) break
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Kiri has locked. The next sync goes on.
+            }
+        }
+    }
+
+    private fun storeSentCopy(accountId: String, message: LocalDraftRecord) {
+        val account = db.account(accountId) ?: return
+        val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
+        val seed = message.seed
+        networkCall {
+            sessions.use(account, password) { imap ->
+                val sentPath = account.sentFolder.ifBlank { "Sent" }
+                // Some providers save a copy by themselves. A second one would show twice in Sent.
+                val stored = imap.selectOrNull(sentPath) != null && imap.searchHeader("Message-ID", message.messageId).isNotEmpty()
+                if (!stored) {
+                    val draft = OutgoingDraft(
+                        to = recipients(seed.to),
+                        cc = recipients(seed.cc),
+                        bcc = recipients(seed.bcc),
+                        subject = seed.subject,
+                        body = seed.body,
+                        inReplyTo = seed.inReplyTo.takeIf { it.isNotBlank() },
+                        references = seed.references.takeIf { it.isNotBlank() },
+                        dateMillis = message.dateMillis,
+                        files = outgoing(seed.files),
+                    )
+                    // With the same Message-ID as the message that was sent.
+                    val token = message.messageId.removePrefix("<").substringBefore('@')
+                    imap.append(sentPath, OutgoingMail.build(account, draft, token).bytes)
+                }
+            }
+        }
+        db.setSentStored(accountId, message.id)
+    }
+
+    /**
+     * Sends one Outbox message through SMTP over TLS. Then it becomes the Sent copy, which
+     * [storeSentCopies] puts on the server. False if it is already gone.
      *
      * Once the server has accepted the message, nothing here may fail or be lost, because the
      * Outbox would send it again. App lock can close the database at any moment, so the result is
@@ -1201,14 +1296,6 @@ class MailRepository(
         runCatching { finishSends(accountId) }
         outboxChanged()
         onSent()
-        runCatching {
-            sessions.use(account, password) { imap ->
-                val sentPath = account.sentFolder.ifBlank { "Sent" }
-                // Some providers save a copy by themselves. A second one would show twice in Sent.
-                val saved = imap.selectOrNull(sentPath) != null && imap.searchHeader("Message-ID", built.messageId).isNotEmpty()
-                if (!saved) imap.append(sentPath, built.bytes)
-            }
-        }
         return true
     }
 
@@ -1244,6 +1331,9 @@ class MailRepository(
                         dateMillis = record.dateMillis,
                         messageId = OutgoingMail.messageId(account, record.messageToken),
                         bodyText = draft.seed.body,
+                        bcc = Addresses.formatList(Addresses.parseUserList(draft.seed.bcc).orEmpty()),
+                        inReplyTo = draft.seed.inReplyTo,
+                        references = draft.seed.references,
                     ),
                     record.draftId,
                 )
@@ -1291,43 +1381,60 @@ class MailRepository(
      * A missing Drafts folder or a network error leaves the draft dirty for a later retry by [syncDrafts].
      */
     suspend fun uploadDraft(accountId: String, draftId: String): Unit = ImapSessions.cancellable {
-        locks(accountId).drafts.withLock { tryUpload(accountId, draftId) }
+        asUpload(accountId) { locks(accountId).drafts.withLock { tryUpload(accountId, draftId) } }
+    }
+
+    /** Runs [block] as a job that [removeAccount] can stop. */
+    private suspend fun asUpload(accountId: String, block: suspend () -> Unit) {
+        val job = currentCoroutineContext().job
+        val jobs = uploads.computeIfAbsent(accountId) { ConcurrentHashMap.newKeySet() }
+        jobs += job
+        try {
+            block()
+        } finally {
+            jobs -= job
+        }
     }
 
     /** Uploads one draft and notes how long to wait before the next try when that fails. */
     private suspend fun tryUpload(accountId: String, draftId: String) {
-        val draft = db.localDraft(accountId, draftId) ?: return
-        try {
-            uploadDraftLocked(accountId, draftId)
-            noteWait(accountId, draftId, null)
+        val draft = db.localDraft(accountId, draftId)?.takeIf { it.dirty } ?: return
+        withWait(accountId, waitsKey(accountId), draft) { uploadDraftLocked(accountId, draftId) }.getOrThrow()
+    }
+
+    /**
+     * Runs one try to put [message] on the server and notes how long to wait before the next one. The note is
+     * made before the try: Android can stop Kiri during a long upload, and that has to count as well.
+     */
+    private suspend fun withWait(accountId: String, key: String, message: LocalDraftRecord, block: suspend () -> Unit): Result<Unit> {
+        val before = readWaits(key)[message.id]
+        fun note(wait: DraftWait?) {
+            val all = readWaits(key).let { if (wait == null) it - message.id else it + (message.id to wait) }
+                .filterKeys { db.summary(it)?.accountId == accountId }
+            if (all.isEmpty() || db.account(accountId) == null) db.removeMeta(key) else db.setMeta(key, DraftRules.encode(all))
+        }
+        fun after(refused: Boolean) = DraftRules.after(before, message.dateMillis, refused, message.seed.files.isNotEmpty(), System.currentTimeMillis())
+        after(refused = false)?.let { note(it) }
+        return try {
+            block()
+            if (message.id in readWaits(key)) note(null)
+            Result.success(Unit)
         } catch (error: Exception) {
-            // Stopped by the user or by a lock, which says nothing about the server.
             currentCoroutineContext().ensureActive()
-            val refused = (error as? MailException)?.kind in setOf(MailErrorKind.NotStored, MailErrorKind.TooLarge)
-            runCatching {
-                val before = draftWaits(accountId)[draftId]
-                noteWait(accountId, draftId, DraftRules.after(before, draft.dateMillis, refused, draft.seed.files.isNotEmpty(), System.currentTimeMillis()))
-            }
-            throw error
+            if ((error as? MailException)?.kind in setOf(MailErrorKind.NotStored, MailErrorKind.TooLarge)) runCatching { note(after(refused = true)) }
+            Result.failure(error)
         }
     }
 
     private fun waitsKey(accountId: String): String = "draft_waits_$accountId"
 
-    private fun draftWaits(accountId: String): Map<String, DraftWait> = DraftRules.decode(db.meta(waitsKey(accountId)).orEmpty())
+    private fun sentWaitsKey(accountId: String): String = "sent_waits_$accountId"
 
-    /** Only with the drafts locked. */
-    private fun noteWait(accountId: String, draftId: String, wait: DraftWait?) {
-        val before = draftWaits(accountId)
-        if (wait == null && draftId !in before) return
-        val here = db.localDrafts(accountId).map { it.id }.toSet()
-        val all = (if (wait == null) before - draftId else before + (draftId to wait)).filterKeys { it in here }
-        if (all.isEmpty() || db.account(accountId) == null) db.removeMeta(waitsKey(accountId)) else db.setMeta(waitsKey(accountId), DraftRules.encode(all))
-    }
+    private fun readWaits(key: String): Map<String, DraftWait> = DraftRules.decode(db.meta(key).orEmpty())
 
     /** Drafts that are only on this phone because the mail server did not take them. */
     suspend fun refusedDrafts(accountId: String): Set<String> = withContext(Dispatchers.IO) {
-        val waits = draftWaits(accountId).filterValues { it.refused }
+        val waits = readWaits(waitsKey(accountId)).filterValues { it.refused }
         if (waits.isEmpty()) emptySet()
         else db.localDrafts(accountId).filter { it.dirty && waits[it.id]?.dateMillis == it.dateMillis }.map { it.id }.toSet()
     }
@@ -1443,12 +1550,22 @@ class MailRepository(
     /**
      * Retries queued draft deletions, then uploads changed local drafts. It follows a sync, but apart from
      * it: a draft with files can take minutes, and the synced mail and other folders do not wait for that.
+     * Copies of sent mail that are still missing on the server go last.
      */
     suspend fun syncDrafts(accountId: String): Unit = ImapSessions.cancellable {
+        asUpload(accountId) {
+            syncDraftCopies(accountId)
+            storeSentCopies(accountId)
+        }
+    }
+
+    private suspend fun syncDraftCopies(accountId: String) {
         locks(accountId).drafts.withLock {
             processPendingDraftDeletesLocked(accountId)
-            val waits = draftWaits(accountId)
+            val waits = readWaits(waitsKey(accountId))
             for (draft in db.localDrafts(accountId).filter { it.dirty }) {
+                // One with files is too big to upload while the user still works on it.
+                if (draft.id == openDraft() && draft.seed.files.isNotEmpty()) continue
                 if (DraftRules.mustWait(waits[draft.id], draft.dateMillis, System.currentTimeMillis())) continue
                 try {
                     tryUpload(accountId, draft.id)

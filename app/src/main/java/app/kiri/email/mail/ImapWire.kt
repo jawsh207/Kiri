@@ -39,6 +39,28 @@ object ImapWire {
         "Lixeira", "Itens excluídos", "Papperskorgen", "Papirkurv", "Roskakori", "Kosz",
     )
 
+    /** The same for the folders that Kiri writes to, or that would otherwise look like the user's own. */
+    private val SENT_NAMES = listOf(
+        "Sent", "Sent Items", "Sent Messages", "Sent Mail",
+        "Gesendet", "Gesendete Objekte", "Gesendete Elemente", "Gesendete Nachrichten",
+        "Envoyés", "Messages envoyés", "Éléments envoyés", "Enviados", "Elementos enviados", "Mensajes enviados",
+        "Inviata", "Posta inviata", "Inviati", "Verzonden", "Verzonden items", "Verzonden berichten",
+        "Itens enviados", "Skickat", "Skickade", "Sendt", "Sendte elementer", "Lähetetyt", "Wysłane",
+    )
+    private val DRAFT_NAMES = listOf(
+        "Drafts", "Draft", "Entwürfe", "Entwurf", "Brouillons", "Borradores", "Bozze", "Concepten",
+        "Rascunhos", "Utkast", "Kladder", "Luonnokset", "Szkice", "Wersje robocze",
+    )
+    private val SPAM_NAMES = listOf(
+        "Spam", "Junk", "Junk Email", "Junk E-mail", "Bulk Mail", "Spamverdacht", "Unerwünscht", "Junk-E-Mail",
+        "Indésirables", "Courrier indésirable", "Pourriel", "Correo no deseado", "Posta indesiderata",
+        "Ongewenste e-mail", "Lixo eletrônico", "Skräppost", "Søppelpost", "Uønsket mail", "Roskaposti",
+    )
+    private val ARCHIVE_NAMES = listOf(
+        "Archive", "Archives", "All Mail", "Archiv", "Archivo", "Archivados", "Archivio", "Archief",
+        "Arquivo", "Arquivo morto", "Arkiv", "Arkisto", "Archiwum",
+    )
+
     /** Quotes one IMAP string argument. Refuses control characters that could add a command. */
     fun quote(value: String): String {
         if (value.any { it == '\r' || it == '\n' || it == '\u0000' }) throw MailException(MailErrorKind.Protocol)
@@ -106,13 +128,14 @@ object ImapWire {
             for (flag in flags) {
                 boxes.firstOrNull { box -> box.flags.any { it.equals(flag, ignoreCase = true) } }?.let { return it.name }
             }
-            return boxes.firstOrNull { box -> !hasRoleFlag(box) && names.any { matchesName(box.name, it) } }?.name
+            // In the order of the names, so the usual one wins when a server has several.
+            return names.firstNotNullOfOrNull { name -> boxes.firstOrNull { !hasRoleFlag(it) && matchesName(it.name, name) } }?.name
         }
         val out = linkedMapOf<Folder, String>()
-        pick(listOf("Sent", "Sent Items", "Sent Messages"), "\\Sent")?.let { out[Folder.Sent] = it }
-        pick(listOf("Archive", "Archives", "All Mail"), "\\Archive", "\\All")?.let { out[Folder.Archive] = it }
-        pick(listOf("Drafts"), "\\Drafts")?.let { out[Folder.Drafts] = it }
-        pick(listOf("Spam", "Junk", "Junk Email", "Bulk Mail"), "\\Junk")?.let { out[Folder.Spam] = it }
+        pick(SENT_NAMES, "\\Sent")?.let { out[Folder.Sent] = it }
+        pick(ARCHIVE_NAMES, "\\Archive", "\\All")?.let { out[Folder.Archive] = it }
+        pick(DRAFT_NAMES, "\\Drafts")?.let { out[Folder.Drafts] = it }
+        pick(SPAM_NAMES, "\\Junk")?.let { out[Folder.Spam] = it }
         pick(TRASH_NAMES, "\\Trash")?.let { out[Folder.Trash] = it }
         return out
     }

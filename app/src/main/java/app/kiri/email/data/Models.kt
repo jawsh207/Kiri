@@ -108,6 +108,7 @@ data class MessageSummary(
     val messageId: String,
     val references: String,
     val sizeBytes: Long,
+    /** Only read for a single message, not for lists. */
     val replyTo: String = "",
 )
 
@@ -181,7 +182,7 @@ data class OutgoingDraft(
  */
 data class SyncOutcome(val newCount: Int, val unseenCount: Int = newCount)
 
-/** What signing out would lose: mail in the Outbox, and drafts the server does not have yet. */
-data class UnsentMail(val outbox: Int, val drafts: Int) {
-    val total: Int get() = outbox + drafts
+/** What signing out would lose: mail in the Outbox, and drafts and [sent] mail the server has no copy of yet. */
+data class UnsentMail(val outbox: Int, val drafts: Int, val sent: Int = 0) {
+    val total: Int get() = outbox + drafts + sent
 }

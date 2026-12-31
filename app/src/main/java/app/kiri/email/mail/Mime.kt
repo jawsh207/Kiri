@@ -2,6 +2,7 @@ package app.kiri.email.mail
 
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
+import java.nio.CharBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
@@ -56,6 +57,9 @@ object MimeParser {
     const val ENCRYPTED_NOTICE = "This message is encrypted. Kiri cannot read it yet."
 
     private const val MAX_ID_CHARS = 2000
+    private val ASCII_NAMES = setOf("us-ascii", "ascii")
+    private val META_CHARSET = Regex("<meta[^>]{0,200}charset\\s*=\\s*[\"']?([A-Za-z0-9_.:-]{1,40})", RegexOption.IGNORE_CASE)
+    private val WINDOWS_1252: Charset = charsetOrNull("windows-1252") ?: Charsets.ISO_8859_1
     private val CONTROL = Regex("[\\p{Cc}]")
     private val SPACES = Regex("\\s+")
     private val COMMENT = Regex("\\([^()]*\\)")
@@ -225,7 +229,7 @@ object MimeParser {
         return try {
             decoder.decode(ByteBuffer.wrap(bytes)).toString()
         } catch (_: CharacterCodingException) {
-            String(bytes, Charsets.ISO_8859_1)
+            String(bytes, WINDOWS_1252)
         }
     }
 
@@ -473,7 +477,7 @@ object MimeParser {
             return
         }
         if (split.bodyBytes.size > MAX_PART_BYTES) return
-        val charset = charsetFor(contentType.params["charset"] ?: contentType.params["charset*"])
+        val charset = contentType.params["charset"] ?: contentType.params["charset*"]
         when (contentType.type) {
             "text/plain" -> {
                 val text = decodeBody(split.bodyBytes, headers, charset)
@@ -481,7 +485,9 @@ object MimeParser {
                     if (acc.unsupported == null) acc.unsupported = ENCRYPTED_NOTICE
                     return
                 }
-                keepText(acc, section, oneForm, text) { it.plain }
+                val flowed = contentType.params["format"].equals("flowed", ignoreCase = true)
+                val delSp = contentType.params["delsp"].equals("yes", ignoreCase = true)
+                keepText(acc, section, oneForm, if (flowed) joinFlowed(text, delSp) else text) { it.plain }
             }
             "text/html" -> keepText(acc, section, oneForm, decodeBody(split.bodyBytes, headers, charset)) { it.html }
             else -> Unit
@@ -532,14 +538,55 @@ object MimeParser {
     private fun transferEncoding(headers: Map<String, List<String>>): String =
         headers["content-transfer-encoding"]?.firstOrNull()?.trim()?.lowercase(Locale.US).orEmpty()
 
-    private fun decodeBody(body: ByteArray, headers: Map<String, List<String>>, charset: Charset): String {
+    /**
+     * Joins the lines of a paragraph that the sender's app wrapped (RFC 3676). Such a line ends with a
+     * space, and with [delSp] that space is not part of the text. Quoted lines stay quoted.
+     */
+    internal fun joinFlowed(text: String, delSp: Boolean): String {
+        val out = StringBuilder(text.length)
+        // How deep the paragraph that still goes on is quoted, or -1 when none does.
+        var open = -1
+        for (raw in text.replace("\r\n", "\n").split('\n')) {
+            val depth = raw.indexOfFirst { it != '>' }.let { if (it < 0) raw.length else it }
+            var line = raw.substring(depth)
+            // A space in front only protects the line from being taken for something else.
+            if (line.startsWith(" ")) line = line.substring(1)
+            val goesOn = line.endsWith(" ") && line != "-- "
+            if (open != depth || line == "-- ") {
+                if (out.isNotEmpty()) out.append('\n')
+                if (depth > 0) out.append(">".repeat(depth)).append(' ')
+            }
+            out.append(if (goesOn && delSp) line.dropLast(1) else line)
+            open = if (goesOn) depth else -1
+        }
+        return out.toString()
+    }
+
+    private fun decodeBody(body: ByteArray, headers: Map<String, List<String>>, charset: String?): String {
         val decoded: ByteArray = when (transferEncoding(headers)) {
             "base64" -> decodeBase64Body(String(body, Charsets.ISO_8859_1))
             "quoted-printable" -> decodeQuotedPrintable(body)
             else -> body
         }
         val limited = if (decoded.size > MAX_PART_BYTES) decoded.copyOf(MAX_PART_BYTES) else decoded
-        return String(limited, charset)
+        return decodeText(limited, charset)
+    }
+
+    /**
+     * Reads text in the character set the sender names. Without a name, or with one that says plain ASCII
+     * although the text is not, UTF-8 is tried and then Windows-1252, which is what such mail nearly always is.
+     */
+    private fun decodeText(bytes: ByteArray, name: String?): String {
+        val key = name?.substringBefore('*')?.trim()?.lowercase(Locale.US).orEmpty()
+        val label = key.ifEmpty { META_CHARSET.find(String(bytes, 0, minOf(bytes.size, 1024), Charsets.ISO_8859_1))?.groupValues?.get(1)?.lowercase(Locale.US).orEmpty() }
+        if (label.isNotEmpty() && label !in ASCII_NAMES && charsetOrNull(label) != null) return String(bytes, charsetFor(label))
+        return String(bytes, if (isUtf8(bytes)) Charsets.UTF_8 else WINDOWS_1252)
+    }
+
+    /** True when [bytes] are UTF-8. The last character may be cut off, as in the start of a big message. */
+    private fun isUtf8(bytes: ByteArray): Boolean {
+        val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+        return !decoder.decode(ByteBuffer.wrap(bytes), CharBuffer.allocate(bytes.size + 1), false).isError
     }
 
     private fun sanitizePlainText(text: String): String = buildString(text.length) {
@@ -570,8 +617,10 @@ object MimeParser {
         val key = name?.substringBefore('*')?.trim()?.lowercase(Locale.US).orEmpty()
         val known: Charset? = when (key) {
             "", "utf-8", "utf8" -> Charsets.UTF_8
-            "us-ascii", "ascii" -> Charsets.US_ASCII
-            "iso-8859-1", "latin1", "latin-1" -> Charsets.ISO_8859_1
+            // Every ASCII text is also UTF-8, and some senders say ASCII for both.
+            "us-ascii", "ascii" -> Charsets.UTF_8
+            // Many senders say Latin-1 for Windows-1252, which has the curly quotes and the euro sign.
+            "iso-8859-1", "latin1", "latin-1" -> WINDOWS_1252
             "iso-8859-2" -> charsetOrNull("ISO-8859-2")
             "iso-8859-15" -> charsetOrNull("ISO-8859-15")
             "windows-1251" -> charsetOrNull("windows-1251")
