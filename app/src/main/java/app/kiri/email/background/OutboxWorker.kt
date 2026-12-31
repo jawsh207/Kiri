@@ -26,7 +26,11 @@ class OutboxWorker(appContext: Context, params: WorkerParameters) : CoroutineWor
     override suspend fun doWork(): Result {
         val container = (applicationContext as? KiriApplication)?.container ?: return Result.failure()
         // With app lock on, the mail and password cannot be read. Unlocking Kiri sends the Outbox.
-        if (container.secrets.isLockEnabled() && !container.secrets.isUnlocked()) return Result.success()
+        // One that is on its way already only needs Kiri to stay awake, or Android would freeze it halfway.
+        if (container.secrets.isLockEnabled() && !container.secrets.isUnlocked()) {
+            container.repository.awaitSending()
+            return Result.success()
+        }
         return try {
             val accounts = container.repository.accounts()
             // Side by side, so an account with a slow server does not hold up the others.

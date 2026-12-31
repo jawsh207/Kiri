@@ -168,10 +168,15 @@ phone. The upload has an `X-Kiri-Copy` header that repeats its date, so Kiri kno
 another mail app saved. Sent mail does not have this header. A draft that is open in Compose is never removed
 by a sync.
 
+The copy for the server's Sent folder is made after sending, from the message kept on the phone, with the same
+Message-ID. When that fails it is tried again after each sync, with the same waits as a draft. A wait is noted
+before a try with files starts, so one that Android stops halfway counts too.
+
 Before the last step of sending, Kiri notes outside the database that the server may have the message. If
 Android stops Kiri before the answer, the next start marks the message as not confirmed and does not send
 it again. The note holds only random ids and a time. A write to a mail server that does not move for a minute is
-stopped (`mail/Net.kt`).
+stopped (`mail/Net.kt`); time in which Android had frozen Kiri does not count. Leaving Kiri starts the Outbox job, which keeps a
+send that is under way running.
 
 Background sync is a single periodic WorkManager job named `kiri-inbox-sync`, about every
 15 minutes, with a network rule (any connection, or unmetered only). WorkManager uses Android's
@@ -191,7 +196,7 @@ depth and number of parts, lists attachments, and keeps the plain-text and HTML 
 were sent. Text that is only plain is put into HTML mail as text. When a sender puts both forms of one
 text side by side, one is used.
 Encoded words, base64 and quoted-printable are decoded with size caps, in any character set the
-phone knows. Invisible characters that can disguise text are dropped; the joiners that Persian,
+phone knows. Without a usable name for it, text is read as UTF-8 or else as Windows-1252, as Latin-1 always is. Invisible characters that can disguise text are dropped; the joiners that Persian,
 Indic scripts and emoji need are kept.
 
 Attachments are only listed: name, type and size are stored, not the file. Their names are cleaned

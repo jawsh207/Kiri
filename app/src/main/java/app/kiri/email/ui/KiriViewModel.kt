@@ -264,6 +264,16 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
 
     private var lastSyncAt = 0L
 
+    /** True while Android's file picker is in front, so the user is still working on the message. */
+    private var picking = false
+
+    /** Kiri leaves the screen: the open draft is saved, and a message on its way gets a job that keeps it going. */
+    private fun leaveScreen() {
+        if (picking) storeOpenDraft() else saveOpenDraft()
+        // Android soon freezes an app that is not on screen. While a job runs, it does not.
+        if (container.repository.isSending || _ui.value.news.values.any { it.outbox.unfinished }) OutboxScheduler.schedule(app, appIsSending = false)
+    }
+
     /**
      * Saves the open draft right away, without the usual pause after typing. It runs when Kiri
      * leaves the screen. App lock closes the database then, so this has to wait for the write;
@@ -288,6 +298,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Kiri is on screen again: shows what the background job found, and syncs if it was a while. */
     fun onReturn() {
+        picking = false
         MailNotifier.clear(app)
         if (_ui.value.account == null) return
         dataScope.launch {
@@ -327,7 +338,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
-        container.onLeaveScreen = ::saveOpenDraft
+        container.onLeaveScreen = ::leaveScreen
         // Without this the background job still sends the Outbox, only later.
         runCatching { connectivity.registerDefaultNetworkCallback(networkCallback) }
         // Settings arrive as they change. WorkManager is updated only when a sync choice changes.
@@ -574,8 +585,10 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         syncJob = dataScope.launch {
             try {
                 val synced = attempt { container.repository.syncFolder(accountId, folder) }
-                recordSync(accountId, synced)
-                if (synced.isSuccess) syncDrafts(accountId)
+                // Drafts are not synced while one is being uploaded. Then that follows the upload.
+                val held = synced.getOrNull() == false
+                if (!held) recordSync(accountId, synced)
+                if (synced.isSuccess) syncDrafts(accountId, thenList = held)
                 if (_ui.value.account?.id == accountId) {
                     val folders = attempt { container.repository.folders(accountId) }.getOrNull()
                     if (folders != null) _ui.update { if (it.account?.id == accountId) it.copy(folders = folders) else it }
@@ -603,11 +616,17 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Uploads the drafts that still have to go to the server, behind everything else. */
-    private fun syncDrafts(accountId: String) {
+    /**
+     * Uploads the drafts that still have to go to the server, behind everything else. With [thenList] the
+     * Drafts folder had to wait for that and is synced after it.
+     */
+    private fun syncDrafts(accountId: String, thenList: Boolean) {
         dataScope.launch {
             attempt { container.repository.syncDrafts(accountId) }
-            if (_ui.value.folder == Folder.Drafts) loadMessages()
+            val state = _ui.value
+            if (state.folder != Folder.Drafts) return@launch
+            loadMessages()
+            if (thenList && state.account?.id == accountId && !state.showFolderList) requestSync(accountId, Folder.Drafts)
         }
     }
 
@@ -759,8 +778,6 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(signOutError = null) }
         searchJob?.cancel()
         stopSync()
-        // Removing the account waits for an upload that is under way.
-        draftUploadJob?.cancel()
         dataScope.launch {
             // Delete storage and the password before leaving the account, so a process death
             // cannot leave a half-signed-out account behind.
@@ -965,6 +982,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                 attempt { container.repository.saveDraft(compose.accountId.value, compose.draftKey, seed) }.onSuccess {
                     compose.saved.value = seed
                     compose.hasDraft.value = true
+                    picking = true
                     open(compose.accountId.value, compose.draftKey)
                 }.onFailure { error -> compose.error.value = app.getString(mailErrorRes(error)) }
             }
@@ -976,6 +994,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
      * closed meanwhile, and this returns the draft to open first.
      */
     suspend fun filesPicked(pick: FilePick): ComposeSeed? {
+        picking = false
         val compose = composeState
         if (compose != null && compose.draftKey == pick.draftId) {
             if (pick.uris.isNotEmpty()) {
@@ -1234,6 +1253,22 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             }.onFailure { error ->
                 attachmentSaves.remove(key)
                 showNotice(app.getString(mailErrorRes(error)))
+            }
+        }
+    }
+
+    /**
+     * Runs [open] to show a saved attachment in another app. When the user has removed the file from
+     * Downloads, its Save button comes back instead.
+     */
+    fun openAttachment(key: String, uri: Uri, open: () -> Unit) {
+        dataScope.launch {
+            val here = io { runCatching { app.contentResolver.openFileDescriptor(uri, "r")?.use { true } }.getOrNull() == true }
+            if (here) {
+                open()
+            } else {
+                attachmentSaves.remove(key)
+                showNotice(app.getString(R.string.attachment_gone))
             }
         }
     }

@@ -27,10 +27,19 @@ Fixes:
 - An upload of a draft that broke off no longer leaves a second draft.
 - A forward finds the files of the original also when that was moved meanwhile.
 - Changing **From** says at once when the files are too large for the other account.
+- Text whose sender names the wrong character set, or none, shows curly quotes, the euro sign and accents.
+- Lines that the sender's app wrapped (`format=flowed`) are joined again.
+- The copy of a sent message for the server's Sent folder is tried again when it fails, and signing out says
+  when one is missing.
+- A large message goes on when you leave Kiri, instead of starting again.
+- Sent, Drafts, Spam and Archive are found on servers that only give them a name in another language.
+- An attachment that you removed from Downloads can be saved again.
 - A message that crashes the web view twice is shown as plain text.
 
 Faster and lighter:
 
+- Lists open faster, because they no longer read the text of every stored message.
+- A draft with files is not uploaded while you still write it, and opening Drafts does not wait for one.
 - Uploading a draft with files no longer holds up new mail, archiving, moving and deleting.
 - A draft that the mail server does not take is marked **Only on this phone** and tried again after a day or
   when it changes, not at every sync.

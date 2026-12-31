@@ -270,6 +270,9 @@ fun SettingsScreen(
                     if (lost != null && lost.drafts > 0) {
                         Text(pluralStringResource(R.plurals.sign_out_drafts, lost.drafts, lost.drafts), color = MaterialTheme.colorScheme.error)
                     }
+                    if (lost != null && lost.sent > 0) {
+                        Text(pluralStringResource(R.plurals.sign_out_sent, lost.sent, lost.sent), color = MaterialTheme.colorScheme.error)
+                    }
                 }
             },
             confirmButton = {

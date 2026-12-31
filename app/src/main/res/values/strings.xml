@@ -185,6 +185,7 @@
     <string name="save">Save</string>
     <string name="open">Open</string>
     <string name="attachment_saved">Saved to Downloads</string>
+    <string name="attachment_gone">This file is no longer in Downloads. You can save it again.</string>
     <string name="attachment_no_app">No app found to open this file.</string>
     <string name="message_cut">This message is over 8 MB. A very long text may be cut off here. Its files can be saved one by one.</string>
     <string name="message_too_large">This message is too large to load safely.</string>
@@ -254,6 +255,10 @@
     <plurals name="sign_out_drafts">
         <item quantity="one">%1$d draft is not on the server yet and will be lost.</item>
         <item quantity="other">%1$d drafts are not on the server yet and will be lost.</item>
+    </plurals>
+    <plurals name="sign_out_sent">
+        <item quantity="one">%1$d sent message has no copy on the server yet. The copy here will be lost.</item>
+        <item quantity="other">%1$d sent messages have no copy on the server yet. The copies here will be lost.</item>
     </plurals>
     <string name="sign_out_failed_title">Could not sign out</string>
     <string name="section_sync">Background sync</string>

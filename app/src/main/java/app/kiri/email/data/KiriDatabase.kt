@@ -51,6 +51,10 @@ data class LocalSent(
     val dateMillis: Long,
     val messageId: String,
     val bodyText: String,
+    /** Kept to make the copy for the server again. */
+    val bcc: String = "",
+    val inReplyTo: String = "",
+    val references: String = "",
 )
 
 /** A local draft row and its link to the uploaded copy in the server Drafts folder. */
@@ -282,8 +286,8 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             db.delete("accounts", "id = ?", arrayOf(accountId))
             db.delete(
                 "meta",
-                "key = ? OR key = ? OR key = ? OR key = ? OR key LIKE ? OR key LIKE ? OR key LIKE ? OR key LIKE ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key LIKE ?",
-                arrayOf("label_$accountId", "baseline_$accountId", "highest_uid_$accountId", "seen_uid_$accountId", "depth_${accountId}_%", "older_${accountId}_%", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId", "draft_deletes_$accountId", "outbox_failed_$accountId", "unread_$accountId", "pinned_$accountId", "delimiter_$accountId", "smtp_size_$accountId", "draft_waits_$accountId", "modseq_${accountId}_%"),
+                "key = ? OR key = ? OR key = ? OR key = ? OR key LIKE ? OR key LIKE ? OR key LIKE ? OR key LIKE ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key LIKE ? OR key = ?",
+                arrayOf("label_$accountId", "baseline_$accountId", "highest_uid_$accountId", "seen_uid_$accountId", "depth_${accountId}_%", "older_${accountId}_%", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId", "draft_deletes_$accountId", "outbox_failed_$accountId", "unread_$accountId", "pinned_$accountId", "delimiter_$accountId", "smtp_size_$accountId", "draft_waits_$accountId", "modseq_${accountId}_%", "sent_waits_$accountId"),
             )
             db.setTransactionSuccessful()
         } finally {
@@ -492,8 +496,11 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             put("has_html", 0)
             put("remote_blocked", 0)
             put("message_id", sent.messageId)
-            put("in_reply_to", "")
-            put("refs", "")
+            put("bcc_addrs", sent.bcc)
+            put("in_reply_to", sent.inReplyTo)
+            put("refs", sent.references)
+            // Until the server has its copy. See [unstoredSent].
+            put("draft_dirty", 1)
             put("size_bytes", sent.bodyText.toByteArray(Charsets.UTF_8).size.toLong())
             put("body_text", sent.bodyText)
             put("body_html", "")
@@ -638,6 +645,18 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             }
         }
         return out
+    }
+
+    /** Sent mail whose copy is not in the server's Sent folder yet. */
+    @Synchronized
+    fun unstoredSent(accountId: String): List<LocalDraftRecord> = readLocalDrafts(
+        "SELECT $DRAFT_COLUMNS FROM messages WHERE account_id = ? AND folder = ? AND uid IS NULL AND draft_dirty = 1 ORDER BY date_millis ASC",
+        arrayOf(accountId, Folder.Sent.key),
+    )
+
+    @Synchronized
+    fun setSentStored(accountId: String, id: String) {
+        db.execSQL("UPDATE messages SET draft_dirty = 0 WHERE account_id = ? AND id = ? AND folder = ?", arrayOf<Any?>(accountId, id, Folder.Sent.key))
     }
 
     /** Marks a draft uploaded; a save that happened during the upload keeps it dirty. */
@@ -806,8 +825,12 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
 
     // ---- Reading -------------------------------------------------------------------------
 
+    /**
+     * Only columns that stand before the text in a row. To read one after it, SQLite goes through the
+     * whole text, which made a list read and decrypt every stored message.
+     */
     private val summaryColumns =
-        "id, account_id, folder, uid, from_name, from_address, to_addrs, cc_addrs, subject, preview, date_millis, read, starred, has_body, message_id, refs, size_bytes, reply_to"
+        "id, account_id, folder, uid, from_name, from_address, to_addrs, cc_addrs, subject, preview, date_millis, read, starred, has_body, message_id, refs, size_bytes"
 
     /**
      * Lists messages newest first. [query] matches sender, recipients, subject or preview text,
@@ -878,14 +901,14 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
 
     @Synchronized
     fun summary(id: String): MessageSummary? {
-        db.rawQuery("SELECT $summaryColumns FROM messages WHERE id = ?", arrayOf(id)).use { cursor ->
+        db.rawQuery("SELECT $summaryColumns, reply_to FROM messages WHERE id = ?", arrayOf(id)).use { cursor ->
             return if (cursor.moveToFirst()) cursor.toSummary() else null
         }
     }
 
     @Synchronized
     fun fullMessage(id: String): FullMessage? {
-        db.rawQuery("SELECT $summaryColumns, body_text, body_html, remote_images, attachments FROM messages WHERE id = ?", arrayOf(id)).use { cursor ->
+        db.rawQuery("SELECT $summaryColumns, reply_to, body_text, body_html, remote_images, attachments FROM messages WHERE id = ?", arrayOf(id)).use { cursor ->
             if (!cursor.moveToFirst()) return null
             val summary = cursor.toSummary()
             return FullMessage(
@@ -1017,7 +1040,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         messageId = getString(getColumnIndexOrThrow("message_id")),
         references = getString(getColumnIndexOrThrow("refs")),
         sizeBytes = getLong(getColumnIndexOrThrow("size_bytes")),
-        replyTo = getString(getColumnIndexOrThrow("reply_to")),
+        replyTo = getColumnIndex("reply_to").let { if (it < 0) "" else getString(it) },
     )
 
     // ---- Small key/value store -----------------------------------------------------------

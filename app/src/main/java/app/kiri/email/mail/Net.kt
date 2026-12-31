@@ -46,23 +46,25 @@ open class TlsSockets(private val sslContext: () -> SSLContext) {
 /**
  * Runs [write] with a stream to [out] that is watched. A read from a socket can time out, but a write
  * cannot: when the network stalls it would wait for many minutes. So when nothing has moved for
- * [limitMs], [tcp] is closed and the write fails. [tcp] must be the plain socket, because closing a TLS
+ * [limitMs], [tcp] is closed and the write fails. Time in which Android had stopped Kiri does not count. [tcp] must be the plain socket, because closing a TLS
  * socket can itself wait for the write.
  */
 internal fun watchedWrite(tcp: Socket?, out: OutputStream, limitMs: Long = STALL_LIMIT_MS, write: (OutputStream) -> Unit) {
     val lock = Object()
     var done = false
-    var movedAt = System.nanoTime()
+    var moved = false
     val watcher = Thread {
         synchronized(lock) {
-            while (!done) {
-                val left = limitMs - (System.nanoTime() - movedAt) / 1_000_000
-                if (left <= 0) {
-                    runCatching { tcp?.close() }
-                    return@Thread
-                }
-                lock.wait(left)
+            val step = (limitMs / 20).coerceIn(1, 1_000)
+            var still = 0L
+            while (!done && still < limitMs) {
+                val from = System.nanoTime()
+                lock.wait(step)
+                // One step at most. A longer one means that nothing ran at all, and not that the network stalls.
+                still = if (moved) 0 else still + ((System.nanoTime() - from) / 1_000_000).coerceIn(0, step)
+                moved = false
             }
+            if (!done) runCatching { tcp?.close() }
         }
     }
     watcher.isDaemon = true
@@ -79,7 +81,7 @@ internal fun watchedWrite(tcp: Socket?, out: OutputStream, limitMs: Long = STALL
                     val step = minOf(STALL_STEP_BYTES, end - at)
                     out.write(bytes, at, step)
                     at += step
-                    synchronized(lock) { movedAt = System.nanoTime() }
+                    synchronized(lock) { moved = true }
                 }
             }
 

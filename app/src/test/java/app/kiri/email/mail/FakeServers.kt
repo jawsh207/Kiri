@@ -231,6 +231,9 @@ class FakeImapServer(
     /** Answers an upload with NO after it has the whole message, as a full mailbox does. */
     @Volatile var refuseAppend: Boolean = false
 
+    /** Takes an uploaded message and never answers. */
+    @Volatile var hangOnAppend: Boolean = false
+
     /** Stores an uploaded message and then hangs up without an answer. */
     @Volatile var dropAfterAppend: Boolean = false
 
@@ -429,6 +432,7 @@ class FakeImapServer(
                                 storeAppendedFrom = uid + 1
                                 messages += StoredMessage(uid, data, mutableSetOf(), "17-Jun-2025 10:30:00 +0000")
                             }
+                            if (hangOnAppend) Thread.sleep(60_000)
                             if (dropAfterAppend) break
                             if (refuseAppend) wire.write("$tag NO [OVERQUOTA] Mailbox is full\r\n")
                             else wire.write("$tag OK [APPENDUID $uidValidity $uid] APPEND completed\r\n")
