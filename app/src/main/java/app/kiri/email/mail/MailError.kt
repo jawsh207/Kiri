@@ -17,6 +17,9 @@ enum class MailErrorKind {
     Certificate,
     Protocol,
     TooLarge,
+
+    /** The message is bigger than the mail server takes, nearly always because of its files. */
+    TooLargeToSend,
     NotConfigured,
 
     /** The server refused for now and may accept later, for example when it is busy. */
@@ -55,6 +58,7 @@ fun mailErrorRes(error: Throwable): Int = when (error) {
         MailErrorKind.Certificate -> R.string.error_certificate
         MailErrorKind.Protocol -> R.string.error_protocol
         MailErrorKind.TooLarge -> R.string.message_too_large
+        MailErrorKind.TooLargeToSend -> R.string.error_too_large_to_send
         MailErrorKind.NotConfigured -> R.string.error_server
         MailErrorKind.TryLater -> R.string.error_try_later
         MailErrorKind.RecipientRefused -> R.string.error_recipient_refused

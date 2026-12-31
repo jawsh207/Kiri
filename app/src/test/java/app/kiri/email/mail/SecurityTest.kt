@@ -427,9 +427,9 @@ class OutgoingMailTest {
     @Test
     fun dotStuffingDoublesLeadingDots() {
         val input = "a\r\n.b\r\n..c\r\n.end".toByteArray()
-        val output = String(SmtpClient.stuffDots(input))
+        val output = String(stuffed(input))
         assertEquals("a\r\n..b\r\n...c\r\n..end", output)
-        assertEquals("..leading dot", String(SmtpClient.stuffDots(".leading dot".toByteArray())))
+        assertEquals("..leading dot", String(stuffed(".leading dot".toByteArray())))
     }
 
     @Test
@@ -542,15 +542,18 @@ class ReplyAndPresetsTest {
     @Test
     fun forwardNamesTheSenderAndTheFilesLeftOut() {
         val base = message(app.kiri.email.data.Folder.Inbox, "Ann", "ann@example.com", "me@example.com", "")
-        val seed = Reply.forward(base.copy(bodyText = "The text", attachments = listOf(Attachment("plan.pdf", "application/pdf", 9))))
+        val seed = Reply.forward(base.copy(bodyText = "The text", attachments = listOf(Attachment("plan.pdf", "application/pdf", 9))), withFiles = false)
         assertEquals("", seed.to)
         assertEquals("", seed.inReplyTo)
         assertTrue(seed.subject.startsWith("Fwd: "))
         assertTrue(seed.body.contains("From: Ann <ann@example.com>"))
         assertTrue(seed.body.contains("Files not included: plan.pdf"))
         assertTrue(seed.body.trimEnd().endsWith("The text"))
-        val again = Reply.forward(base.copy(summary = base.summary.copy(subject = "FW: Plan")))
+        val again = Reply.forward(base.copy(summary = base.summary.copy(subject = "FW: Plan")), withFiles = true)
         assertEquals("FW: Plan", again.subject)
+        val whole = Reply.forward(base.copy(attachments = listOf(Attachment("plan.pdf", "application/pdf", 9))), withFiles = true)
+        assertFalse(whole.body.contains("plan.pdf"))
+        assertEquals(base.summary.id, whole.filesOf)
     }
 
     @Test
@@ -587,3 +590,5 @@ class ReplyAndPresetsTest {
         assertEquals(MailErrorKind.Certificate, kind(refused))
     }
 }
+
+private fun stuffed(message: ByteArray): ByteArray = java.io.ByteArrayOutputStream().also { SmtpClient.writeStuffed(it, message) }.toByteArray()

@@ -78,7 +78,10 @@ The name connects everyday correspondence with clean visual form and calm readin
   blocked until you tap **Show remote images** near the sender card; only allowed HTTPS
   images load. Links work only after a tap and only for `http`, `https` and `mailto`, in HTML and in
   plain text.
-- **Attachments.** An open message lists the files sent with it. **Save** puts one in the phone's
+- **Attachments.** The paper clip in a new message adds files from Android's file picker, so Kiri
+  needs no storage permission. They are kept in the encrypted database until the message is sent. With
+  app lock on, Kiri locks while the picker is open and brings the draft back after you unlock. Forward
+  takes the files of a message along. An open message lists the files sent with it. **Save** puts one in the phone's
   Downloads folder, and **Open** then hands it to another app. A saved file is outside Kiri's
   encryption. Messages over 8 MB open with the start of their text, but their files cannot be saved
   yet.
@@ -103,7 +106,8 @@ The name connects everyday correspondence with clean visual form and calm readin
 - **OAuth 2.0 sign-in.** Kiri uses IMAP/SMTP passwords and app passwords only. Gmail needs
   2-step verification and an app password. Outlook.com takes OAuth only, so Outlook, Hotmail, Live and
   MSN mailboxes cannot be added yet. OAuth 2.0 with PKCE in a Custom Tab is the next sign-in step.
-- **Sending attachments** is not possible yet, so Forward passes on the text and names the files. Encrypted (S/MIME, PGP) parts show a short
+- **Files** can be up to 20 per message and 18 MB in total. A mail server can allow less. Files of a
+  message over 8 MB are named in a forward but not sent along. Encrypted (S/MIME, PGP) parts show a short
   notice instead of the body.
 - **Drafts from other mail apps** show in the Drafts folder but are read-only here.
 - **No UnifiedPush.** This is on purpose: background sync is WorkManager only.

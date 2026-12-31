@@ -27,7 +27,9 @@ Faster and lighter:
 
 New:
 
-- **Forward**, for the text of a message.
+- **Attach files** to a message with the paper clip: up to 20 files with 18 MB in total. They are kept
+  encrypted on the phone until the message is sent.
+- **Forward**, with the files of the message.
 - **Load older mail** at the end of a folder, up to 2,000 messages.
 - Messages over 8 MB open with the start of their text.
 - A separate user name, for mail servers that do not use the email address to sign in.

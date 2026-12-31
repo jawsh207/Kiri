@@ -59,8 +59,11 @@ object Reply {
         )
     }
 
-    /** The text of a message to pass on to someone else. Files are named but not sent along. */
-    fun forward(message: FullMessage): ComposeSeed {
+    /**
+     * The text of a message to pass on to someone else. With [withFiles] the compose screen adds its
+     * files. Without, they are only named.
+     */
+    fun forward(message: FullMessage, withFiles: Boolean): ComposeSeed {
         val summary = message.summary
         val subject = if (Regex("^fwd?:", RegexOption.IGNORE_CASE).containsMatchIn(summary.subject)) summary.subject else "Fwd: ${summary.subject}".trim()
         val from = MailAddress(summary.fromName, summary.fromAddress).takeIf { it.address.isNotBlank() }?.format() ?: summary.fromName
@@ -71,10 +74,10 @@ object Reply {
             append("Subject: ").append(summary.subject).append('\n')
             if (summary.to.isNotBlank()) append("To: ").append(summary.to).append('\n')
             if (summary.cc.isNotBlank()) append("Cc: ").append(summary.cc).append('\n')
-            if (message.attachments.isNotEmpty()) append("Files not included: ").append(message.attachments.joinToString(", ") { it.name }).append('\n')
+            if (message.attachments.isNotEmpty() && !withFiles) append("Files not included: ").append(message.attachments.joinToString(", ") { it.name }).append('\n')
             append('\n').append(message.bodyText.trimEnd().take(MAX_FORWARD_CHARS)).append('\n')
         }
-        return ComposeSeed(subject = subject, body = body)
+        return ComposeSeed(subject = subject, body = body, filesOf = summary.id.takeIf { withFiles && message.attachments.isNotEmpty() })
     }
 }
 

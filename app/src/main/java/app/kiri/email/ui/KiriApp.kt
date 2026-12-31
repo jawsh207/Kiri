@@ -1,6 +1,7 @@
 package app.kiri.email.ui
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -34,9 +35,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -45,15 +49,17 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.kiri.email.KiriApplication
-import app.kiri.email.background.MailNotifier
 import app.kiri.email.R
+import app.kiri.email.background.MailNotifier
 import app.kiri.email.data.ComposeSeed
+import app.kiri.email.data.FilePick
 import app.kiri.email.data.Folder
+import app.kiri.email.data.PickedFiles
 import app.kiri.email.mail.HtmlSanitizer
 import app.kiri.email.mail.Mailto
 import app.kiri.email.ui.components.EmptyState
@@ -140,15 +146,32 @@ fun KiriApp() {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    // The picker's answer arrives here even when Kiri has locked behind it, so it is kept above the
+    // lock screen. Which draft it is for survives a restart of the app.
+    var pickingFor by rememberSaveable { mutableStateOf<List<String>?>(null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        pickingFor?.let { (accountId, draftId) -> PickedFiles.add(FilePick(accountId, draftId, uris)) }
+        pickingFor = null
+    }
     if (lockEnabled && !unlocked) {
         AppLockScreen(secrets)
     } else {
-        KiriContent()
+        KiriContent(
+            onPickFiles = { accountId, draftId ->
+                pickingFor = listOf(accountId, draftId)
+                try {
+                    picker.launch(arrayOf("*/*"))
+                } catch (_: ActivityNotFoundException) {
+                    pickingFor = null
+                    PickedFiles.add(FilePick(accountId, draftId, emptyList()))
+                }
+            },
+        )
     }
 }
 
 @Composable
-private fun KiriContent(viewModel: KiriViewModel = viewModel()) {
+private fun KiriContent(onPickFiles: (accountId: String, draftId: String) -> Unit, viewModel: KiriViewModel = viewModel()) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     when {
         ui.booting -> Scaffold { padding ->
@@ -164,12 +187,12 @@ private fun KiriContent(viewModel: KiriViewModel = viewModel()) {
             }
         }
         ui.account == null -> SetupScreen(viewModel)
-        else -> SignedInApp(viewModel, accountId = ui.account?.id)
+        else -> SignedInApp(viewModel, accountId = ui.account?.id, onPickFiles = onPickFiles)
     }
 }
 
 @Composable
-private fun SignedInApp(viewModel: KiriViewModel, accountId: String?) {
+private fun SignedInApp(viewModel: KiriViewModel, accountId: String?, onPickFiles: (accountId: String, draftId: String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -229,6 +252,17 @@ private fun SignedInApp(viewModel: KiriViewModel, accountId: String?) {
         goHome()
         viewModel.openFromNotification(tap)
         NotificationTaps.consume(tap)
+    }
+    val pickedFiles by PickedFiles.next.collectAsStateWithLifecycle()
+    LaunchedEffect(pickedFiles) {
+        val pick = pickedFiles ?: return@LaunchedEffect
+        val seed = viewModel.filesPicked(pick)
+        if (seed != null) {
+            goHome()
+            open(Screen.Compose(seed))
+            if (pick.uris.isNotEmpty()) viewModel.addPickedFiles(viewModel.composeUiState(seed), pick.uris)
+        }
+        PickedFiles.consume(pick)
     }
 
     val openLink: (String) -> Unit = { url ->
@@ -318,6 +352,7 @@ private fun SignedInApp(viewModel: KiriViewModel, accountId: String?) {
                         seed = screen.seed,
                         onBack = goBack,
                         onSent = goHome,
+                        onPickFiles = onPickFiles,
                     )
                 }
             }

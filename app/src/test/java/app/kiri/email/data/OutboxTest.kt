@@ -22,7 +22,7 @@ class OutboxTest {
 
     @Test
     fun refusalsNeedTheUser() {
-        for (kind in listOf(MailErrorKind.Unconfirmed, MailErrorKind.Auth, MailErrorKind.Certificate, MailErrorKind.Protocol, MailErrorKind.TooLarge)) {
+        for (kind in listOf(MailErrorKind.TooLargeToSend, MailErrorKind.Unconfirmed, MailErrorKind.Auth, MailErrorKind.Certificate, MailErrorKind.Protocol, MailErrorKind.TooLarge)) {
             assertFalse(kind.name, OutboxRules.keepsWaiting(kind, 0L, 0L))
         }
     }

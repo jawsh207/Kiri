@@ -65,7 +65,8 @@ class SmtpClient(
         if (!Addresses.isValid(fromAddress) || recipients.any { !Addresses.isValid(it) }) {
             throw MailException(MailErrorKind.NotConfigured)
         }
-        if (message.size > MAX_MESSAGE_BYTES) throw MailException(MailErrorKind.TooLarge)
+        val limit = capabilities.firstNotNullOfOrNull { SIZE.matchEntire(it)?.groupValues?.get(1)?.toLongOrNull() }?.takeIf { it > 0 }
+        if (message.size > MAX_MESSAGE_BYTES || (limit != null && message.size > limit)) throw MailException(MailErrorKind.TooLargeToSend)
         networkCall {
             try {
                 send("MAIL FROM:<$fromAddress>")
@@ -79,7 +80,7 @@ class SmtpClient(
                 }
                 send("DATA")
                 expect(readReply(), 354)
-                output.write(stuffDots(message))
+                writeStuffed(output, message)
                 // DATA ends with CRLF then a dot then CRLF; do not add a blank line if the message already ends with CRLF.
                 if (message.isEmpty() || message.last() != '\n'.code.toByte()) output.write(CRLF)
                 val reply = try {
@@ -95,7 +96,7 @@ class SmtpClient(
                     // The connection ended, or the answer made no sense.
                     throw MailException(MailErrorKind.Unconfirmed)
                 }
-                expect(reply, 250, MailErrorKind.MessageRefused)
+                expect(reply, 250, if (reply.code == 552) MailErrorKind.TooLargeToSend else MailErrorKind.MessageRefused)
                 onAccepted()
                 runCatching {
                     socket.soTimeout = QUIT_TIMEOUT_MS
@@ -223,29 +224,33 @@ class SmtpClient(
         private const val QUIT_TIMEOUT_MS = 5_000
         private const val MAX_LINE_BYTES = 8192
         private const val MAX_REPLY_LINES = 200
-        private const val MAX_MESSAGE_BYTES = 5 * 1024 * 1024
+        private const val MAX_MESSAGE_BYTES = 26 * 1024 * 1024
+        private val SIZE = Regex("SIZE\\s+(\\d{1,18})")
         private val CRLF = "\r\n".toByteArray(Charsets.US_ASCII)
         private val DOT_CRLF = ".\r\n".toByteArray(Charsets.US_ASCII)
 
-        /** Doubles a leading dot on every line, as SMTP DATA requires. */
-        fun stuffDots(message: ByteArray): ByteArray {
-            val out = ByteArrayOutputStream(message.size + 16)
+        /** Writes [message] with a second dot before every line that starts with one, as SMTP needs. */
+        internal fun writeStuffed(out: OutputStream, message: ByteArray) {
+            var from = 0
             var lineStart = true
-            for (byte in message) {
-                if (lineStart && byte == '.'.code.toByte()) out.write('.'.code)
-                out.write(byte.toInt())
+            for ((index, byte) in message.withIndex()) {
+                if (lineStart && byte == '.'.code.toByte()) {
+                    out.write(message, from, index - from)
+                    out.write('.'.code)
+                    from = index
+                }
                 lineStart = byte == '\n'.code.toByte()
             }
-            return out.toByteArray()
+            out.write(message, from, message.size - from)
         }
     }
 }
 
 /** A message made by [OutgoingMail.build], ready to send and to keep in Sent. */
-data class BuiltMessage(val bytes: ByteArray, val messageId: String)
+class BuiltMessage(val bytes: ByteArray, val messageId: String)
 
 /**
- * Builds a plain-text UTF-8 message. The body is base64 so long lines and dots are safe.
+ * Builds a plain-text UTF-8 message, with files when there are any. The body is base64 so long lines and dots are safe.
  * Header values are cleaned and encoded so no address, subject or reference can add a header.
  */
 object OutgoingMail {
@@ -265,7 +270,7 @@ object OutgoingMail {
         val cc = if (draft.cc.isEmpty()) "" else addressHeader("Cc", draft.cc)
         val messageId = messageId(account, token)
         val subject = draft.subject.ifBlank { "(No subject)" }
-        return assemble(account, to + cc, subject, draft.dateMillis, messageId, draft.inReplyTo.orEmpty(), draft.references.orEmpty(), draft.body)
+        return assemble(account, to + cc, subject, draft.dateMillis, messageId, draft.inReplyTo.orEmpty(), draft.references.orEmpty(), draft.body, draft.files)
     }
 
     /** The Message-ID of a message from [account] whose random part is [token]. */
@@ -280,10 +285,10 @@ object OutgoingMail {
      * valid addresses because the user is still writing. A stable [messageId] links the copy
      * to the local draft.
      */
-    fun buildDraft(account: Account, seed: ComposeSeed, messageId: String, dateMillis: Long): BuiltMessage {
+    fun buildDraft(account: Account, seed: ComposeSeed, messageId: String, dateMillis: Long, files: List<OutgoingFile> = emptyList()): BuiltMessage {
         val addresses = listOf("To" to seed.to, "Cc" to seed.cc, "Bcc" to seed.bcc)
             .filter { it.second.isNotBlank() }.joinToString("") { (name, typed) -> draftAddressHeader(name, typed) }
-        return assemble(account, addresses, seed.subject, dateMillis, messageId, seed.inReplyTo, seed.references, seed.body)
+        return assemble(account, addresses, seed.subject, dateMillis, messageId, seed.inReplyTo, seed.references, seed.body, files)
     }
 
     /** The part that messages and drafts share. [addressHeaders] are complete header lines. */
@@ -296,10 +301,13 @@ object OutgoingMail {
         answerTo: String,
         thread: String,
         body: String,
+        files: List<OutgoingFile>,
     ): BuiltMessage {
         val inReplyTo = MimeParser.cleanMessageId(answerTo)
         val references = references(thread, inReplyTo)
         val bodyCrlf = body.replace("\r\n", "\n").replace('\r', '\n').replace("\n", "\r\n")
+        // All parts are base64, which has no underscore, so this line cannot be in one of them.
+        val boundary = "=_kiri_" + messageId.filter { it.isLetterOrDigit() && it.code < 128 }.take(40)
         val text = buildString {
             append("From: ").append(mailbox(cleanText(account.displayName.ifBlank { account.email.substringBefore('@') }), account.email)).append("\r\n")
             append(addressHeaders)
@@ -309,13 +317,75 @@ object OutgoingMail {
             if (inReplyTo.isNotEmpty()) append("In-Reply-To: ").append(inReplyTo).append("\r\n")
             if (references.isNotEmpty()) append(foldedHeader("References", references.split(' '), ""))
             append("MIME-Version: 1.0\r\n")
+            if (files.isNotEmpty()) {
+                append("Content-Type: multipart/mixed;\r\n boundary=\"").append(boundary).append("\"\r\n\r\n")
+                append("--").append(boundary).append("\r\n")
+            }
             append("Content-Type: text/plain; charset=UTF-8\r\n")
             append("Content-Transfer-Encoding: base64\r\n")
             append("\r\n")
             append(Base64.getMimeEncoder(76, CRLF).encodeToString(bodyCrlf.toByteArray(Charsets.UTF_8)))
             append("\r\n")
         }
-        return BuiltMessage(text.toByteArray(Charsets.UTF_8), messageId)
+        val head = text.toByteArray(Charsets.UTF_8)
+        if (files.isEmpty()) return BuiltMessage(head, messageId)
+        val headers = files.map { "--$boundary\r\n${fileHeaders(it.info)}\r\n".toByteArray(Charsets.US_ASCII) }
+        val end = "--$boundary--\r\n".toByteArray(Charsets.US_ASCII)
+        // The exact size, because growing a buffer of this size would need twice the memory.
+        val size = head.size + end.size + headers.sumOf { it.size.toLong() } + files.sumOf { encodedSize(it.info.sizeBytes) }
+        if (size > Int.MAX_VALUE / 8) throw MailException(MailErrorKind.TooLargeToSend)
+        val out = ByteArray(size.toInt())
+        var at = 0
+        fun put(bytes: ByteArray) {
+            // A file that is not as long as noted cannot be sent whole.
+            if (bytes.size > out.size - at) throw MailException(MailErrorKind.Protocol)
+            bytes.copyInto(out, at)
+            at += bytes.size
+        }
+        put(head)
+        val encoder = Base64.getMimeEncoder(76, CRLF)
+        for ((index, file) in files.withIndex()) {
+            put(headers[index])
+            file.read { piece ->
+                if (piece.isNotEmpty()) {
+                    put(encoder.encode(piece))
+                    put(CRLF)
+                }
+            }
+        }
+        put(end)
+        if (at != out.size) throw MailException(MailErrorKind.Protocol)
+        return BuiltMessage(out, messageId)
+    }
+
+    /** How long [size] bytes are as base64 in lines of 76 characters, each with its line break. */
+    private fun encodedSize(size: Long): Long = (size + 2) / 3 * 4 + (size + 56) / 57 * 2
+
+    /**
+     * The headers of one file. The name is given in the form of RFC 2231, in pieces when it is long,
+     * and once more as an encoded word for older mail apps.
+     */
+    private fun fileHeaders(info: Attachment): String = buildString {
+        // Mail and multipart types may not be base64, so such a file goes as plain bytes.
+        val type = info.type.takeUnless { it.startsWith("message/") || it.startsWith("multipart/") } ?: "application/octet-stream"
+        val name = cleanText(info.name)
+        append("Content-Type: ").append(type)
+        if (ASCII_SAFE.matches(name) && name.length <= 60 && '"' !in name && '\\' !in name) {
+            append(";\r\n name=\"").append(name).append("\"\r\n")
+            append("Content-Disposition: attachment;\r\n filename=\"").append(name).append("\"\r\n")
+        } else {
+            append(";\r\n name=\"").append(encodeUnstructured(name).takeIf { it.startsWith("=?") } ?: "attachment").append("\"\r\n")
+            append("Content-Disposition: attachment")
+            val escaped = name.toByteArray(Charsets.UTF_8).map { byte ->
+                val char = (byte.toInt() and 0xFF).toChar()
+                if (char.code < 128 && (char.isLetterOrDigit() || char in "-._")) char.toString() else "%%%02X".format(Locale.US, char.code)
+            }
+            escaped.chunked(18).forEachIndexed { index, piece ->
+                append(";\r\n filename*").append(index).append("*=").append(if (index == 0) "UTF-8''" else "").append(piece.joinToString(""))
+            }
+            append("\r\n")
+        }
+        append("Content-Transfer-Encoding: base64\r\n")
     }
 
     private fun addressHeader(name: String, list: List<MailAddress>): String =

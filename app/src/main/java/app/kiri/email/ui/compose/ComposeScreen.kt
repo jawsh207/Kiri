@@ -1,5 +1,6 @@
 package app.kiri.email.ui.compose
 
+import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,11 +23,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -54,10 +58,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kiri.email.R
 import app.kiri.email.data.Account
 import app.kiri.email.data.ComposeSeed
+import app.kiri.email.data.DraftFile
 import app.kiri.email.mail.Addresses
 import app.kiri.email.ui.KiriViewModel
 import app.kiri.email.ui.components.BackTopBar
 import app.kiri.email.ui.components.ErrorBanner
+import app.kiri.email.ui.components.ListRow
+import app.kiri.email.ui.components.segmentShape
 import kotlinx.coroutines.delay
 
 /**
@@ -72,6 +79,7 @@ fun ComposeScreen(
     seed: ComposeSeed,
     onBack: () -> Unit,
     onSent: () -> Unit,
+    onPickFiles: (accountId: String, draftId: String) -> Unit,
 ) {
     val context = LocalContext.current
     // Mail content stays in plain memory in the view model, not in saveable state that
@@ -86,6 +94,8 @@ fun ComposeScreen(
     var bcc by compose.bcc
     var subject by compose.subject
     var body by compose.body
+    val files by compose.files
+    val addingFiles by compose.addingFiles
     var showCcBcc by compose.showCcBcc
     val sending by compose.sending
     var error by compose.error
@@ -113,7 +123,7 @@ fun ComposeScreen(
     BackHandler(enabled = true) { requestBack() }
 
     // Save as the user types, after a short pause. Empty drafts are removed instead.
-    LaunchedEffect(from, to, cc, bcc, subject, body, sending, leaving, sent, closed) {
+    LaunchedEffect(from, to, cc, bcc, subject, body, files, sending, leaving, sent, closed) {
         if (sending || leaving || sent || closed) return@LaunchedEffect
         val needsDelete = !compose.hasContent() && hasDraft
         if (!dirty && !needsDelete) return@LaunchedEffect
@@ -155,6 +165,9 @@ fun ComposeScreen(
                             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                         }
                     } else {
+                        IconButton(onClick = { viewModel.pickFiles(compose, onPickFiles) }, enabled = !addingFiles) {
+                            Icon(Icons.Rounded.AttachFile, stringResource(R.string.attach_files))
+                        }
                         TextButton(onClick = { submit() }) {
                             Icon(Icons.AutoMirrored.Rounded.Send, null, Modifier.padding(end = 6.dp).size(18.dp))
                             Text(stringResource(R.string.send))
@@ -230,6 +243,10 @@ fun ComposeScreen(
                     )
                 }
             }
+            if (files.isNotEmpty() || addingFiles) {
+                Spacer(Modifier.height(12.dp))
+                FileList(files, addingFiles, enabled = !sending && !leaving, onRemove = { viewModel.removeFile(compose, it) })
+            }
             Spacer(Modifier.height(12.dp))
             Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceBright, modifier = Modifier.fillMaxWidth()) {
                 Box(Modifier.padding(16.dp)) {
@@ -258,6 +275,36 @@ fun ComposeScreen(
         }
     }
 
+}
+
+/** The files that go with the message, each with a button to take it off again. */
+@Composable
+private fun FileList(files: List<DraftFile>, adding: Boolean, enabled: Boolean, onRemove: (DraftFile) -> Unit) {
+    val context = LocalContext.current
+    val rows = files.size + if (adding) 1 else 0
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        files.forEachIndexed { index, file ->
+            ListRow(
+                icon = Icons.Rounded.AttachFile,
+                title = file.info.name,
+                summary = Formatter.formatShortFileSize(context, file.info.sizeBytes),
+                shape = segmentShape(index, rows),
+                trailing = {
+                    IconButton(onClick = { onRemove(file) }, enabled = enabled) {
+                        Icon(Icons.Rounded.Close, stringResource(R.string.remove_file, file.info.name))
+                    }
+                },
+            )
+        }
+        if (adding) {
+            ListRow(
+                icon = Icons.Rounded.AttachFile,
+                title = stringResource(R.string.adding_files),
+                shape = segmentShape(files.size, rows),
+                trailing = { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) },
+            )
+        }
+    }
 }
 
 @Composable

@@ -49,7 +49,8 @@ WebView (`MailHtmlView.kt`). Colours and Google Sans Flex are in
 | WorkManager job that sends the Outbox later | `background/OutboxWorker.kt` |
 | Order, nesting and unread counts of folders | `data/FolderList.kt` |
 | Saving attachments to Downloads | `data/Downloads.kt` |
-| Attachment names and types | `mail/Attachments.kt` |
+| Reading picked files, and holding them while Kiri is locked | `data/PickedFiles.kt` |
+| Attachment names, types and limits | `mail/Attachments.kt` |
 | Note of accepted messages until they are in Sent | `data/SentJournal.kt` |
 | User settings, the account opened last, and notifications and last sync of each account (DataStore) | `data/Settings.kt` |
 | IMAP connections shared for a minute, and closed when a job is cancelled | `data/ImapSessions.kt` |
@@ -241,8 +242,15 @@ of the bottom tabs and swiping between tabs is off, so a stray touch cannot drop
 
 ## Sending mail
 
-Forward starts a new message with the text, the sender, the date and the names of the files, which are
-not sent along.
+Forward starts a new message with the text, the sender and the date, and then copies the files of the
+message to it with one download: all of them, or none and a notice. Files of a message over 8 MB cannot
+be loaded, so the text only names them.
+
+The paper clip opens Android's file picker. The draft is saved first, even when it is empty, because the
+picker is another app: with app lock on, Kiri locks behind it. The answer is held in `PickedFiles` until
+the draft is open again, after the next unlock if need be. A picked file is read whole and stored in the
+encrypted database at once, so it can be sent later without access to the original. Up to 20 files and
+18 MB fit, which is about 25 MB in the message.
 
 Compose checks the recipient fields and splits them into addresses. Reply fills the Reply-To
 address or else the sender (or, for your own Sent copy, its recipients), a `Re:` subject, a plain-text quote and the reply
@@ -261,7 +269,8 @@ headers. Each local draft also has a copy in the server Drafts folder. Kiri appe
 `UID SEARCH HEADER Message-ID` when APPENDUID is missing). When the draft changes, Kiri
 appends the new copy first and then deletes the copy it uploaded before, known by its UID. A failed
 upload leaves the old copy and keeps the draft marked dirty. While you type, an upload waits for 20
-seconds; leaving Compose or Kiri uploads at once.
+seconds; leaving Compose or Kiri uploads at once. A draft with files is only uploaded then, as every
+upload sends all of it again.
 
 Another mail app that changes the draft saves a new message, often with the same Message-ID. Kiri
 never deletes that one. If the draft on the phone has no newer changes, it is removed and the other
@@ -309,7 +318,7 @@ writable while Kiri is locked; it holds only random ids and a time.
 
 ## What is stored
 
-The SQLCipher file `kiri-raw.db` holds three tables. Its key is 32 random bytes that are used as they
+The SQLCipher file `kiri-raw.db` holds five tables. Its key is 32 random bytes that are used as they
 are. Databases from Kiri 0.1.0 are called `kiri.db` and stay in use; there SQLCipher derives the key
 from those bytes, which makes unlocking slower. A new version of the tables is reached step by step in
 `upgradeSchema`, in one transaction.
@@ -320,6 +329,8 @@ from those bytes, which makes unlocking slower. A new version of the tables is r
   drafts also store `draft_uid` (the uploaded server Drafts UID) and `draft_dirty` (needs
   upload or link repair). `seen_pending` and `star_pending` mark read and star changes that have not reached the server, and
   `attachments` lists the files of a message.
+- `files` and `file_parts`: the files of drafts, Outbox messages and local Sent copies, in pieces of
+  228 kB. Triggers remove them together with their message.
 - `meta`: the first-sync baseline flag, the highest Inbox UID seen, the highest one from when Kiri was last open, how much of each folder is
   kept and whether the server has more, the last seen UIDVALIDITY for each folder, discovered
   server folder paths, the folder list shown in the Folders tab with its unread counts and pins, queued server draft
@@ -360,7 +371,7 @@ checks, address parsing, IMAP wire helpers, message building and dot-stuffing, r
 mailto building, provider presets, and search matching (letter case ignored, including
 non-ASCII letters), attachment names and lists, folder order and nesting, the Outbox rules, and what belongs to which account. `ImapClientTest` and `SmtpClientTest` also run the real
 IMAP and SMTP clients against in-process TLS fake servers: implicit TLS and STARTTLS, AUTH
-PLAIN and LOGIN, a lost answer after sending, shared and cancelled connections, wrong passwords, untrusted certificates, rejected recipients and chunked
+PLAIN and LOGIN, files of many sizes and names, the size limit of a server, a lost answer after sending, shared and cancelled connections, wrong passwords, untrusted certificates, rejected recipients and chunked
 fetches. They run before every CI build.
 
 Dev builds trust user-installed CAs (release builds do not), so a test certificate can be

@@ -343,7 +343,10 @@ class ImapClient(
                     output.write(message)
                     output.write(CRLF)
                     output.flush()
+                    val usual = socket?.soTimeout ?: 0
+                    if (message.size > 1_000_000) socket?.soTimeout = APPEND_TIMEOUT_MS
                     val response = readResponse(tag)
+                    socket?.soTimeout = usual
                     if (!response.status.equals("OK", ignoreCase = true)) throw MailException(MailErrorKind.Protocol)
                     uid = APPENDUID.find(response.text)?.groupValues?.get(1)?.toLongOrNull()
                     return@networkCall
@@ -497,7 +500,10 @@ class ImapClient(
         const val MAX_SEARCH_LINE_BYTES = 4 * 1024 * 1024
         const val MAX_RESPONSE_LINES = 10_000
         const val MAX_LITERAL_BYTES = 10 * 1024 * 1024
-        const val MAX_APPEND_BYTES = 5 * 1024 * 1024
+        const val MAX_APPEND_BYTES = 26 * 1024 * 1024
+
+        /** A server needs a while to take and store a message with files. */
+        private const val APPEND_TIMEOUT_MS = 3 * 60 * 1000
         val CRLF = "\r\n".toByteArray(Charsets.US_ASCII)
         val LITERAL = Regex("\\{(\\d+)\\}$")
         val APPENDUID = Regex("\\[APPENDUID\\s+\\d+\\s+(\\d+)]", RegexOption.IGNORE_CASE)
