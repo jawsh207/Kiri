@@ -13,6 +13,7 @@
     <string name="sending">Sending…</string>
     <string name="reply">Reply</string>
     <string name="reply_all">Reply all</string>
+    <string name="forward">Forward</string>
     <string name="archive">Archive</string>
     <string name="delete">Delete</string>
     <string name="delete_forever">Delete forever</string>
@@ -65,8 +66,9 @@
     <string name="hide_password">Hide password</string>
     <string name="password_note_generic">Use an app password if your provider offers one. Kiri does not support OAuth sign-in yet.</string>
     <string name="password_note_gmail">Gmail needs 2-step verification and an app password. Your normal Google password will not work.</string>
-    <string name="password_note_outlook">Outlook usually requires OAuth sign-in now. An app password may not work.</string>
+    <string name="password_note_outlook">Microsoft no longer accepts passwords for Outlook, Hotmail, Live and MSN mailboxes. Kiri cannot sign in to them yet.</string>
     <string name="password_note_app">Use an app-specific password from your provider. Your normal password may not work.</string>
+    <string name="field_login">User name (only if it is not your email address)</string>
     <string name="section_servers">Mail servers</string>
     <string name="servers_found">Mail servers set up for you</string>
     <string name="servers_change">Change</string>
@@ -87,6 +89,7 @@
     <string name="error_credentials">Could not sign in. Check the email address, password and server settings.</string>
     <string name="error_network">Could not reach the mail server. Check your connection and server settings.</string>
     <string name="error_certificate">The server\'s security certificate could not be verified.</string>
+    <string name="error_unconfirmed">The mail server did not confirm this message, so it may have arrived already. Check with the recipient before you send it again.</string>
     <string name="error_protocol">The mail server gave an unexpected answer.</string>
     <string name="error_folder_changed">This folder changed on the server. Refresh it, then try again.</string>
     <string name="error_try_later">The mail server cannot take this right now. Try again later.</string>
@@ -162,6 +165,7 @@
     <string name="message_not_sent">Could not send. Open the Outbox to see why.</string>
     <string name="unread">Unread</string>
     <string name="starred">Starred</string>
+    <string name="load_older">Load older mail</string>
     <string name="no_recipient">(No recipient)</string>
     <string name="storage_error">Kiri could not open its encrypted storage.</string>
     <string name="storage_error_body">Close the app and open it again. If this keeps happening, clear Kiri\'s storage in system settings and add your account again.</string>
@@ -177,6 +181,7 @@
     <string name="open">Open</string>
     <string name="attachment_saved">Saved to Downloads</string>
     <string name="attachment_no_app">No app found to open this file.</string>
+    <string name="message_cut">This message is over 8 MB, so only its start is shown. Some files may be missing here, and its files cannot be saved in Kiri yet.</string>
     <string name="message_too_large">This message is too large to load safely.</string>
     <string name="remote_blocked_note">Remote images are blocked.</string>
     <string name="scripts_blocked_note">Scripts, trackers and forms were removed.</string>
@@ -224,6 +229,14 @@
     <string name="settings_sign_out_summary">Remove this account and its mail from this phone.</string>
     <string name="sign_out_title">Sign out?</string>
     <string name="sign_out_body">%1$s and its mail will be removed from this phone. Mail on the server stays.</string>
+    <plurals name="sign_out_outbox">
+        <item quantity="one">%1$d message in the Outbox has not been sent and will be lost.</item>
+        <item quantity="other">%1$d messages in the Outbox have not been sent and will be lost.</item>
+    </plurals>
+    <plurals name="sign_out_drafts">
+        <item quantity="one">%1$d draft is not on the server yet and will be lost.</item>
+        <item quantity="other">%1$d drafts are not on the server yet and will be lost.</item>
+    </plurals>
     <string name="sign_out_failed_title">Could not sign out</string>
     <string name="section_sync">Background sync</string>
     <string name="settings_background_title">Sync in the background</string>

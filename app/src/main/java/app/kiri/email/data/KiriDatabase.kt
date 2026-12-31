@@ -78,7 +78,10 @@ internal fun matchesSearchWords(words: List<String>, fields: List<String>): Bool
 }
 
 /** Goes up when the tables change. A change also has to say what happens to a file of the version before. */
-private const val SCHEMA_VERSION = 8
+private const val SCHEMA_VERSION = 9
+
+/** The version of Kiri 0.1.0, the oldest that can be on a phone. */
+private const val OLDEST_VERSION = 8
 
 private fun createSchema(db: SQLiteDatabase) {
     db.execSQL(
@@ -94,7 +97,8 @@ private fun createSchema(db: SQLiteDatabase) {
             smtp_port INTEGER NOT NULL,
             smtp_tls TEXT NOT NULL,
             sent_folder TEXT NOT NULL,
-            created_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL,
+            login TEXT NOT NULL DEFAULT ''
         )
         """.trimIndent(),
     )
@@ -136,7 +140,23 @@ private fun createSchema(db: SQLiteDatabase) {
     )
     db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_list ON messages(account_id, folder, date_millis)")
     db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_uid ON messages(account_id, folder, uid) WHERE uid IS NOT NULL")
+    db.execSQL(MESSAGE_ID_INDEX)
     db.execSQL("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
+    db.version = SCHEMA_VERSION
+}
+
+private const val MESSAGE_ID_INDEX = "CREATE INDEX IF NOT EXISTS idx_messages_message_id ON messages(account_id, message_id COLLATE NOCASE)"
+
+/**
+ * Brings a database from an earlier release up to date, one version at a time and all in one
+ * transaction, so a stop halfway leaves the old one. Add a step here for every new version; never
+ * change an old step.
+ */
+private fun upgradeSchema(db: SQLiteDatabase, from: Int) {
+    if (from < 9) {
+        db.execSQL("ALTER TABLE accounts ADD COLUMN login TEXT NOT NULL DEFAULT ''")
+        db.execSQL(MESSAGE_ID_INDEX)
+    }
     db.version = SCHEMA_VERSION
 }
 
@@ -161,6 +181,20 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         runCatching { open.close() }
     }
 
+    /** Runs [block] as one write, which is much quicker than many and leaves nothing half done. */
+    @Synchronized
+    fun <T> batch(block: () -> T): T {
+        val open = db
+        open.beginTransaction()
+        try {
+            val result = block()
+            open.setTransactionSuccessful()
+            return result
+        } finally {
+            open.endTransaction()
+        }
+    }
+
     // ---- Accounts ------------------------------------------------------------------------
 
     @Synchronized
@@ -177,6 +211,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             put("smtp_tls", account.smtpTls.name)
             put("sent_folder", account.sentFolder)
             put("created_at", account.createdAt)
+            put("login", account.login)
         }
         db.insertOrThrow("accounts", null, values)
     }
@@ -218,8 +253,8 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             db.delete("accounts", "id = ?", arrayOf(accountId))
             db.delete(
                 "meta",
-                "key = ? OR key = ? OR key = ? OR key LIKE ? OR key LIKE ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ?",
-                arrayOf("label_$accountId", "baseline_$accountId", "highest_uid_$accountId", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId", "draft_deletes_$accountId", "outbox_failed_$accountId", "unread_$accountId", "pinned_$accountId", "delimiter_$accountId"),
+                "key = ? OR key = ? OR key = ? OR key = ? OR key LIKE ? OR key LIKE ? OR key LIKE ? OR key LIKE ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ?",
+                arrayOf("label_$accountId", "baseline_$accountId", "highest_uid_$accountId", "seen_uid_$accountId", "depth_${accountId}_%", "older_${accountId}_%", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId", "draft_deletes_$accountId", "outbox_failed_$accountId", "unread_$accountId", "pinned_$accountId", "delimiter_$accountId"),
             )
             db.setTransactionSuccessful()
         } finally {
@@ -240,6 +275,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         sentFolder = getString(getColumnIndexOrThrow("sent_folder")),
         createdAt = getLong(getColumnIndexOrThrow("created_at")),
         label = getString(getColumnIndexOrThrow("label")),
+        login = getString(getColumnIndexOrThrow("login")),
     )
 
     // ---- Inbox sync ----------------------------------------------------------------------
@@ -254,6 +290,26 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             }
         }
         return out
+    }
+
+    /** Mail in [folder] whose body is not stored yet, newest first: UID and size. */
+    @Synchronized
+    fun withoutBody(accountId: String, folder: Folder): List<Pair<Long, Long>> {
+        val out = mutableListOf<Pair<Long, Long>>()
+        db.rawQuery(
+            "SELECT uid, size_bytes FROM messages WHERE account_id = ? AND folder = ? AND uid IS NOT NULL AND has_body = 0 ORDER BY date_millis DESC",
+            arrayOf(accountId, folder.key),
+        ).use { cursor -> while (cursor.moveToNext()) out += cursor.getLong(0) to cursor.getLong(1) }
+        return out
+    }
+
+    /** How many unread messages in [folder] have a UID above [uid]. */
+    @Synchronized
+    fun unreadAbove(accountId: String, folder: Folder, uid: Long): Int {
+        db.rawQuery(
+            "SELECT COUNT(*) FROM messages WHERE account_id = ? AND folder = ? AND read = 0 AND uid > CAST(? AS INTEGER)",
+            arrayOf(accountId, folder.key, uid.toString()),
+        ).use { cursor -> return if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
     }
 
     @Synchronized
@@ -578,23 +634,18 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         )
     }
 
-    /** Removes cached server Drafts rows that belong to deleted local drafts. */
+    /**
+     * UIDs of the listed server drafts with [messageId]. Kiri's own copies are never listed, so these
+     * were written by another mail app, and are not Kiri's to replace.
+     */
     @Synchronized
-    fun deleteServerDraftCopies(accountId: String, messageIds: List<String>) {
-        if (messageIds.isEmpty()) return
-        db.beginTransaction()
-        try {
-            for (messageId in messageIds) {
-                db.delete(
-                    "messages",
-                    "account_id = ? AND folder = ? AND uid IS NOT NULL AND lower(message_id) = lower(?)",
-                    arrayOf(accountId, Folder.Drafts.key, messageId),
-                )
-            }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
+    fun listedDraftUids(accountId: String, messageId: String): Set<Long> {
+        val out = mutableSetOf<Long>()
+        db.rawQuery(
+            "SELECT uid FROM messages WHERE account_id = ? AND folder = ? AND uid IS NOT NULL AND message_id = ? COLLATE NOCASE",
+            arrayOf(accountId, Folder.Drafts.key, messageId),
+        ).use { cursor -> while (cursor.moveToNext()) out += cursor.getLong(0) }
+        return out
     }
 
     /** Clears all server links after a Drafts folder reset so drafts upload a fresh copy. */
@@ -745,11 +796,13 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
     fun setFlag(accountId: String, ids: Collection<String>, flag: MailFlag, on: Boolean) {
         val (column, pending) = flagColumns(flag)
         val note = if (on) PENDING_ON else PENDING_OFF
-        for (id in ids) {
-            db.execSQL(
-                "UPDATE messages SET $column = ?, $pending = CASE WHEN uid IS NULL THEN 0 ELSE ? END WHERE id = ? AND account_id = ?",
-                arrayOf<Any?>(if (on) 1 else 0, note, id, accountId),
-            )
+        batch {
+            for (id in ids) {
+                db.execSQL(
+                    "UPDATE messages SET $column = ?, $pending = CASE WHEN uid IS NULL THEN 0 ELSE ? END WHERE id = ? AND account_id = ?",
+                    arrayOf<Any?>(if (on) 1 else 0, note, id, accountId),
+                )
+            }
         }
     }
 
@@ -802,7 +855,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         val out = ids.toMutableSet()
         for (id in ids) {
             db.rawQuery(
-                "SELECT id FROM messages WHERE account_id = ? AND message_id != '' AND message_id = (SELECT message_id FROM messages WHERE id = ?)",
+                "SELECT id FROM messages WHERE account_id = ? AND message_id != '' AND message_id = (SELECT message_id FROM messages WHERE id = ?) COLLATE NOCASE",
                 arrayOf(accountId, id),
             ).use { cursor -> while (cursor.moveToNext()) out += cursor.getString(0) }
         }
@@ -825,14 +878,13 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
 
     /** Removes the phone's own Sent copies that the server's Sent folder now has. */
     @Synchronized
-    fun deleteLocalSentCopies(accountId: String, messageIds: Collection<String>) {
-        for (messageId in messageIds) {
-            db.delete(
-                "messages",
-                "account_id = ? AND folder = ? AND uid IS NULL AND lower(message_id) = lower(?)",
-                arrayOf(accountId, Folder.Sent.key, messageId),
-            )
-        }
+    fun deleteLocalSentCopies(accountId: String) {
+        db.execSQL(
+            "DELETE FROM messages WHERE account_id = ? AND folder = ? AND uid IS NULL AND message_id != '' AND EXISTS (" +
+                "SELECT 1 FROM messages AS server WHERE server.account_id = messages.account_id AND server.folder = messages.folder " +
+                "AND server.uid IS NOT NULL AND server.message_id = messages.message_id COLLATE NOCASE)",
+            arrayOf<Any?>(accountId, Folder.Sent.key),
+        )
     }
 
     private fun Cursor.toSummary(): MessageSummary = MessageSummary(
@@ -876,17 +928,37 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
     }
 
     companion object {
-        const val LIST_LIMIT = 300
+        /** Above the most mail a folder keeps here, with room for older starred mail. */
+        const val LIST_LIMIT = 2_500
 
         /** Every column of an account, with the user's own name for it from the meta table. */
         private const val ACCOUNT_SELECT =
-            "SELECT id, email, display_name, imap_host, imap_port, imap_tls, smtp_host, smtp_port, smtp_tls, sent_folder, created_at, " +
+            "SELECT id, email, display_name, imap_host, imap_port, imap_tls, smtp_host, smtp_port, smtp_tls, sent_folder, created_at, login, " +
                 "COALESCE((SELECT value FROM meta WHERE meta.key = 'label_' || accounts.id), '') AS label FROM accounts"
 
         /** A flag was set or cleared on this phone and the server does not know yet. */
         const val PENDING_ON = 1
         const val PENDING_OFF = 2
-        private const val DB_NAME = "kiri.db"
+        /** Made by Kiri 0.1.0, which let SQLCipher derive the key from the passphrase. */
+        private const val OLD_DB_NAME = "kiri.db"
+        private const val DB_NAME = "kiri-raw.db"
+
+        /**
+         * [key] in SQLCipher's raw form. The key is 32 random bytes already. Deriving another one from
+         * it, as for a password that people choose, adds no safety and makes every unlock slow.
+         */
+        internal fun rawKey(key: ByteArray): ByteArray {
+            val hex = "0123456789abcdef"
+            val out = ByteArray(key.size * 2 + 3)
+            out[0] = 'x'.code.toByte()
+            out[1] = '\''.code.toByte()
+            for ((index, byte) in key.withIndex()) {
+                out[2 + index * 2] = hex[(byte.toInt() shr 4) and 0xF].code.toByte()
+                out[3 + index * 2] = hex[byte.toInt() and 0xF].code.toByte()
+            }
+            out[out.lastIndex] = '\''.code.toByte()
+            return out
+        }
 
         @Volatile
         private var instance: KiriDatabase? = null
@@ -901,9 +973,13 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             Logger.setTarget(NoopTarget())
             System.loadLibrary("sqlcipher")
             val app = context.applicationContext
-            val file = app.getDatabasePath(DB_NAME)
+            // A database keeps the kind of key it was made with.
+            val old = app.getDatabasePath(OLD_DB_NAME).takeIf { it.exists() }
+            val file = old ?: app.getDatabasePath(DB_NAME)
             file.parentFile?.mkdirs()
-            val passphrase = secrets.databasePassphrase()
+            val secret = secrets.databasePassphrase()
+            val passphrase = if (old != null) secret.copyOf() else rawKey(secret)
+            secret.fill(0)
             val hook = object : SQLiteDatabaseHook {
                 override fun preKey(connection: SQLiteConnection) = Unit
                 override fun postKey(connection: SQLiteConnection) {
@@ -928,8 +1004,18 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
                         database.endTransaction()
                     }
                 } else {
+                    val from = database.version
                     // Stops with the storage error screen instead of failing later in odd ways.
-                    check(database.version == SCHEMA_VERSION) { "Unknown database version" }
+                    check(from in OLDEST_VERSION..SCHEMA_VERSION) { "Unknown database version" }
+                    if (from < SCHEMA_VERSION) {
+                        database.beginTransaction()
+                        try {
+                            upgradeSchema(database, from)
+                            database.setTransactionSuccessful()
+                        } finally {
+                            database.endTransaction()
+                        }
+                    }
                 }
             } catch (error: Throwable) {
                 runCatching { database.close() }

@@ -40,7 +40,14 @@ class ImapClient(
     private val password: String,
     private val sockets: TlsSockets = SecureSocket,
 ) : Closeable {
-    private lateinit var socket: Socket
+    private var socket: Socket? = null
+
+    /** The TCP connection under [socket], which another thread can close at any moment. */
+    @Volatile
+    private var tcp: Socket? = null
+
+    @Volatile
+    private var aborted = false
     private lateinit var input: BufferedInputStream
     private lateinit var output: OutputStream
     private var nextTag = 1
@@ -50,8 +57,8 @@ class ImapClient(
     fun connect() {
         networkCall {
             val target = when (account.imapTls) {
-                TlsMode.Implicit -> sockets.connectTls(account.imapHost, account.imapPort)
-                TlsMode.StartTls -> sockets.openTcp(account.imapHost, account.imapPort)
+                TlsMode.Implicit -> sockets.connectTls(account.imapHost, account.imapPort, ::track)
+                TlsMode.StartTls -> sockets.openTcp(account.imapHost, account.imapPort, ::track)
             }
             attach(target)
             val greeting = readLogicalLine().text
@@ -63,17 +70,36 @@ class ImapClient(
             capability()
             if (account.imapTls == TlsMode.StartTls) {
                 command("STARTTLS")
-                val upgraded = sockets.upgrade(socket, account.imapHost, account.imapPort)
+                val upgraded = sockets.upgrade(target, account.imapHost, account.imapPort)
                 attach(upgraded)
                 capabilities.clear()
                 capability()
             }
             if (!authenticated) {
-                command("LOGIN ${ImapWire.quote(account.email)} ${ImapWire.quote(password)}", noIsAuth = true)
+                command("LOGIN ${ImapWire.quote(account.signInName)} ${ImapWire.quote(password)}", noIsAuth = true)
                 authenticated = true
                 capability()
             }
         }
+    }
+
+    /** Asks the server for nothing, to find out whether a connection that was idle still works. */
+    fun check() {
+        networkCall { command("NOOP") }
+    }
+
+    /**
+     * Closes the connection from another thread. A read that waits for the server then fails at once,
+     * because nothing else can stop it.
+     */
+    fun abort() {
+        aborted = true
+        runCatching { tcp?.close() }
+    }
+
+    private fun track(target: Socket) {
+        tcp = target
+        if (aborted) runCatching { target.close() }
     }
 
     /** All mailboxes from LIST, including folders made by the user. */
@@ -210,6 +236,19 @@ class ImapClient(
         return out
     }
 
+    /**
+     * Fetches only the first [bytes] bytes of a message, for one that is too big to load whole. The
+     * text comes before the files in nearly all mail. Never marks as read.
+     */
+    fun fetchStart(uid: Long, bytes: Int): FetchedBody? {
+        for (line in command("UID FETCH $uid (UID BODY.PEEK[]<0.$bytes>)").untagged) {
+            if (!line.text.contains("FETCH", ignoreCase = true)) continue
+            if (ImapWire.parseFetchMeta(line.text)?.uid != uid) continue
+            return FetchedBody(uid, line.literals.firstOrNull() ?: continue)
+        }
+        return null
+    }
+
     /** Sets or clears [flag] for [uids] in the selected mailbox. */
     fun setFlag(uids: List<Long>, flag: MailFlag, on: Boolean) {
         val sign = if (on) '+' else '-'
@@ -320,14 +359,16 @@ class ImapClient(
 
     override fun close() {
         try {
-            if (::socket.isInitialized && socket.isConnected && !socket.isClosed) {
+            val open = socket
+            if (open != null && open.isConnected && !open.isClosed) {
                 val tag = newTag()
                 write("$tag LOGOUT\r\n")
             }
         } catch (_: Exception) {
             // Closing anyway.
         } finally {
-            runCatching { socket.close() }
+            runCatching { socket?.close() }
+            runCatching { tcp?.close() }
         }
     }
 

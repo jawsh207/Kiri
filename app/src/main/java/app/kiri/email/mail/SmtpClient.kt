@@ -7,6 +7,7 @@ import app.kiri.email.data.TlsMode
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
+import java.io.IOException
 import java.io.OutputStream
 import java.net.Socket
 import java.time.Instant
@@ -25,6 +26,7 @@ class SmtpClient(
     private val account: Account,
     private val password: String,
     private val sockets: TlsSockets = SecureSocket,
+    private val answerTimeoutMs: Int = ANSWER_TIMEOUT_MS,
 ) : Closeable {
     private lateinit var socket: Socket
     private lateinit var input: BufferedInputStream
@@ -52,8 +54,13 @@ class SmtpClient(
         }
     }
 
-    /** Sends [message] to [recipients]. Refuses addresses that could inject an SMTP command. */
-    fun sendMessage(message: ByteArray, fromAddress: String, recipients: List<String>) {
+    /**
+     * Sends [message] to [recipients]. Refuses addresses that could inject an SMTP command.
+     * [onAccepted] runs as soon as the server has taken the message, before anything else is asked
+     * of it. If the answer to the whole message never comes, the error is
+     * [MailErrorKind.Unconfirmed]: the message may have arrived.
+     */
+    fun sendMessage(message: ByteArray, fromAddress: String, recipients: List<String>, onAccepted: () -> Unit = {}) {
         if (recipients.isEmpty()) throw MailException(MailErrorKind.NotConfigured)
         if (!Addresses.isValid(fromAddress) || recipients.any { !Addresses.isValid(it) }) {
             throw MailException(MailErrorKind.NotConfigured)
@@ -75,10 +82,23 @@ class SmtpClient(
                 output.write(stuffDots(message))
                 // DATA ends with CRLF then a dot then CRLF; do not add a blank line if the message already ends with CRLF.
                 if (message.isEmpty() || message.last() != '\n'.code.toByte()) output.write(CRLF)
-                output.write(DOT_CRLF)
-                output.flush()
-                expect(readReply(), 250, MailErrorKind.MessageRefused)
+                val reply = try {
+                    output.write(DOT_CRLF)
+                    output.flush()
+                    // Servers check a message for spam and viruses before they answer. RFC 5321
+                    // asks clients to wait ten minutes for it.
+                    socket.soTimeout = answerTimeoutMs
+                    readReply()
+                } catch (_: IOException) {
+                    throw MailException(MailErrorKind.Unconfirmed)
+                } catch (_: MailException) {
+                    // The connection ended, or the answer made no sense.
+                    throw MailException(MailErrorKind.Unconfirmed)
+                }
+                expect(reply, 250, MailErrorKind.MessageRefused)
+                onAccepted()
                 runCatching {
+                    socket.soTimeout = QUIT_TIMEOUT_MS
                     send("QUIT")
                     readReply()
                 }
@@ -112,7 +132,7 @@ class SmtpClient(
         val plain = "PLAIN" in mechanisms
         val login = "LOGIN" in mechanisms
         if (!plain && !login) throw MailException(MailErrorKind.Protocol)
-        val token = Base64.getEncoder().encodeToString("\u0000${account.email}\u0000$password".toByteArray(Charsets.UTF_8))
+        val token = Base64.getEncoder().encodeToString("\u0000${account.signInName}\u0000$password".toByteArray(Charsets.UTF_8))
         if (plain) {
             send("AUTH PLAIN $token")
             var reply = readReply()
@@ -128,7 +148,7 @@ class SmtpClient(
         if (!login) throw MailException(MailErrorKind.Protocol)
         send("AUTH LOGIN")
         expectAuthStep(readReply())
-        send(Base64.getEncoder().encodeToString(account.email.toByteArray(Charsets.UTF_8)))
+        send(Base64.getEncoder().encodeToString(account.signInName.toByteArray(Charsets.UTF_8)))
         expectAuthStep(readReply())
         send(Base64.getEncoder().encodeToString(password.toByteArray(Charsets.UTF_8)))
         val reply = readReply()
@@ -199,6 +219,8 @@ class SmtpClient(
     }
 
     companion object {
+        const val ANSWER_TIMEOUT_MS = 10 * 60 * 1000
+        private const val QUIT_TIMEOUT_MS = 5_000
         private const val MAX_LINE_BYTES = 8192
         private const val MAX_REPLY_LINES = 200
         private const val MAX_MESSAGE_BYTES = 5 * 1024 * 1024

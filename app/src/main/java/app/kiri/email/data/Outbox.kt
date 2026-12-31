@@ -25,7 +25,8 @@ object OutboxRules {
 
     /**
      * True when a message should stay in the queue after [kind]. Being offline can last any time,
-     * so it never fails a message. Anything else would only fail again until the user acts.
+     * so it never fails a message. When the server took the whole message but its answer was lost,
+     * trying again could deliver it twice, so that is up to the user. Anything else would only fail again until the user acts.
      */
     fun keepsWaiting(kind: MailErrorKind, queuedAt: Long, now: Long): Boolean = when (kind) {
         MailErrorKind.Network -> true

@@ -243,6 +243,7 @@ fun AddAccountScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
     var smtpHost by rememberSaveable { mutableStateOf("") }
     var smtpPort by rememberSaveable { mutableStateOf("") }
     var smtpTls by rememberSaveable { mutableStateOf(TlsMode.Implicit) }
+    var login by rememberSaveable { mutableStateOf("") }
     var serversEdited by rememberSaveable { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
 
@@ -251,13 +252,14 @@ fun AddAccountScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
     // The pause keeps the fields from flashing up while an address such as me@gmail.co is typed.
     LaunchedEffect(email) {
         delay(800)
-        if (Addresses.isValid(email.trim()) && Presets.forEmail(email) == null) showServers = true
+        if (Addresses.isValid(email.trim()) && Presets.forEmail(email) == null && !Presets.needsOAuth(email)) showServers = true
     }
-    val noteRes = when (preset?.hint ?: PasswordHint.Generic) {
-        PasswordHint.Gmail -> R.string.password_note_gmail
-        PasswordHint.Outlook -> R.string.password_note_outlook
-        PasswordHint.AppPassword -> R.string.password_note_app
-        PasswordHint.Generic -> R.string.password_note_generic
+    val needsOAuth = Presets.needsOAuth(email)
+    val noteRes = when {
+        needsOAuth -> R.string.password_note_outlook
+        preset?.hint == PasswordHint.Gmail -> R.string.password_note_gmail
+        preset?.hint == PasswordHint.AppPassword -> R.string.password_note_app
+        else -> R.string.password_note_generic
     }
 
     // Fill the server fields from the domain until the user changes a server field by hand.
@@ -293,6 +295,10 @@ fun AddAccountScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
             localError = context.getString(R.string.error_email)
             return
         }
+        if (needsOAuth) {
+            localError = context.getString(R.string.password_note_outlook)
+            return
+        }
         if (password.isEmpty()) {
             localError = context.getString(R.string.error_password)
             return
@@ -316,6 +322,7 @@ fun AddAccountScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
                 smtpHost = smtpHost.trim(),
                 smtpPort = sPort,
                 smtpTls = smtpTls,
+                login = login,
             ),
         )
     }
@@ -393,6 +400,14 @@ fun AddAccountScreen(viewModel: KiriViewModel, onBack: () -> Unit) {
                 SectionHeader(stringResource(R.string.section_servers), start = 16.dp)
                 Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceBright, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        FormField(
+                            label = stringResource(R.string.field_login),
+                            value = login,
+                            onValueChange = { login = it.trim(); edited() },
+                            enabled = !busy,
+                            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+                        )
+                        FormDivider()
                         FormField(
                             label = stringResource(R.string.imap_host),
                             value = imapHost,

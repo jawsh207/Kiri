@@ -37,13 +37,14 @@ The name connects everyday correspondence with clean visual form and calm readin
 - **Update a password.** After you change a password at your provider, enter the new one in Settings,
   or from the notice above the list when the server refuses the old one. Kiri checks it with both
   servers before saving it, keeps your mail, and sends mail that had stopped because of the old one.
-- **Inbox, Starred and Folders.** The newest 200 headers in each server folder sync with the
-  server, and so does older starred mail. Starred lists starred mail from the Inbox, Archive and
+- **Inbox, Starred and Folders.** The newest 200 messages in each server folder sync with the
+  server, and so does older starred mail. **Load older mail** at the end of a folder keeps 200 more,
+  up to 2,000. Starred lists starred mail from the Inbox, Archive and
   other folders Kiri has synced. Folders has two parts: **Mailboxes** (Sent, Drafts, Outbox while
   something is in it, Archive, Spam and Trash) and **Your folders**, with subfolders indented.
   Archive, Spam and your folders show unread counts, and your folders can be pinned to the top. A folder that does not exist on the
   server shows as empty, not as a sync error. Read and star flags follow the server. New
-  message, reply and reply all send over SMTP TLS, and replies follow Reply-To; a copy goes to
+  message, reply, reply all and forward send over SMTP TLS, and replies follow Reply-To; a copy goes to
   Sent and is appended to the server's Sent mailbox when the provider allows it. Sent also shows
   mail you sent from other devices.
 - **Star and mark as unread.** From an open message, or for several selected messages. The change
@@ -53,7 +54,8 @@ The name connects everyday correspondence with clean visual form and calm readin
   name and a back button at the top. The tabs hide while you search.
 - **Outbox.** Send puts a message in the Outbox and Kiri sends it right away. If the phone is
   offline or the mail server is busy, the message waits and goes out later, also when Kiri is
-  closed. With app lock on, it waits until you unlock Kiri. If the server refuses it, it is marked
+  closed. With app lock on, it waits until you unlock Kiri. If the server never confirms a message, Kiri
+  does not send it again by itself, because it may have arrived. If the server refuses it, it is marked
   **Not sent**; open it to see why, then edit it, send it again or delete it.
 - **Archive, delete and move.** Long press a message or tap its sender image to select one or
   more messages, then archive, move or delete them with the buttons that replace the bottom tabs.
@@ -67,15 +69,19 @@ The name connects everyday correspondence with clean visual form and calm readin
   the draft changes. Tap a local draft to edit it again. Sending removes the local draft and
   its server copy and keeps the sent copy in Sent. Deleting a local draft also removes its
   server copy. If the server is unreachable, the copy catches up on the next sync. A draft that
-  you send or delete on another device also goes away here, unless it has newer changes.
+  you send or delete on another device also goes away here, unless it has newer changes. A draft
+  you change in another mail app is never overwritten: the newer text takes its place here, or both
+  are kept if you changed both.
 - **Reading.** The newest small messages are cached for offline reading; older ones load on
   demand. HTML is cleaned to remove trackers, scripts, frames and forms, then drawn in a
   locked WebView with JavaScript off. Styles, tables and layout are kept. Remote images stay
   blocked until you tap **Show remote images** near the sender card; only allowed HTTPS
-  images load. Links work only after a tap and only for `http`, `https` and `mailto`.
+  images load. Links work only after a tap and only for `http`, `https` and `mailto`, in HTML and in
+  plain text.
 - **Attachments.** An open message lists the files sent with it. **Save** puts one in the phone's
   Downloads folder, and **Open** then hands it to another app. A saved file is outside Kiri's
-  encryption. Messages over 8 MB cannot be loaded yet, so neither can their files.
+  encryption. Messages over 8 MB open with the start of their text, but their files cannot be saved
+  yet.
 - **Search.** Finds words in the sender, recipients, subject and preview of cached mail.
   Letter case is ignored for all letters, including letters outside plain English (for
   example é and É, or Cyrillic). On the Folders tab, the same search bar filters the folder
@@ -95,9 +101,9 @@ The name connects everyday correspondence with clean visual form and calm readin
 ### Not in 0.1.0 yet
 
 - **OAuth 2.0 sign-in.** Kiri uses IMAP/SMTP passwords and app passwords only. Gmail needs
-  2-step verification and an app password. Outlook.com usually requires OAuth now, so it may
-  not accept an app password. OAuth 2.0 with PKCE in a Custom Tab is the next sign-in step.
-- **Sending attachments** is not possible yet. Encrypted (S/MIME, PGP) parts show a short
+  2-step verification and an app password. Outlook.com takes OAuth only, so Outlook, Hotmail, Live and
+  MSN mailboxes cannot be added yet. OAuth 2.0 with PKCE in a Custom Tab is the next sign-in step.
+- **Sending attachments** is not possible yet, so Forward passes on the text and names the files. Encrypted (S/MIME, PGP) parts show a short
   notice instead of the body.
 - **Drafts from other mail apps** show in the Drafts folder but are read-only here.
 - **No UnifiedPush.** This is on purpose: background sync is WorkManager only.
@@ -162,6 +168,7 @@ the listing: where releases come from (each GitHub release's signed `kiri-releas
 and the text the store shows.
 
 Releases reach Zapstore through **Actions › Zapstore publish**, run from a phone after each
+release. Zapstore won't take the same build twice, so changes to the listing go out with the next
 release. It needs a signer app that holds your Nostr key, such as Amber or nsec.app:
 
 1. In the signer, make a bunker connection and copy its `bunker://` link.

@@ -532,8 +532,39 @@ class ReplyAndPresetsTest {
         assertEquals("imap.gmail.com", gmail!!.imapHost)
         assertEquals(465, gmail.smtpPort)
         assertEquals(PasswordHint.Gmail, gmail.hint)
-        assertEquals(PasswordHint.Outlook, Presets.forEmail("a@outlook.com")?.hint)
+        // Microsoft takes no passwords, so a suggestion would only lead to a failed sign-in.
+        assertNull(Presets.forEmail("a@outlook.com"))
+        assertTrue(Presets.needsOAuth("a@Hotmail.com"))
+        assertFalse(Presets.needsOAuth("a@gmail.com"))
         assertNull(Presets.forEmail("a@unknown.example"))
+    }
+
+    @Test
+    fun forwardNamesTheSenderAndTheFilesLeftOut() {
+        val base = message(app.kiri.email.data.Folder.Inbox, "Ann", "ann@example.com", "me@example.com", "")
+        val seed = Reply.forward(base.copy(bodyText = "The text", attachments = listOf(Attachment("plan.pdf", "application/pdf", 9))))
+        assertEquals("", seed.to)
+        assertEquals("", seed.inReplyTo)
+        assertTrue(seed.subject.startsWith("Fwd: "))
+        assertTrue(seed.body.contains("From: Ann <ann@example.com>"))
+        assertTrue(seed.body.contains("Files not included: plan.pdf"))
+        assertTrue(seed.body.trimEnd().endsWith("The text"))
+        val again = Reply.forward(base.copy(summary = base.summary.copy(subject = "FW: Plan")))
+        assertEquals("FW: Plan", again.subject)
+    }
+
+    @Test
+    fun linksInPlainTextAreFoundWithoutThePunctuationAroundThem() {
+        fun urls(text: String) = TextLinks.find(text).map { it.url }
+        assertEquals(listOf("https://example.com/a?b=1"), urls("See https://example.com/a?b=1."))
+        assertEquals(listOf("https://example.com/x"), urls("(https://example.com/x)"))
+        assertEquals(listOf("https://en.wikipedia.org/wiki/Kiri_(name)"), urls("https://en.wikipedia.org/wiki/Kiri_(name), then"))
+        assertEquals(listOf("https://www.example.com"), urls("Go to www.example.com!"))
+        assertEquals(listOf("mailto:ann.b@example.co.uk"), urls("Write to ann.b@example.co.uk."))
+        assertEquals(emptyList<String>(), urls("ftp://example.com javascript:alert(1) no links @ all"))
+        val text = "a https://example.com b"
+        val link = TextLinks.find(text).single()
+        assertEquals("https://example.com", text.substring(link.start, link.end))
     }
 
     @Test

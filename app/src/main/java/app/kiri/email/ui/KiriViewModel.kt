@@ -30,6 +30,7 @@ import app.kiri.email.data.FullMessage
 import app.kiri.email.data.MessageSummary
 import app.kiri.email.data.MovedMail
 import app.kiri.email.data.OutboxStatus
+import app.kiri.email.data.UnsentMail
 import app.kiri.email.mail.MailException
 import app.kiri.email.mail.MailFlag
 import app.kiri.email.mail.Reply
@@ -86,6 +87,8 @@ data class KiriUiState(
     val messages: List<MessageSummary> = emptyList(),
     /** False until [messages] has been read for [folder], so an unread list does not look empty. */
     val listReady: Boolean = false,
+    /** True when the server has older mail in [folder] than this phone. */
+    val hasOlder: Boolean = false,
     val syncing: Boolean = false,
     val searchActive: Boolean = false,
     val query: String = "",
@@ -208,6 +211,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     private var folderInfoJob: Job? = null
     private var draftUploadJob: Job? = null
     private var pendingDraftUpload: Pair<String, String>? = null
+    private var draftUploadNow = false
+    private var draftUploading = false
     private var dataScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var lockedOut = false
     private var lastSyncSchedule: Pair<Boolean, Boolean>? = null
@@ -236,12 +241,19 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
      * it is one small local row.
      */
     fun saveOpenDraft() {
+        storeOpenDraft()
+        // The usual pause before an upload is for someone who is still typing.
+        pendingDraftUpload?.let { scheduleDraftUpload(it.first, it.second, now = true) }
+    }
+
+    private fun storeOpenDraft() {
         val compose = composeState ?: return
         val now = compose.current()
         if (compose.sent.value || compose.closed.value || !compose.hasContent() || now == compose.saved.value) return
         runCatching { runBlocking { container.repository.saveDraft(compose.accountId.value, compose.draftKey, now) } }.onSuccess {
             compose.saved.value = now
             compose.hasDraft.value = true
+            pendingDraftUpload = compose.accountId.value to compose.draftKey
         }
     }
 
@@ -249,7 +261,10 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     fun onReturn() {
         MailNotifier.clear(app)
         if (_ui.value.account == null) return
-        dataScope.launch { loadMessages() }
+        dataScope.launch {
+            attempt { container.repository.markSeen() }
+            loadMessages()
+        }
         if (SystemClock.elapsedRealtime() - lastSyncAt > RESYNC_AFTER_MS) {
             refresh()
             syncOthers()
@@ -323,6 +338,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         activeSyncFolder = null
         pendingSync = null
         pendingDraftUpload = null
+        draftUploadNow = false
         signingOut = false
         syncGeneration++
         screens.clear()
@@ -333,7 +349,10 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         attachmentSaves.clear()
         _ui.value = KiriUiState(booting = true, appLock = true, settings = _ui.value.settings)
         try {
-            io { container.closeDatabase() }
+            io {
+                container.repository.closeConnections()
+                container.closeDatabase()
+            }
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -397,9 +416,10 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             Log.e("Kiri", "Could not list messages", error)
             emptyList()
         }
+        val hasOlder = attempt { container.repository.hasOlder(account.id, folder) }.getOrDefault(false)
         _ui.update { current ->
             if (current.account?.id == account.id && current.folder == folder && current.query == query) {
-                current.copy(messages = list.filter { it.id !in hidden }, listReady = true)
+                current.copy(messages = list.filter { it.id !in hidden }, listReady = true, hasOlder = hasOlder)
             } else {
                 current
             }
@@ -440,6 +460,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                 showFolderList = false,
                 messages = emptyList(),
                 listReady = false,
+                hasOlder = false,
                 query = "",
                 searchActive = false,
                 passwordChange = null,
@@ -544,6 +565,24 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Brings the next older mail of the open folder to the phone. */
+    fun loadOlder() {
+        val state = _ui.value
+        val account = state.account ?: return
+        // A sync that is running would take the tap and not the older mail.
+        if (state.syncing || !state.hasOlder || state.showFolderList) return
+        dataScope.launch {
+            attempt { container.repository.keepOlder(account.id, state.folder) }
+            if (_ui.value.account?.id == account.id && _ui.value.folder == state.folder) refresh()
+        }
+    }
+
+    /** What signing out of the open account would lose. */
+    suspend fun unsentMail(): UnsentMail {
+        val account = _ui.value.account ?: return UnsentMail(0, 0)
+        return attempt { container.repository.unsentMail(account.id) }.getOrDefault(UnsentMail(0, 0))
+    }
+
     fun selectFolder(folder: Folder) {
         if (_ui.value.folder == folder && !_ui.value.showFolderList && !_ui.value.searchActive) return
         switchTo(folder)
@@ -554,7 +593,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     private fun switchTo(folder: Folder) {
         searchJob?.cancel()
         _ui.update {
-            it.copy(folder = folder, showFolderList = false, searchActive = false, query = "", messages = emptyList(), listReady = false)
+            it.copy(folder = folder, showFolderList = false, searchActive = false, query = "", messages = emptyList(), listReady = false, hasOlder = false)
         }
     }
 
@@ -765,8 +804,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         return message
     }
 
-    /** Saves or updates a local draft, then uploads it in the background. */
-    suspend fun saveDraft(compose: ComposeUiState): Result<Unit> = compose.storing.withLock {
+    /** Saves or updates a local draft, then uploads it in the background: soon, or at once with [uploadNow]. */
+    suspend fun saveDraft(compose: ComposeUiState, uploadNow: Boolean = false): Result<Unit> = compose.storing.withLock {
         val seed = compose.current()
         val draftId = compose.draftKey
         val accountId = compose.accountId.value
@@ -775,7 +814,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
             compose.saved.value = seed
             compose.hasDraft.value = true
             loadMessages()
-            scheduleDraftUpload(accountId, draftId)
+            scheduleDraftUpload(accountId, draftId, uploadNow)
         }
     }
 
@@ -801,7 +840,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                         compose.error.value = app.getString(mailErrorRes(error))
                         return@withLock
                     }
-                    scheduleDraftUpload(accountId, compose.draftKey)
+                    scheduleDraftUpload(accountId, compose.draftKey, now = false)
                 }
                 compose.saved.value = seed
                 compose.hasDraft.value = compose.hasContent()
@@ -810,14 +849,24 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Uploads the latest draft state in the background; failures keep the draft for retry. */
-    private fun scheduleDraftUpload(accountId: String, draftId: String) {
+    /**
+     * Uploads the latest draft state in the background; failures keep the draft for retry. Every
+     * upload replaces the whole draft on the server, so while the user types it waits for a longer
+     * pause. The text itself is safe on the phone before that. With [now] it does not wait.
+     */
+    private fun scheduleDraftUpload(accountId: String, draftId: String, now: Boolean) {
         pendingDraftUpload = accountId to draftId
-        if (draftUploadJob?.isActive == true) return
+        if (now) draftUploadNow = true
+        // A running upload picks this up when it is done. A waiting one is only cut short.
+        if (draftUploadJob?.isActive == true && (draftUploading || !now)) return
+        draftUploadJob?.cancel()
         draftUploadJob = dataScope.launch {
-            while (true) {
+            while (pendingDraftUpload != null) {
+                if (!draftUploadNow) delay(DRAFT_UPLOAD_PAUSE_MS)
+                draftUploadNow = false
                 val next = pendingDraftUpload ?: break
                 pendingDraftUpload = null
+                draftUploading = true
                 try {
                     container.repository.uploadDraft(next.first, next.second)
                     loadMessages()
@@ -825,6 +874,8 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
                     throw error
                 } catch (_: Exception) {
                     // The local draft is safe; the Drafts sync retries the upload.
+                } finally {
+                    draftUploading = false
                 }
             }
         }
@@ -927,7 +978,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         val account = _ui.value.account ?: return null
         val seed = attempt { container.repository.editQueued(account.id, id) }.getOrNull()
         if (seed == null) showNotice(app.getString(R.string.error_sending))
-        else scheduleDraftUpload(account.id, id)
+        else scheduleDraftUpload(account.id, id, now = false)
         return seed
     }
 
@@ -996,7 +1047,7 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         compose.leaving.value = true
         dataScope.launch {
             if (compose.hasContent()) {
-                val result = saveDraft(compose)
+                val result = saveDraft(compose, uploadNow = true)
                 result.onSuccess {
                     compose.leaving.value = false
                     compose.closed.value = true
@@ -1079,6 +1130,9 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
         return Reply.seed(message, account, all)
     }
 
+    /** The starting fields for Forward. */
+    fun forwardSeed(message: FullMessage): ComposeSeed = Reply.forward(message)
+
     fun setBackgroundSync(enabled: Boolean) {
         viewModelScope.launch { container.settings.setBackgroundSync(enabled) }
     }
@@ -1123,5 +1177,6 @@ class KiriViewModel(application: Application) : AndroidViewModel(application) {
     private companion object {
         /** A return sooner than this after a sync shows saved mail only. */
         const val RESYNC_AFTER_MS = 60_000L
+        const val DRAFT_UPLOAD_PAUSE_MS = 20_000L
     }
 }

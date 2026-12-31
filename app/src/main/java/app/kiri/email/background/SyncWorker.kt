@@ -28,6 +28,7 @@ import app.kiri.email.data.MailRepository
 import app.kiri.email.data.PrefsSentJournal
 import app.kiri.email.data.SecureStore
 import app.kiri.email.data.SettingsStore
+import app.kiri.email.data.SyncOutcome
 import app.kiri.email.mail.MailErrorKind
 import app.kiri.email.mail.MailException
 import kotlinx.coroutines.CancellationException
@@ -61,7 +62,10 @@ class AppContainer(context: Context) {
 
     /** Closes the store off the main thread when app lock turns on. */
     fun closeDatabaseAsync() {
-        cleanupScope.launch { runCatching { closeDatabase() } }
+        cleanupScope.launch {
+            runCatching { repository.closeConnections() }
+            runCatching { closeDatabase() }
+        }
     }
 }
 
@@ -109,9 +113,10 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
         if (!stillHere || !maySync(container)) return true
         val error = result.exceptionOrNull()
         container.settings.setSyncResult(account.id, error)
-        val newCount = result.getOrNull()?.newCount ?: 0
-        if (newCount > 0 && container.settings.settings.first().of(account.id).notifyNewMail) {
-            MailNotifier.notifyNewMail(applicationContext, account, several, newCount)
+        val outcome = result.getOrNull() ?: SyncOutcome(0)
+        // Counts all mail since Kiri was last open, as the notification replaces the one before.
+        if (outcome.newCount > 0 && container.settings.settings.first().of(account.id).notifyNewMail) {
+            MailNotifier.notifyNewMail(applicationContext, account, several, outcome.unseenCount)
         }
         // Only a bad connection or a busy server is worth another try soon. Repeating a refused password
         // can get the account blocked, and every try syncs the healthy accounts again as well.
@@ -225,7 +230,6 @@ object MailNotifier {
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_EMAIL)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setOnlyAlertOnce(true)
             .build()
         // The account is the tag, so each account has its own notification.
         manager.notify(account.id, id, notification)

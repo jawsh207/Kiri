@@ -2,6 +2,37 @@
 
 All notable changes to Kiri are listed here. Releases use the version from `version.txt`.
 
+## Unreleased
+
+Fixes:
+
+- A message is no longer sent again by itself when the mail server is slow to confirm it or the
+  connection drops at that moment. Kiri waits up to ten minutes for the answer. If none comes, the
+  message is marked **Not sent** with a note that it may have arrived, and you decide.
+- A draft that you changed in another mail app is no longer replaced by the older copy on the phone. If
+  both changed, both are kept.
+- Text after a picture in the middle of a message, and text that a mailing list adds at the end, is shown.
+- Signing out says how many unsent messages and drafts would be lost.
+- Every new-mail notification alerts again, and it counts all new mail since Kiri was last open.
+- A sent message is noted as sent as soon as the server has it.
+- Web and email addresses in plain-text mail can be tapped.
+- Signing out, updating a password and locking no longer wait for a slow server.
+
+Faster and lighter:
+
+- A sync fetches headers only for new mail, and connections are shared for a minute.
+- While you write, the server's copy of a draft is updated less often.
+- Mail that is no longer among the newest leaves the phone, unless it is starred.
+- New installs open their database faster. An existing one keeps its slower kind of key.
+
+New:
+
+- **Forward**, for the text of a message.
+- **Load older mail** at the end of a folder, up to 2,000 messages.
+- Messages over 8 MB open with the start of their text.
+- A separate user name, for mail servers that do not use the email address to sign in.
+- The form says at once that Outlook, Hotmail, Live and MSN mailboxes cannot be added yet.
+
 ## 0.1.0
 
 First working version. Needs Android 16 or later.

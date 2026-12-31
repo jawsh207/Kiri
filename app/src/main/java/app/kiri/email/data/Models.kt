@@ -27,7 +27,12 @@ data class Account(
     val createdAt: Long,
     /** The user's own name for this account, such as Work. Empty until they choose one. */
     val label: String = "",
+    /** The name to sign in with when it is not the address. Empty for nearly every provider. */
+    val login: String = "",
 ) {
+    /** What both mail servers are given as the user name. */
+    val signInName: String get() = login.ifBlank { email }
+
     /** What the screens call this account. */
     val title: String get() = label.ifBlank { displayName }
 }
@@ -43,6 +48,7 @@ data class AccountForm(
     val smtpHost: String,
     val smtpPort: Int,
     val smtpTls: TlsMode,
+    val login: String = "",
 )
 
 /**
@@ -142,5 +148,13 @@ data class OutgoingDraft(
     val dateMillis: Long = System.currentTimeMillis(),
 )
 
-/** Result of one inbox sync. [newCount] leaves out the first sync, which only sets a baseline. */
-data class SyncOutcome(val newCount: Int)
+/**
+ * Result of one inbox sync. [newCount] is the unread mail this sync found; the first sync only sets
+ * a baseline and finds none. [unseenCount] also has what earlier syncs found since Kiri was last open.
+ */
+data class SyncOutcome(val newCount: Int, val unseenCount: Int = newCount)
+
+/** What signing out would lose: mail in the Outbox, and drafts the server does not have yet. */
+data class UnsentMail(val outbox: Int, val drafts: Int) {
+    val total: Int get() = outbox + drafts
+}

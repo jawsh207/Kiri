@@ -6,7 +6,6 @@ import app.kiri.email.data.TlsMode
 enum class PasswordHint {
     Generic,
     Gmail,
-    Outlook,
     AppPassword,
 }
 
@@ -26,14 +25,16 @@ object Presets {
     fun domainOf(email: String): String =
         email.trim().substringAfterLast('@', "").lowercase().trim('.')
 
+    /** Microsoft's own mailboxes. They take OAuth only, which Kiri does not have yet. */
+    private val OAUTH_ONLY = setOf("outlook.com", "hotmail.com", "live.com", "msn.com")
+
+    /** True when no password can work for [email], so the form can say so before a try. */
+    fun needsOAuth(email: String): Boolean = domainOf(email) in OAUTH_ONLY
+
     fun forEmail(email: String): ServerPreset? = when (domainOf(email)) {
         "gmail.com", "googlemail.com" -> ServerPreset(
             "imap.gmail.com", 993, TlsMode.Implicit,
             "smtp.gmail.com", 465, TlsMode.Implicit, PasswordHint.Gmail,
-        )
-        "outlook.com", "hotmail.com", "live.com", "msn.com" -> ServerPreset(
-            "outlook.office365.com", 993, TlsMode.Implicit,
-            "smtp-mail.outlook.com", 587, TlsMode.StartTls, PasswordHint.Outlook,
         )
         "yahoo.com", "yahoo.co.uk", "ymail.com", "rocketmail.com" -> ServerPreset(
             "imap.mail.yahoo.com", 993, TlsMode.Implicit,

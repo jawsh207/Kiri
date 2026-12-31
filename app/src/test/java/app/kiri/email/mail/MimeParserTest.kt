@@ -141,6 +141,52 @@ class MimeParserTest {
         assertEquals("Main body", parsed.content.text)
     }
 
+    private fun mixed(vararg parts: List<String>): ByteArray =
+        raw("From: a@example.com", "Content-Type: multipart/mixed; boundary=mix", "", *parts.flatMap { listOf("--mix") + it }.toTypedArray(), "--mix--")
+
+    private val photo = listOf("Content-Type: image/jpeg; name=a.jpg", "Content-Disposition: inline; filename=a.jpg", "Content-Transfer-Encoding: base64", "", "AAAA")
+
+    @Test
+    fun textAfterAPictureIsKept() {
+        val plain = MimeParser.parse(mixed(listOf("Content-Type: text/plain", "", "Before"), photo, listOf("Content-Type: text/plain", "", "After"))).content
+        assertEquals("Before\nAfter", plain.text)
+        assertEquals("", plain.html)
+        assertEquals(1, plain.attachments.size)
+
+        val html = MimeParser.parse(mixed(listOf("Content-Type: text/html", "", "<html><body><p>Before</p></body></html>"), photo, listOf("Content-Type: text/html", "", "<html><body><p>After</p></body></html>"))).content
+        assertTrue(html.html.indexOf("Before") in 0 until html.html.indexOf("After"))
+        assertTrue(html.text.contains("Before") && html.text.contains("After"))
+    }
+
+    @Test
+    fun aPlainFooterIsAddedToHtmlMailAsText() {
+        val both = listOf(
+            "Content-Type: multipart/alternative; boundary=alt", "",
+            "--alt", "Content-Type: text/plain", "", "Hello all",
+            "--alt", "Content-Type: text/html", "", "<p>Hello <b>all</b></p>",
+            "--alt--",
+        )
+        val content = MimeParser.parse(mixed(both, listOf("Content-Type: text/plain", "", "List <info> & rules"))).content
+        assertEquals("Hello all\nList <info> & rules", content.text)
+        assertTrue(content.html.contains("<b>all</b>"))
+        assertTrue(content.html.contains("List &lt;info&gt; &amp; rules"))
+    }
+
+    @Test
+    fun twoFormsOfOneTextDoNotShowTwice() {
+        val content = MimeParser.parse(mixed(listOf("Content-Type: text/plain", "", "Your order is on its way."), listOf("Content-Type: text/html", "", "<p>Your order is <i>on its way</i>.</p>"))).content
+        assertEquals("Your order is on its way.", content.text)
+        assertEquals(1, Regex("Your order is").findAll(content.html).count())
+    }
+
+    @Test
+    fun theStartOfABigMessageStillHasItsText() {
+        val whole = mixed(listOf("Content-Type: text/plain", "", "Hello"), listOf("Content-Type: application/pdf; name=big.pdf", "Content-Transfer-Encoding: base64", "", "A".repeat(5000)))
+        val content = MimeParser.parse(whole.copyOf(whole.size - 3000)).content
+        assertEquals("Hello", content.text)
+        assertEquals("big.pdf", content.attachments.single().name)
+    }
+
     @Test
     fun encryptedMessageIsMarkedUnsupported() {
         val message = raw(
