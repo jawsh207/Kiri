@@ -28,6 +28,12 @@ for _ in $(seq 1 150); do
 done
 [ "$("$ADB" shell getprop sys.boot_completed | tr -d '\r')" = "1" ] || { echo "::error::Android did not finish starting."; tail -40 emulator.log; exit 1; }
 sleep 10
+# The screen stays on, and nothing keeps moving: the tool that reads the screen waits for it to be still.
+"$ADB" shell svc power stayon true
+"$ADB" shell wm dismiss-keyguard
+for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
+  "$ADB" shell settings put global "$scale" 0
+done
 
 echo "== Tests on the emulator"
 "$ADB" install -r -t "$(ls app/build/outputs/apk/debug/*.apk | head -1)"
@@ -52,6 +58,17 @@ if grep -A 30 'FATAL EXCEPTION' app.log || grep 'Could not open storage' -A 20 a
   echo "::error::The release build did not open."
   exit 1
 fi
-"$ADB" exec-out uiautomator dump /dev/tty > screen.xml || true
-grep -q 'Add account' screen.xml || { head -c 3000 screen.xml; echo "::error::The first screen did not show."; exit 1; }
+# Reading the screen can fail for a moment on a busy machine, so it gets several tries.
+shown=no
+for _ in $(seq 1 12); do
+  "$ADB" exec-out uiautomator dump /dev/tty > screen.xml 2>&1 || true
+  if grep -q 'Add account' screen.xml; then shown=yes; break; fi
+  sleep 5
+done
+if [ "$shown" = no ]; then
+  head -c 3000 screen.xml
+  "$ADB" shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true
+  echo "::error::The first screen did not show."
+  exit 1
+fi
 echo "The release build shows its first screen."
