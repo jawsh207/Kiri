@@ -58,6 +58,8 @@ object MimeParser {
     const val ENCRYPTED_NOTICE = "This message is encrypted. Kiri cannot read it yet."
 
     private const val MAX_ID_CHARS = 2000
+    private const val EARLIEST_DATE = 631_152_000_000L // 1990
+    private const val MOVED_AFTER_MS = 7L * 24 * 60 * 60 * 1000
     private val ASCII_NAMES = setOf("us-ascii", "ascii")
     private val META_CHARSET = Regex("<meta[^>]{0,200}charset\\s*=\\s*[\"']?([A-Za-z0-9_.:-]{1,40})", RegexOption.IGNORE_CASE)
     private val WINDOWS_1252: Charset = charsetOrNull("windows-1252") ?: Charsets.ISO_8859_1
@@ -196,6 +198,13 @@ object MimeParser {
             null
         }
     }
+
+    /**
+     * The date to show for a message. That is when the server got it, because the sender can write any
+     * date. Mail that was moved from another provider got there much later than it was written, though.
+     */
+    fun messageDate(received: Long?, written: Long?): Long? =
+        if (received != null && written != null && written in EARLIEST_DATE..(received - MOVED_AFTER_MS)) written else received ?: written
 
     fun collapse(text: String): String = text.replace(SPACES, " ").trim()
 

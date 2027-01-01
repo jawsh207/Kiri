@@ -187,6 +187,10 @@
     <string name="attachment_saved">Saved to Downloads</string>
     <string name="attachment_gone">This file is no longer in Downloads. You can save it again.</string>
     <string name="attachment_no_app">No app found to open this file.</string>
+    <string name="link_title">Where this link goes</string>
+    <string name="link_other_title">This link goes somewhere else</string>
+    <string name="link_other_body">It says “%1$s”, but it opens:</string>
+    <string name="link_copy">Copy</string>
     <string name="show_all_text">Show all</string>
     <string name="message_cut">This message is over 8 MB. A very long text may be cut off here. Its files can be saved one by one.</string>
     <string name="message_too_large">This message is too large to load safely.</string>

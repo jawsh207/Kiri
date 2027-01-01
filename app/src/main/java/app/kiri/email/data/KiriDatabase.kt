@@ -292,8 +292,8 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
             db.delete("accounts", "id = ?", arrayOf(accountId))
             db.delete(
                 "meta",
-                "key = ? OR key = ? OR key = ? OR key = ? OR key LIKE ? OR key LIKE ? OR key LIKE ? OR key LIKE ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key LIKE ? OR key = ?",
-                arrayOf("label_$accountId", "baseline_$accountId", "highest_uid_$accountId", "seen_uid_$accountId", "depth_${accountId}_%", "older_${accountId}_%", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId", "draft_deletes_$accountId", "outbox_failed_$accountId", "unread_$accountId", "pinned_$accountId", "delimiter_$accountId", "smtp_size_$accountId", "draft_waits_$accountId", "modseq_${accountId}_%", "sent_waits_$accountId"),
+                "key = ? OR key = ? OR key = ? OR key = ? OR key LIKE ? OR key LIKE ? OR key LIKE ? OR key LIKE ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key = ? OR key LIKE ? OR key = ? OR key LIKE ?",
+                arrayOf("label_$accountId", "baseline_$accountId", "highest_uid_$accountId", "seen_uid_$accountId", "depth_${accountId}_%", "older_${accountId}_%", "uidvalidity_${accountId}_%", "folder_${accountId}_%", "folders_$accountId", "draft_deletes_$accountId", "outbox_failed_$accountId", "unread_$accountId", "pinned_$accountId", "delimiter_$accountId", "smtp_size_$accountId", "draft_waits_$accountId", "modseq_${accountId}_%", "sent_waits_$accountId", "unloaded_${accountId}_%"),
             )
             db.setTransactionSuccessful()
         } finally {
@@ -471,7 +471,7 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
         }
         for (key in stored.filter { it !in listed }) {
             clearFolder(accountId, Folder.fromKey(key))
-            for (note in listOf("uidvalidity", "modseq", "depth", "older")) removeMeta("${note}_${accountId}_$key")
+            for (note in listOf("uidvalidity", "modseq", "depth", "older", "unloaded")) removeMeta("${note}_${accountId}_$key")
         }
     }
 
@@ -716,20 +716,6 @@ class KiriDatabase private constructor(private val opener: () -> SQLiteDatabase)
                 expectedServerUid,
             ),
         )
-    }
-
-    /**
-     * UIDs of the listed server drafts with [messageId]. Kiri's own copies are never listed, so these
-     * were written by another mail app, and are not Kiri's to replace.
-     */
-    @Synchronized
-    fun listedDraftUids(accountId: String, messageId: String): Set<Long> {
-        val out = mutableSetOf<Long>()
-        db.rawQuery(
-            "SELECT uid FROM messages WHERE account_id = ? AND folder = ? AND uid IS NOT NULL AND message_id = ? COLLATE NOCASE",
-            arrayOf(accountId, Folder.Drafts.key, messageId),
-        ).use { cursor -> while (cursor.moveToNext()) out += cursor.getLong(0) }
-        return out
     }
 
     /** Clears all server links after a Drafts folder reset so drafts upload a fresh copy. */

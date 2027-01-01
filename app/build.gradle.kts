@@ -24,6 +24,12 @@ android {
     // return empty defaults instead of failing.
     testOptions { unitTests.isReturnDefaultValues = true }
 
+    // The small mail servers are used by the unit tests and by the tests on an emulator.
+    sourceSets {
+        getByName("test").kotlin.srcDir("src/sharedTest/java")
+        getByName("androidTest").kotlin.srcDir("src/sharedTest/java")
+    }
+
     // CI supplies the key through ORG_GRADLE_PROJECT_RELEASE_* (the dev key for test builds,
     // the release key for releases). Without it, builds are signed with the debug key.
     val storeFilePath = findProperty("RELEASE_STORE_FILE") as String?

@@ -3,6 +3,7 @@ package app.kiri.email.data
 import app.kiri.email.mail.Addresses
 import app.kiri.email.mail.Attachment
 import app.kiri.email.mail.Attachments
+import app.kiri.email.mail.BODIES_PER_COMMAND
 import app.kiri.email.mail.FetchedBody
 import app.kiri.email.mail.FetchedHeader
 import app.kiri.email.mail.ImapClient
@@ -425,7 +426,17 @@ class MailRepository(
         db.setMeta(depthKey(accountId, folder), more.toString())
     }
 
+    /** Syncs the list of [folder]. Loading text ahead comes last, and a failure there does not undo the rest. */
     private fun syncFolderInternal(accountId: String, folder: Folder): SyncOutcome {
+        var done: SyncOutcome? = null
+        return try {
+            syncList(accountId, folder) { done = it }
+        } catch (error: MailException) {
+            done ?: throw error
+        }
+    }
+
+    private fun syncList(accountId: String, folder: Folder, onListed: (SyncOutcome) -> Unit): SyncOutcome {
         val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
         val password = secrets.getPassword(accountId) ?: throw MailException(MailErrorKind.Auth)
         return networkCall {
@@ -451,6 +462,7 @@ class MailRepository(
                 val replaced = storedValidity != null && storedValidity != 0L && info.uidValidity != 0L && storedValidity != info.uidValidity
                 if (replaced) {
                     // UIDs were reused for different messages: throw away this folder's server cache.
+                    db.removeMeta(unloadedKey(account.id, folder))
                     db.clearFolder(account.id, folder)
                     if (folder == Folder.Drafts) db.resetDraftLinks(account.id)
                 }
@@ -504,21 +516,8 @@ class MailRepository(
                 db.upsertHeaders(rows)
                 if (folder == Folder.Sent) db.deleteLocalSentCopies(account.id)
 
-                // Older mail that the user loaded is fetched when it is opened, not all of it ahead.
-                val offline = keep.takeLast(TRACKED_MESSAGES).toHashSet() + starredSet
-                val chosen = mutableListOf<Long>()
-                var planned = 0L
-                for ((uid, bytes) in db.withoutBody(account.id, folder)) {
-                    if (chosen.size >= PREFETCH_MAX_MESSAGES) break
-                    val size = if (bytes > 0) bytes else PREFETCH_MAX_BYTES
-                    if (uid !in wantedSet || uid !in offline || size > PREFETCH_MAX_BYTES || planned + size > PREFETCH_TOTAL_BYTES) continue
-                    chosen += uid
-                    planned += size
-                }
-                if (chosen.isNotEmpty()) storeBodies(account.id, folder, imap.fetchBodies(chosen))
-
                 if (db.account(account.id) == null) return@use SyncOutcome(0)
-                if (folder == Folder.Inbox) {
+                val outcome = if (folder == Folder.Inbox) {
                     // UIDs only go up, so new mail is above the highest one seen so far. Older mail
                     // that is loaded later is not new.
                     val highest = if (replaced) 0L else {
@@ -527,7 +526,7 @@ class MailRepository(
                     val top = maxOf(highest, keep.lastOrNull() ?: 0L)
                     val counts = baselineDone && !replaced
                     val seen = if (counts) db.meta(seenKey(account.id))?.toLongOrNull() ?: highest else top
-                    val outcome = if (!counts) SyncOutcome(0) else SyncOutcome(
+                    val found = if (!counts) SyncOutcome(0) else SyncOutcome(
                         newCount = db.unreadAbove(account.id, folder, highest),
                         unseenCount = db.unreadAbove(account.id, folder, minOf(seen, highest)),
                     )
@@ -536,12 +535,49 @@ class MailRepository(
                         db.setMeta(highestKey, top.toString())
                         db.setMeta(seenKey(account.id), seen.toString())
                     }
-                    outcome
+                    found
                 } else {
                     SyncOutcome(0)
                 }
+                onListed(outcome)
+                // Older mail that the user loaded is fetched when it is opened, not all of it ahead.
+                loadAhead(imap, account.id, folder, keep.takeLast(TRACKED_MESSAGES).toHashSet() + wantedSet.filter { it in starredSet })
+                outcome
             }
         }
+    }
+
+    private fun unloadedKey(accountId: String, folder: Folder): String = "unloaded_${accountId}_${folder.key}"
+
+    /**
+     * Loads the text of some recent mail in [wanted], so that it opens at once and without a connection. A
+     * message that the server cannot give is left out from then on, and loaded only when it is opened. When
+     * the connection breaks, the ones asked for together are next asked for one by one, to find the bad one.
+     */
+    private fun loadAhead(imap: ImapClient, accountId: String, folder: Folder, wanted: Set<Long>) {
+        val key = unloadedKey(accountId, folder)
+        val notes = LoadNotes.decode(db.meta(key).orEmpty())
+        val chosen = mutableListOf<Long>()
+        var planned = 0L
+        for ((uid, bytes) in db.withoutBody(accountId, folder)) {
+            if (chosen.size >= PREFETCH_MAX_MESSAGES) break
+            val size = if (bytes > 0) bytes else PREFETCH_MAX_BYTES
+            if (uid !in wanted || uid in notes.left || size > PREFETCH_MAX_BYTES || planned + size > PREFETCH_TOTAL_BYTES) continue
+            chosen += uid
+            planned += size
+        }
+        var now = notes
+        for (group in notes.groups(chosen, BODIES_PER_COMMAND)) {
+            val bodies = try {
+                imap.fetchBodies(group)
+            } catch (error: MailException) {
+                if (db.account(accountId) != null) db.setMeta(key, LoadNotes.encode(now.broke(group)))
+                throw error
+            }
+            storeBodies(accountId, folder, bodies)
+            now = now.loaded(group, bodies.map { it.uid }.toSet())
+        }
+        if (now != notes && db.account(accountId) != null) db.setMeta(key, LoadNotes.encode(now))
     }
 
     /**
@@ -552,7 +588,7 @@ class MailRepository(
      */
     private fun withoutOwnDrafts(imap: ImapClient, accountId: String, fetched: List<IncomingHeader>, listed: Set<Long>): List<IncomingHeader> {
         val drafts = db.localDrafts(accountId)
-        val waiting = pendingDraftDeletes(accountId).map { it.lowercase(Locale.ROOT) }.toSet()
+        val waiting = pendingDraftDeletes(accountId).map { it.messageId.lowercase(Locale.ROOT) }.toSet()
         val byUid = drafts.filter { it.serverUid != null }.associateBy { it.serverUid!! }
         val byMessageId = drafts.filter { it.messageId.isNotBlank() }.associateBy { it.messageId.lowercase(Locale.ROOT) }
         val own = mutableMapOf<String, MutableList<Long>>()
@@ -562,16 +598,16 @@ class MailRepository(
         for (row in fetched) {
             val messageId = row.messageId.takeIf { it.isNotBlank() }?.lowercase(Locale.ROOT)
             val same = messageId?.let { byMessageId[it] }
-            // Without a known UID, the Message-ID is all that links an upload to its draft.
-            // Another one that is just as Kiri uploads them is left from an upload that broke off.
-            val mine = byUid[row.uid] ?: same?.takeIf { row.ownCopy || (it.serverUid == null && row.uid !in listed) }
+            // One that is just as Kiri uploads them is left from an upload that broke off. The Message-ID
+            // alone says nothing: another app that changes the draft keeps it.
+            val mine = byUid[row.uid] ?: same?.takeIf { row.ownCopy }
             when {
                 mine != null -> {
                     own.getOrPut(mine.id) { mutableListOf() } += row.uid
                     hidden += row.uid
                 }
                 // About to be removed from the server. What another app wrote was listed before.
-                messageId != null && messageId in waiting && (row.ownCopy || row.uid !in listed) -> hidden += row.uid
+                messageId != null && messageId in waiting && row.ownCopy -> hidden += row.uid
                 else -> {
                     if (same != null) replaced += same.id
                     rows += row
@@ -600,7 +636,7 @@ class MailRepository(
     private fun incomingHeader(accountId: String, folder: Folder, header: FetchedHeader): IncomingHeader {
         // A header that cannot be read must not hold up the rest either.
         val parsed = runCatching { MimeParser.parseHeaders(header.headerBytes) }.getOrElse { MimeParser.parseHeaders(ByteArray(0)) }
-        val date = MimeParser.parseInternalDate(header.internalDate) ?: parsed.dateMillis ?: System.currentTimeMillis()
+        val date = MimeParser.messageDate(MimeParser.parseInternalDate(header.internalDate), parsed.dateMillis) ?: System.currentTimeMillis()
         return IncomingHeader(
             id = messageId(accountId, folder, header.uid),
             accountId = accountId,
@@ -946,8 +982,8 @@ class MailRepository(
             }
             val localDraftRecords = summaries.filter { it.uid == null && it.folder == Folder.Drafts }
                 .mapNotNull { db.localDraft(accountId, it.id) }
-            val draftKeys = localDraftRecords.map { it.messageId }.filter { it.isNotBlank() }.distinct()
-            if (draftKeys.isNotEmpty()) queueDraftDeletes(accountId, draftKeys)
+            val copies = localDraftRecords.map { serverCopy(it) }.filter { it.messageId.isNotBlank() }
+            queueDraftDeletes(accountId, copies)
             val local = summaries.filter { it.uid == null && it !in sentHere }
             val queued = local.filter { it.folder == Folder.Outbox }.map { it.id }
             val claimed = queued.filterTo(mutableSetOf()) { sending.add(it) }
@@ -959,8 +995,8 @@ class MailRepository(
                 sending.removeAll(claimed)
                 if (queued.isNotEmpty()) outboxChanged()
             }
-            if (draftKeys.isNotEmpty() && removeServerDrafts(accountId, draftKeys)) {
-                removePendingDraftDeletes(accountId, draftKeys)
+            if (copies.isNotEmpty() && removeServerDrafts(accountId, copies)) {
+                removePendingDraftDeletes(accountId, copies.map { it.messageId })
             }
             if (server.isEmpty() && sentHere.isEmpty()) return@withFolders emptyList()
             val account = db.account(accountId) ?: throw MailException(MailErrorKind.NotConfigured)
@@ -1100,12 +1136,12 @@ class MailRepository(
         saveDraft(accountId, draftId, seed)
         val stored = db.draftFiles(draftId).map { it.id }.toSet()
         if (seed.files.any { it.id !in stored }) throw MailException(MailErrorKind.FilesMissing)
-        val messageId = db.localDraft(accountId, draftId)?.messageId
+        val copy = db.localDraft(accountId, draftId)?.let { serverCopy(it) }
         // The move comes first: a removed server copy would otherwise look like a deleted draft.
         if (!db.moveLocalDraft(accountId, draftId, Folder.Drafts, Folder.Outbox, System.currentTimeMillis())) {
             throw MailException(MailErrorKind.Protocol)
         }
-        if (messageId != null) queueDraftDeletes(accountId, listOf(messageId))
+        if (copy != null) queueDraftDeletes(accountId, listOf(copy))
         outboxChanged()
     }
 
@@ -1324,7 +1360,7 @@ class MailRepository(
             if (draft != null) {
                 val to = Addresses.parseUserList(draft.seed.to).orEmpty()
                 val cc = Addresses.parseUserList(draft.seed.cc).orEmpty()
-                queueDraftDeletes(accountId, listOf(draft.messageId))
+                queueDraftDeletes(accountId, listOf(serverCopy(draft)))
                 db.finishSend(
                     LocalSent(
                         accountId = accountId,
@@ -1371,8 +1407,7 @@ class MailRepository(
      * network; [flushDraftDeletes] or the next sync removes the server copy.
      */
     suspend fun deleteDraft(accountId: String, id: String) = withContext(Dispatchers.IO) {
-        val key = db.localDraft(accountId, id)?.messageId?.takeIf { it.isNotBlank() }
-        if (key != null) queueDraftDeletes(accountId, listOf(key))
+        db.localDraft(accountId, id)?.let { queueDraftDeletes(accountId, listOf(serverCopy(it))) }
         db.deleteLocalDraft(accountId, id)
     }
 
@@ -1465,10 +1500,9 @@ class MailRepository(
                 if (uid == null) return@use null
                 // Noted first: if the rest fails, the new copy must still be known as Kiri's own.
                 db.setDraftUploaded(accountId, draftId, draft.dateMillis, uid)
-                // Only the copy that Kiri uploaded before is replaced. One with another number was
-                // written by another mail app. When the number is not known, listed drafts are not Kiri's.
-                val listed = db.listedDraftUids(accountId, draft.messageId)
-                val old = existing.filter { it != uid && (it in leftovers || if (draft.serverUid != null) it == draft.serverUid else it !in listed) }
+                // Only copies that Kiri uploaded are replaced. Any other was written by another mail app,
+                // and may be newer than what this phone has.
+                val old = existing.filter { it != uid && (it in leftovers || it == draft.serverUid) }
                 if (old.isNotEmpty()) imap.deletePermanently(old)
                 uid
             }
@@ -1491,36 +1525,41 @@ class MailRepository(
 
     private fun draftDeletesKey(accountId: String): String = "draft_deletes_$accountId"
 
-    private fun pendingDraftDeletes(accountId: String): List<String> = synchronized(draftQueueLock) {
+    /** The copy of a draft on the server: its Message-ID, and its number there when that is known. */
+    private data class ServerCopy(val messageId: String, val uid: Long?)
+
+    private fun serverCopy(draft: LocalDraftRecord) = ServerCopy(draft.messageId, draft.serverUid)
+
+    private fun pendingDraftDeletes(accountId: String): List<ServerCopy> = synchronized(draftQueueLock) {
         readPendingDraftDeletes(accountId)
     }
 
-    private fun readPendingDraftDeletes(accountId: String): List<String> =
-        db.meta(draftDeletesKey(accountId)).orEmpty().split('\n')
-            .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    private fun readPendingDraftDeletes(accountId: String): List<ServerCopy> =
+        db.meta(draftDeletesKey(accountId)).orEmpty().split('\n').filter { it.isNotBlank() }
+            .map { line -> ServerCopy(line.substringBefore('\t').trim(), line.substringAfter('\t', "").trim().toLongOrNull()) }
 
-    private fun queueDraftDeletes(accountId: String, keys: List<String>) {
-        val clean = keys.filter { it.isNotBlank() }
-        if (clean.isEmpty()) return
-        synchronized(draftQueueLock) {
-            val all = (readPendingDraftDeletes(accountId) + clean).distinct()
-            db.setMeta(draftDeletesKey(accountId), all.joinToString("\n"))
-        }
+    private fun writePendingDraftDeletes(accountId: String, copies: List<ServerCopy>) {
+        if (copies.isEmpty()) db.removeMeta(draftDeletesKey(accountId))
+        else db.setMeta(draftDeletesKey(accountId), copies.joinToString("\n") { "${it.messageId}\t${it.uid ?: ""}" })
     }
 
-    private fun removePendingDraftDeletes(accountId: String, done: List<String>) {
-        synchronized(draftQueueLock) {
-            val remaining = readPendingDraftDeletes(accountId).filterNot { it in done }
-            if (remaining.isEmpty()) db.removeMeta(draftDeletesKey(accountId))
-            else db.setMeta(draftDeletesKey(accountId), remaining.joinToString("\n"))
-        }
+    private fun queueDraftDeletes(accountId: String, copies: List<ServerCopy>) {
+        val clean = copies.filter { it.messageId.isNotBlank() }
+        if (clean.isEmpty()) return
+        synchronized(draftQueueLock) { writePendingDraftDeletes(accountId, (readPendingDraftDeletes(accountId) + clean).distinct()) }
+    }
+
+    private fun removePendingDraftDeletes(accountId: String, messageIds: List<String>) = synchronized(draftQueueLock) {
+        val before = readPendingDraftDeletes(accountId)
+        if (before.isNotEmpty()) writePendingDraftDeletes(accountId, before.filterNot { it.messageId in messageIds })
     }
 
     /**
-     * Deletes server draft copies by Message-ID. Returns false when
+     * Deletes the server copies of drafts, but not a version that another mail app wrote, which has the same
+     * Message-ID and may never have been seen on this phone. Returns false when
      * offline or failed so the queue keeps the entry for a later retry.
      */
-    private fun removeServerDrafts(accountId: String, keys: List<String>): Boolean {
+    private fun removeServerDrafts(accountId: String, copies: List<ServerCopy>): Boolean {
         val account = db.account(accountId) ?: return true
         val password = secrets.getPassword(accountId) ?: return false
         return try {
@@ -1530,10 +1569,11 @@ class MailRepository(
                     val path = paths[Folder.Drafts.key]
                     if (path.isNullOrBlank()) return@use true
                     if (imap.selectOrNull(path) == null) return@use false
-                    for (key in keys) {
-                        // A version that another mail app wrote is in the list as a draft of its own.
-                        val others = db.listedDraftUids(accountId, key)
-                        imap.deletePermanently(imap.searchHeader("Message-ID", key).filter { it !in others })
+                    for ((messageId, all) in copies.groupBy { it.messageId }) {
+                        val uids = imap.searchHeader("Message-ID", messageId)
+                        if (uids.isEmpty()) continue
+                        val uploaded = imap.fetchHeaders(uids).filter { MimeParser.parseHeaders(it.headerBytes).ownCopy }.map { it.uid }
+                        imap.deletePermanently(uids.filter { uid -> uid in uploaded || all.any { it.uid == uid } })
                     }
                     true
                 }
@@ -1549,7 +1589,7 @@ class MailRepository(
         val pending = pendingDraftDeletes(accountId)
         if (pending.isEmpty()) return
         if (removeServerDrafts(accountId, pending)) {
-            removePendingDraftDeletes(accountId, pending)
+            removePendingDraftDeletes(accountId, pending.map { it.messageId })
         }
     }
 

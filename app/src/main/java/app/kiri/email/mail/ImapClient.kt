@@ -29,6 +29,9 @@ enum class MailFlag(val wire: String) {
     Starred("\\Flagged"),
 }
 
+/** How many whole messages [ImapClient.fetchBodies] asks for with one command. */
+const val BODIES_PER_COMMAND = 5
+
 /**
  * The selected mailbox's state. [highestModSeq] is the number of its newest change, or null when the
  * server does not count changes.
@@ -235,8 +238,14 @@ class ImapClient(
     fun fetchBodies(uids: List<Long>): List<FetchedBody> {
         if (uids.isEmpty()) return emptyList()
         val out = mutableListOf<FetchedBody>()
-        for (chunk in uids.chunked(5)) {
-            val response = command("UID FETCH ${chunk.joinToString(",")} (UID BODY.PEEK[])")
+        for (chunk in uids.chunked(BODIES_PER_COMMAND)) {
+            val response = try {
+                command("UID FETCH ${chunk.joinToString(",")} (UID BODY.PEEK[])")
+            } catch (_: RefusedException) {
+                // One message that the server cannot give must not take the others with it.
+                if (chunk.size > 1) for (uid in chunk) out += fetchBodies(listOf(uid))
+                continue
+            }
             for (line in response.untagged) {
                 if (!line.text.contains("FETCH", ignoreCase = true)) continue
                 val uid = ImapWire.parseFetchMeta(line.text)?.uid ?: continue
@@ -472,8 +481,8 @@ class ImapClient(
         val response = readResponse(tag)
         return when (response.status.uppercase()) {
             "OK" -> response
-            "NO" -> throw MailException(if (noIsAuth) MailErrorKind.Auth else MailErrorKind.Protocol)
-            else -> throw MailException(MailErrorKind.Protocol)
+            "NO" -> throw RefusedException(if (noIsAuth) MailErrorKind.Auth else MailErrorKind.Protocol)
+            else -> throw RefusedException(MailErrorKind.Protocol)
         }
     }
 

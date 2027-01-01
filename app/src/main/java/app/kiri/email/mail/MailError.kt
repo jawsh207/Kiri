@@ -59,7 +59,10 @@ enum class MailErrorKind {
     MessageGone,
 }
 
-class MailException(val kind: MailErrorKind) : Exception(kind.name)
+open class MailException(val kind: MailErrorKind) : Exception(kind.name)
+
+/** The server answered, and the answer was no. The connection is still good for the next command. */
+class RefusedException(kind: MailErrorKind) : MailException(kind)
 
 /** Turns a failure into a short, plain message. Raw server replies and addresses are left out. */
 @StringRes

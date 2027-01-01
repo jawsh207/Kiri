@@ -4,6 +4,22 @@ All notable changes to Kiri are listed here. Releases use the version from `vers
 
 ## Unreleased
 
+New:
+
+- Kiri is offered for email links, and for sharing text and files from other apps.
+- A long press on a link shows where it goes. A link that names another address than the one it opens is
+  shown before it opens.
+- Pinch a message to zoom.
+- **Attach files** to a message with the paper clip: up to 20 files with 18 MB in total. They are kept
+  encrypted on the phone until the message is sent.
+- **Forward**, with the files of the message. It is not sent while files are still missing, and it
+  carries on after a lock or a failed download.
+- **Load older mail** at the end of a folder, up to 2,000 messages.
+- Messages over 8 MB open with the start of their text. Their files can be saved one by one and
+  forwarded, without loading the whole message.
+- A separate user name, for mail servers that do not use the email address to sign in.
+- The form says at once that Outlook, Hotmail, Live and MSN mailboxes cannot be added yet.
+
 Fixes:
 
 - A message is no longer sent again by itself when the mail server is slow to confirm it or the
@@ -17,6 +33,11 @@ Fixes:
 - A sent message is noted as sent as soon as the server has it.
 - Web and email addresses in plain-text mail can be tapped.
 - Signing out, updating a password and locking no longer wait for a slow server.
+- A draft that you changed on another device is never deleted by this phone, also when an upload broke off,
+  or when you send or delete the draft here.
+- One message that the mail server cannot give no longer stops notifications and loading ahead.
+- Mail that was moved from another provider shows the date it was written, not the day it was moved. Mail
+  that is already on the phone keeps the date it has.
 - A mail made to be slow to read can no longer stop the Inbox from syncing, and one that Kiri cannot read
   no longer holds up its folder.
 - Forwarding takes along the pictures that a message shows in its text. They can also be saved.
@@ -58,18 +79,6 @@ Faster and lighter:
 - While you write, the server's copy of a draft is updated less often.
 - Mail that is no longer among the newest leaves the phone, unless it is starred.
 - New installs open their database faster. An existing one keeps its slower kind of key.
-
-New:
-
-- **Attach files** to a message with the paper clip: up to 20 files with 18 MB in total. They are kept
-  encrypted on the phone until the message is sent.
-- **Forward**, with the files of the message. It is not sent while files are still missing, and it
-  carries on after a lock or a failed download.
-- **Load older mail** at the end of a folder, up to 2,000 messages.
-- Messages over 8 MB open with the start of their text. Their files can be saved one by one and
-  forwarded, without loading the whole message.
-- A separate user name, for mail servers that do not use the email address to sign in.
-- The form says at once that Outlook, Hotmail, Live and MSN mailboxes cannot be added yet.
 
 ## 0.1.0
 

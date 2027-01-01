@@ -149,7 +149,8 @@ The app id is `app.kiri.email` and the app name is `Kiri`. Change them in
 version code and name; `CHANGELOG.md` holds the release notes.
 
 Each build also starts an Android 16 emulator (`.github/emulator-test.sh`), which tests the encrypted
-database with an update from 0.1.0 and opens the shrunk release build.
+database with an update from 0.1.0, syncs at random with a small mail server to check that nothing gets lost, and
+opens the shrunk release build.
 
 GitHub Actions (`.github/workflows/build.yml`) runs the unit tests and builds a dev APK on
 pushes and pull requests. A tag such as `v0.1.0` builds a signed release APK and attaches it to

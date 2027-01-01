@@ -59,6 +59,7 @@ import app.kiri.email.background.MailNotifier
 import app.kiri.email.data.ComposeSeed
 import app.kiri.email.data.FilePick
 import app.kiri.email.data.Folder
+import app.kiri.email.data.IncomingMails
 import app.kiri.email.data.PickedFiles
 import app.kiri.email.mail.HtmlSanitizer
 import app.kiri.email.mail.Mailto
@@ -252,6 +253,16 @@ private fun SignedInApp(viewModel: KiriViewModel, accountId: String?, onPickFile
         goHome()
         viewModel.openFromNotification(tap)
         NotificationTaps.consume(tap)
+    }
+    val incoming by IncomingMails.next.collectAsStateWithLifecycle()
+    LaunchedEffect(incoming) {
+        val mail = incoming ?: return@LaunchedEffect
+        IncomingMails.consume(mail)
+        // What the user was writing stays in Drafts.
+        viewModel.saveOpenDraft()
+        goHome()
+        open(Screen.Compose(mail.seed))
+        if (mail.uris.isNotEmpty()) viewModel.addPickedFiles(viewModel.composeUiState(mail.seed), mail.uris)
     }
     val pickedFiles by PickedFiles.next.collectAsStateWithLifecycle()
     LaunchedEffect(pickedFiles) {

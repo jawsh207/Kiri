@@ -488,4 +488,13 @@ class ImapClientTest {
             assertTrue(server.commands.any { "(\\Seen) \"15-Jun-2025 15:06:40 +0000\" {1}" in it })
         }
     }
+
+    @Test
+    fun oneMessageTheServerCannotGiveDoesNotStopTheOthers() {
+        FakeImapServer().use { server ->
+            for (uid in 1L..7) server.addMessage(uid, "Subject: x\r\n\r\nhi\r\n")
+            server.badBody = 3
+            withClient(server) { assertEquals(listOf(1L, 2L, 4L, 5L, 6L, 7L), it.fetchBodies((1L..7).toList()).map { body -> body.uid }) }
+        }
+    }
 }

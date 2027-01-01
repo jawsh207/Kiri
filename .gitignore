@@ -13,5 +13,6 @@ captures/
 # Never commit signing keys or real account details
 *.jks
 *.keystore
+*.p12
 keystore.properties
 .reference/
