@@ -165,7 +165,8 @@ Drafts are uploaded after a sync and apart from it, with a lock of their own, be
 take minutes. A failed upload of a draft with files waits 15 minutes and then longer, up to 4 hours. One that the
 server refused waits a day, or until the draft changes, and the Drafts list says that it is only on this
 phone. The upload has an `X-Kiri-Copy` header that repeats its date, so Kiri knows its own copies from what
-another mail app saved. Sent mail does not have this header. A draft that is open in Compose is never removed
+another mail app saved. Only copies with this mark, or with the number Kiri got for its own upload, are ever
+replaced or deleted. Sent mail does not have this header. A draft that is open in Compose is never removed
 by a sync.
 
 The copy for the server's Sent folder is made after sending, from the message kept on the phone, with the same
@@ -177,6 +178,12 @@ Android stops Kiri before the answer, the next start marks the message as not co
 it again. The note holds only random ids and a time. A write to a mail server that does not move for a minute is
 stopped (`mail/Net.kt`); time in which Android had frozen Kiri does not count. Leaving Kiri starts the Outbox job, which keeps a
 send that is under way running.
+
+The text of recent mail is loaded last in a sync, after the list and the count of new mail are saved. A message that
+the server cannot give, or that breaks the connection, is found and left out, and loaded only when it is opened.
+
+Email links and shared files from other apps come in through `ShareActivity`, which hands them to the one Kiri that
+runs. They only fill in the compose screen. Files are taken as content addresses only, never as paths.
 
 Background sync is a single periodic WorkManager job named `kiri-inbox-sync`, about every
 15 minutes, with a network rule (any connection, or unmetered only). WorkManager uses Android's
@@ -213,6 +220,9 @@ read gets a note as its text, so it does not end the sync of its folder.
 
 Pictures that a message shows in its text come last in its list of files, folded into one row. A forward takes
 them along.
+
+A link whose text names another address than the one it opens is shown before it opens (`mail/LinkCheck.kt`).
+A long press shows the address of any link.
 
 HTML is cleaned to remove trackers. Scripts, frames, objects, forms, SVG, canvas, every event
 attribute, unsafe links, CSS `@import`, tracker hosts and tracking pixels (1x1 or hidden) are

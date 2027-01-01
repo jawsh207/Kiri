@@ -7,6 +7,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import app.kiri.email.data.Folder
+import app.kiri.email.data.IncomingMail
+import app.kiri.email.data.IncomingMails
 import app.kiri.email.ui.KiriApp
 import app.kiri.email.ui.NotificationTap
 import app.kiri.email.ui.NotificationTaps
@@ -25,7 +27,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Only a fresh launch from a notification opens its account. A rotation must not
         // replay the old intent and throw away the screen the user is on.
-        if (savedInstanceState == null) openFromNotification(intent)
+        val isOld = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState == null && !isOld) receive(intent)
         setContent {
             KiriTheme {
                 KiriApp()
@@ -37,7 +40,12 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        receive(intent)
+    }
+
+    private fun receive(intent: Intent?) {
         openFromNotification(intent)
+        intent?.let { IncomingMail.from(it) }?.let { IncomingMails.add(it) }
     }
 
     private fun openFromNotification(intent: Intent?) {

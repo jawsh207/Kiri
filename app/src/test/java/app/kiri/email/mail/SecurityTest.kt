@@ -571,6 +571,23 @@ class ReplyAndPresetsTest {
     }
 
     @Test
+    fun aLinkThatNamesAnotherAddressIsFound() {
+        fun shown(text: String, href: String, tapped: String = href) = LinkCheck.otherAddressShown("<p><a href=\"$href\">$text</a></p>", tapped)
+        assertEquals("https://bank.example/login", shown("https://bank.example/login", "https://evil.example/x"))
+        assertEquals("www.bank.com", shown("<b>www.bank.com</b>", "https://bank.com.evil.example/"))
+        assertEquals("paypal.com", shown("paypal.com", "https://evil.example", "https://evil.example/"))
+        assertEquals("http://b\u00e4nk.example", shown("http://b\u00e4nk.example", "https://bank.example/"))
+        assertEquals(null, shown("www.bank.com", "https://login.bank.com/a?b=c"))
+        assertEquals(null, shown("Click here", "https://evil.example/"))
+        assertEquals(null, shown("node.js", "https://nodejs.example/"))
+        assertEquals(null, shown("me@bank.com", "https://evil.example/"))
+        assertEquals(null, LinkCheck.otherAddressShown("<a href=\"mailto:a@b.co\">bank.com</a>", "mailto:a@b.co"))
+        // Another link of the message says nothing about the one that was tapped.
+        val two = "<a href=\"https://a.example/1\">https://bank.example</a> <a href=\"https://a.example/2\">More</a>"
+        assertEquals(null, LinkCheck.otherAddressShown(two, "https://a.example/2"))
+    }
+
+    @Test
     fun aLongForwardIsKeptBesideTheTextField() {
         val base = message(app.kiri.email.data.Folder.Inbox, "Ann", "ann@example.com", "me@example.com", "")
         val seed = Reply.forward(base.copy(bodyText = "word ".repeat(5_000)), withFiles = true)

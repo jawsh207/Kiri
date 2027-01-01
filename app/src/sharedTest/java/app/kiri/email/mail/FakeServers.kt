@@ -24,7 +24,8 @@ import javax.net.ssl.TrustManagerFactory
 
 /**
  * Test certificates and TLS contexts. A throwaway PKCS12 file is made with keytool, once per
- * test run. The same file is the server's key and the client's only trusted root.
+ * test run. The same file is the server's key and the client's only trusted root. Android has no keytool,
+ * so for the tests on an emulator the file is made before they are built, and lies in their resources.
  */
 object TestTls {
     private const val STORE_PASS = "changeit"
@@ -36,6 +37,12 @@ object TestTls {
 
     private fun makeStore(cn: String, san: String): File {
         val file = File.createTempFile("kiri-tls-", ".p12")
+        val made = TestTls::class.java.getResourceAsStream("/kiri-test-$cn.p12")
+        if (made != null) {
+            made.use { input -> file.outputStream().use { input.copyTo(it) } }
+            file.deleteOnExit()
+            return file
+        }
         file.delete()
         file.deleteOnExit()
         val keytool = File(System.getProperty("java.home"), "bin/keytool").absolutePath
@@ -230,6 +237,10 @@ class FakeImapServer(
 
     /** Answers an upload with NO after it has the whole message, as a full mailbox does. */
     @Volatile var refuseAppend: Boolean = false
+
+    /** A message whose text the server cannot give. With [badBodyEndsConnection] it even hangs up. */
+    @Volatile var badBody: Long = -1
+    @Volatile var badBodyEndsConnection: Boolean = false
 
     /** Takes an uploaded message and never answers. */
     @Volatile var hangOnAppend: Boolean = false
@@ -465,6 +476,11 @@ class FakeImapServer(
         val headersOnly = commandLine.contains("HEADER.FIELDS", ignoreCase = true)
         val limit = Regex("BODY\\.PEEK\\[]<0\\.(\\d+)>").find(commandLine)?.groupValues?.get(1)?.toInt()
         if (hangOnBodies && commandLine.contains("BODY.PEEK[]")) Thread.sleep(60_000)
+        if (commandLine.contains("BODY.PEEK[]") && badBody in wanted) {
+            if (badBodyEndsConnection) throw SocketException("The server broke off")
+            wire.write("$tag NO Some messages could not be fetched\r\n")
+            return
+        }
         if (headersOnly) flagUpdate?.let { wire.write("$it\r\n") }
         val since = Regex("CHANGEDSINCE (\\d+)").find(commandLine)?.groupValues?.get(1)?.toLong()
         var seq = 0

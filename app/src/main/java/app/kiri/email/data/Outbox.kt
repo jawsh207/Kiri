@@ -91,3 +91,31 @@ object DraftRules {
         parts[0] to DraftWait(date, tries, until, parts[4] == "true")
     }.toMap()
 }
+
+/**
+ * Which messages of a folder could not be loaded ahead. [doubtful] ones were asked for when the connection
+ * broke, and [left] ones are not asked for again until the user opens them.
+ */
+data class LoadNotes(val doubtful: Set<Long> = emptySet(), val left: Set<Long> = emptySet()) {
+    /** Splits [uids] into groups for one command each. A doubtful one goes alone, after the others. */
+    fun groups(uids: List<Long>, size: Int): List<List<Long>> =
+        uids.filter { it !in doubtful }.chunked(size) + uids.filter { it in doubtful }.map { listOf(it) }
+
+    /** The connection broke while [group] was loaded. */
+    fun broke(group: List<Long>): LoadNotes =
+        if (group.size == 1) copy(doubtful = doubtful - group.toSet(), left = left + group) else copy(doubtful = doubtful + group)
+
+    /** The server answered for [group]. What is not in [got] it cannot give. */
+    fun loaded(group: List<Long>, got: Set<Long>): LoadNotes = copy(doubtful = doubtful - group.toSet(), left = left + (group - got))
+
+    companion object {
+        private const val MAX_NOTES = 300
+
+        fun encode(notes: LoadNotes): String = listOf(notes.doubtful, notes.left).joinToString("|") { set -> set.sorted().takeLast(MAX_NOTES).joinToString(",") }
+
+        fun decode(text: String): LoadNotes {
+            val parts = text.split('|').map { part -> part.split(',').mapNotNull { it.toLongOrNull() }.toSet() }
+            return LoadNotes(parts.getOrElse(0) { emptySet() }, parts.getOrElse(1) { emptySet() })
+        }
+    }
+}

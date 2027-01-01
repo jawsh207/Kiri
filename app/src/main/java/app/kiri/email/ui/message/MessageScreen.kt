@@ -47,10 +47,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,6 +75,7 @@ import app.kiri.email.data.FullMessage
 import app.kiri.email.data.MailRepository
 import app.kiri.email.data.OutboxStatus
 import app.kiri.email.mail.Addresses
+import app.kiri.email.mail.LinkCheck
 import app.kiri.email.mail.MailException
 import app.kiri.email.mail.MailFlag
 import app.kiri.email.mail.TextLinks
@@ -86,6 +88,8 @@ import app.kiri.email.ui.components.DeleteForeverDialog
 import app.kiri.email.ui.components.EmptyState
 import app.kiri.email.ui.components.ErrorBanner
 import app.kiri.email.ui.components.InitialAvatar
+import app.kiri.email.ui.components.LinkDialog
+import app.kiri.email.ui.components.LinkQuestion
 import app.kiri.email.ui.components.ListRow
 import app.kiri.email.ui.components.MailHtmlView
 import app.kiri.email.ui.components.MoveTargetDialog
@@ -96,6 +100,7 @@ import app.kiri.email.ui.components.segmentShape
 import app.kiri.email.ui.fullTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private sealed interface LoadState {
@@ -287,6 +292,18 @@ private fun MessageContent(
     // A very long text holds up the screen while it is laid out, so all of it is only shown on request.
     var showAll by remember(summary.id) { mutableStateOf(false) }
     val shownText = remember(message.bodyText, showAll) { if (showAll) message.bodyText else startOfText(message.bodyText) }
+    val scope = rememberCoroutineScope()
+    var linkQuestion by remember(summary.id) { mutableStateOf<LinkQuestion?>(null) }
+    linkQuestion?.let { question ->
+        LinkDialog(
+            question = question,
+            onDismiss = { linkQuestion = null },
+            onOpen = {
+                linkQuestion = null
+                onOpenLink(question.url)
+            },
+        )
+    }
     // The WebView could not draw this message, so its text is shown instead.
     var plainOnly by remember(summary.id) { mutableStateOf(false) }
     val imageUrls = remember(message.remoteImages) { message.remoteImages.map { it.url }.toSet() }
@@ -370,7 +387,14 @@ private fun MessageContent(
                             html = message.bodyHtml,
                             imagesAllowed = imagesRequested,
                             imageUrls = imageUrls,
-                            onOpenLink = onOpenLink,
+                            onOpenLink = { url ->
+                                scope.launch {
+                                    // Most phishing mail names one address and opens another.
+                                    val shown = withContext(Dispatchers.Default) { LinkCheck.otherAddressShown(message.bodyHtml, url) }
+                                    if (shown == null) onOpenLink(url) else linkQuestion = LinkQuestion(url, shown)
+                                }
+                            },
+                            onHoldLink = { linkQuestion = LinkQuestion(it) },
                             onFailed = { plainOnly = true },
                         )
                         Spacer(Modifier.height(14.dp))

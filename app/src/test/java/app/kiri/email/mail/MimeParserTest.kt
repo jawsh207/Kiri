@@ -365,4 +365,47 @@ class MimeParserTest {
         assertEquals(null, MimeParser.attachmentBytes(raw, 2))
         assertEquals(files, Attachments.decode(Attachments.encode(files)))
     }
+
+    @Test
+    fun mailThatWasMovedKeepsTheDateItWasWritten() {
+        val day = 24L * 60 * 60 * 1000
+        val received = 1_750_000_000_000
+        assertEquals(received, MimeParser.messageDate(received, received - 2 * day))
+        assertEquals(received - 400 * day, MimeParser.messageDate(received, received - 400 * day))
+        // A sender cannot put a message on top of the list, or write a date that makes no sense.
+        assertEquals(received, MimeParser.messageDate(received, received + 90 * day))
+        assertEquals(received, MimeParser.messageDate(received, 0))
+        assertEquals(5L, MimeParser.messageDate(null, 5))
+        assertEquals(null, MimeParser.messageDate(null, null))
+    }
+
+    /** Damaged mail must never end in an error. The same start gives the same mail, so a failure can be repeated. */
+    @Test
+    fun damagedMailIsStillRead() {
+        val whole = "From: =?utf-8?q?J=C3=B6rg?= <a@b.co>\r\nTo: \"X, Y\" <c@d.co>, g: e@f.co;\r\nSubject: =?iso-8859-1?B?SGk=?=\r\n" +
+            "Date: Mon, 16 Jun 2025 10:00:00 +0000\r\nMessage-ID: <x@y>\r\nReferences: <a@b> <c@d>\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n" +
+            "--b\r\nContent-Type: multipart/alternative; boundary=c\r\n\r\n--c\r\nContent-Type: text/plain; charset=utf-8; format=flowed; delsp=yes\r\n" +
+            "Content-Transfer-Encoding: quoted-printable\r\n\r\nHi =C3=A9 \r\n> q =\r\nx\r\n--c\r\nContent-Type: text/html\r\n\r\n" +
+            "<style>a{width:1px;b:url('https://a.b/c.png')}</style><p style=\"height:0\">x<img src=cid:p width=1><a href='https://a.b'>l</a></p>\r\n--c--\r\n" +
+            "--b\r\nContent-Type: image/png; name*0*=utf-8''a%20; name*1=b.png\r\nContent-ID: <p>\r\nContent-Transfer-Encoding: base64\r\n\r\nAQID\r\n--b--\r\n"
+        val pieces = listOf("\r\n", "--b", "--c--", "=?", "?=", "\"", "<", ">", "(", ")", ";", "=", "\u0000", "%", "*", "url(", "<div>", "&#x110000;", "charset=utf-16", "\r\n\r\n", "cid:", "base64", "=C3")
+        val random = java.util.Random(7)
+        repeat(6_000) { round ->
+            val text = StringBuilder(whole)
+            repeat(1 + random.nextInt(8)) {
+                val at = random.nextInt(text.length)
+                when (random.nextInt(4)) {
+                    0 -> text.insert(at, pieces[random.nextInt(pieces.size)].repeat(1 + random.nextInt(20)))
+                    1 -> text.delete(at, minOf(text.length - 1, at + random.nextInt(30)).coerceAtLeast(at))
+                    2 -> text.setCharAt(at, random.nextInt(256).toChar())
+                    else -> text.insert(at, text.substring(at, minOf(text.length, at + random.nextInt(200))))
+                }
+            }
+            val raw = text.toString().toByteArray(Charsets.ISO_8859_1)
+            val content = MimeParser.parse(raw).content
+            for (index in content.attachments.indices) assertTrue("File $index of mail $round is missing", MimeParser.attachmentBytes(raw, index) != null)
+            assertEquals("Files of mail $round", content.attachments, Attachments.decode(Attachments.encode(content.attachments)))
+            assertFalse("Mail $round", content.html.contains("<script", ignoreCase = true))
+        }
+    }
 }

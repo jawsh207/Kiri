@@ -135,6 +135,13 @@ jobs:
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           yes | "$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -1)" --licenses > /dev/null || true
+          # Certificates for the mail server inside the tests. Android cannot make them itself.
+          mkdir -p app/src/androidTest/resources
+          for name in localhost other.example; do
+            keytool -J-Dkeystore.pkcs12.legacy -genkeypair -alias server -keyalg RSA -keysize 2048 -validity 30 -noprompt \
+              -dname "CN=$name" -ext "SAN=dns:$name" -storetype PKCS12 -storepass changeit -keypass changeit \
+              -keystore "app/src/androidTest/resources/kiri-test-$name.p12"
+          done
           ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease --console=plain
 
       - name: Test on an emulator

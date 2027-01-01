@@ -1,8 +1,12 @@
 package app.kiri.email.ui.components
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color as AndroidColor
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
+import android.view.MotionEvent
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
@@ -16,8 +20,8 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -34,7 +38,7 @@ import javax.net.ssl.HttpsURLConnection
  * images. JavaScript, file access, cookies and storage are off. Every network request is
  * blocked; only https images on the message's image list load, and only after the user taps
  * Show remote images. Allowed images are fetched by the app with redirect, type and size
- * checks. Links go through [onOpenLink]. [onFailed] runs when the message keeps crashing the WebView, so
+ * checks. Links go through [onOpenLink], and [onHoldLink] runs on a long press. [onFailed] runs when the message keeps crashing the WebView, so
  * that it can be shown in another way.
  */
 @Composable
@@ -43,10 +47,12 @@ fun MailHtmlView(
     imagesAllowed: Boolean,
     imageUrls: Set<String>,
     onOpenLink: (String) -> Unit,
+    onHoldLink: (String) -> Unit,
     onFailed: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val latestOnOpenLink = rememberUpdatedState(onOpenLink)
+    val latestOnHoldLink = rememberUpdatedState(onHoldLink)
     val latestOnFailed = rememberUpdatedState(onFailed)
     // If the WebView renderer dies, make a fresh view instead of leaving a dead one on screen. Once:
     // Android can stop it to free memory, but a second time it is the message.
@@ -57,6 +63,7 @@ fun MailHtmlView(
             factory = { context ->
                 MailWebView(context).apply {
                     onLink = { url -> latestOnOpenLink.value(url) }
+                    onHold = { url -> latestOnHoldLink.value(url) }
                     onRendererGone = { if (generation == 0) generation++ else latestOnFailed.value() }
                 }
             },
@@ -71,6 +78,7 @@ fun MailHtmlView(
 
 private class MailWebView(context: Context) : WebView(context) {
     var onLink: (String) -> Unit = {}
+    var onHold: (String) -> Unit = {}
     var onRendererGone: () -> Unit = {}
 
     @Volatile
@@ -98,13 +106,27 @@ private class MailWebView(context: Context) : WebView(context) {
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
         settings.useWideViewPort = true
         settings.loadWithOverviewMode = false
-        settings.builtInZoomControls = false
+        // Pinching works, without buttons on the page.
+        settings.setSupportZoom(true)
+        settings.builtInZoomControls = true
         settings.displayZoomControls = false
         userAgent = settings.userAgentString.orEmpty()
         overScrollMode = View.OVER_SCROLL_NEVER
         isVerticalScrollBarEnabled = false
         isHorizontalScrollBarEnabled = false
         setBackgroundColor(AndroidColor.WHITE)
+        setOnLongClickListener {
+            val kind = hitTestResult.type
+            val isLink = kind == HitTestResult.SRC_ANCHOR_TYPE || kind == HitTestResult.SRC_IMAGE_ANCHOR_TYPE || kind == HitTestResult.EMAIL_TYPE
+            // For a picture with a link the quick answer is the picture, so the link is asked for.
+            if (isLink) requestFocusNodeHref(Handler(Looper.getMainLooper()) { answer ->
+                val url = answer.data.getString("url").orEmpty()
+                if (HtmlSanitizer.isSafeLink(url)) onHold(url)
+                true
+            }.obtainMessage())
+            // Anything else keeps its usual long press, which selects text.
+            isLink
+        }
         webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                 val req = request ?: return blockedImage()
@@ -138,6 +160,13 @@ private class MailWebView(context: Context) : WebView(context) {
                 return true
             }
         }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        // Two fingers zoom the message. The page around it would take them for scrolling.
+        if (event.pointerCount > 1) parent?.requestDisallowInterceptTouchEvent(true)
+        return super.onTouchEvent(event)
     }
 
     fun updateContent(html: String, allow: Boolean, urls: Set<String>) {
