@@ -2,7 +2,11 @@
 
 All notable changes to Kiri are listed here. Releases use the version from `version.txt`.
 
-## Unreleased
+## 0.2.0
+
+Attachments, forwarding and many fixes. Please update: in 0.1.0 one email made for it could stop the Inbox
+from syncing, and a draft that you changed on another device could be lost. Install it over 0.1.0, your mail
+and accounts stay.
 
 New:
 
