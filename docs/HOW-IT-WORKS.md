@@ -58,7 +58,7 @@ WebView (`MailHtmlView.kt`). Colours and Google Sans Flex are in
 | IMAP connection and wire helpers | `mail/ImapClient.kt`, `mail/ImapWire.kt` |
 | SMTP connection and message building | `mail/SmtpClient.kt` |
 | MIME reader, encoded words, addresses | `mail/Mime.kt`, `mail/Addresses.kt` |
-| HTML cleaning and link checks | `mail/Html.kt` |
+| HTML cleaning and link checks | `mail/Html.kt`, `mail/WebAddress.kt`, `mail/LinkCheck.kt` |
 | Reply, reply all, forward, links in plain text and `mailto:` links | `mail/Reply.kt` |
 | TLS sockets | `mail/Net.kt` |
 | Provider server suggestions | `mail/Presets.kt` |
@@ -223,6 +223,13 @@ them along.
 
 A link whose text names another address than the one it opens is shown before it opens (`mail/LinkCheck.kt`).
 A long press shows the address of any link.
+Marks around the address and invisible characters do not hide it. When more words follow, only an address
+with `https://` or `www.` counts, because names such as Booking.com look like one too.
+
+Every address in mail is read by `mail/WebAddress.kt` as a browser would read it, and then written out
+properly: spaces and other loose characters are escaped and names with accents get their DNS form. So the
+checks see the same address that opens later. Addresses with a `\` or a missing slash, and names that mean
+another site by newer rules (with `ß`), are not repaired and lose their link.
 
 HTML is cleaned to remove trackers. Scripts, frames, objects, forms, SVG, canvas, every event
 attribute, unsafe links, CSS `@import`, tracker hosts and tracking pixels (1x1 or hidden) are

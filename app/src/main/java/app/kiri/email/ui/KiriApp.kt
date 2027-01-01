@@ -283,8 +283,9 @@ private fun SignedInApp(viewModel: KiriViewModel, accountId: String?, onPickFile
                 if (seed != null) open(Screen.Compose(seed))
             }
             url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true) -> {
-                if (HtmlSanitizer.isSafeLink(url)) {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
+                val address = HtmlSanitizer.safeLink(url)
+                if (address != null) {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(address)).addCategory(Intent.CATEGORY_BROWSABLE)
                     try {
                         context.startActivity(intent)
                     } catch (_: Exception) {

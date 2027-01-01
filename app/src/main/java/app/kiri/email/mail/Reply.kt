@@ -138,9 +138,8 @@ object Mailto {
     private const val MAX_SUBJECT = 900
 
     fun parse(url: String): ComposeSeed? {
-        if (!HtmlSanitizer.isSafeLink(url) || !url.startsWith("mailto:", ignoreCase = true)) return null
         val uri = try {
-            URI(url.trim())
+            URI(WebAddress.mailto(url) ?: return null)
         } catch (_: Exception) {
             return null
         }
