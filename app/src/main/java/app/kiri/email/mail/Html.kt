@@ -29,7 +29,6 @@ object HtmlSanitizer {
     val PICTURE_TYPES = setOf("image/png", "image/jpeg", "image/gif", "image/webp")
     const val MAX_INPUT_CHARS = 2_000_000
     const val MAX_IMAGES = 100
-    const val MAX_IMAGE_URL_CHARS = 2048
 
     private const val REMOVED_TAGS =
         "script, iframe, frame, frameset, object, embed, applet, input, button, select, " +
@@ -47,6 +46,7 @@ object HtmlSanitizer {
     )
     private val DIMENSION = Regex("^([0-9]{1,20}(?:\\.[0-9]{0,20})?|\\.[0-9]{1,20})(px)?$", RegexOption.IGNORE_CASE)
     private val WHITESPACE = Regex("\\s+")
+    private val SLASHES = Regex("/{2,}")
     private val BLANK_LINES = Regex("\n{3,}")
     private val HIDDEN_STYLE = Regex("(?:^|;)(?:display:none|visibility:hidden)(?:;|!|\\z)")
     private val ZERO_OPACITY = Regex("(?:^|;)opacity:0(?:\\.0+)?(?:;|!|\\z)")
@@ -107,8 +107,8 @@ object HtmlSanitizer {
                 if (url != null) element.attr("background", url) else element.removeAttr("background")
             }
             if (element.hasAttr("href")) {
-                val href = element.attr("href").trim()
-                if (element.normalName().equals("a", ignoreCase = true) && isSafeLink(href)) {
+                val href = safeLink(element.attr("href"))
+                if (element.normalName().equals("a", ignoreCase = true) && href != null) {
                     element.attr("href", href)
                     element.attr("rel", "noopener noreferrer nofollow")
                 } else {
@@ -184,36 +184,24 @@ object HtmlSanitizer {
     /** True for a picture that Kiri itself put into the HTML. It needs no network. */
     fun isOwnPicture(url: String): Boolean = PICTURE_TYPES.any { url.startsWith("data:$it;base64,") }
 
-    /** True only for absolute http(s) links and mailto links without control characters. */
-    fun isSafeLink(raw: String): Boolean {
-        val uri = safeUri(raw, 2048) ?: return false
-        return when (uri.scheme?.lowercase()) {
-            "http", "https" -> !uri.host.isNullOrBlank()
-            "mailto" -> {
-                val addressPart = uri.schemeSpecificPart.substringBefore('?')
-                addressPart.isNotBlank() && addressPart.contains('@')
-            }
-            else -> false
-        }
-    }
+    /**
+     * The address that [raw] opens, written out properly, or null when it is not an absolute http(s) or
+     * `mailto:` link that can be opened safely.
+     */
+    fun safeLink(raw: String): String? = WebAddress.parse(raw)?.toString() ?: WebAddress.mailto(raw)
+
+    fun isSafeLink(raw: String): Boolean = safeLink(raw) != null
 
     /**
      * Canonical form of an allowed https image URL: lowercase host without a trailing dot,
      * no default :443 port, no fragment, and normalized dot segments. Returns null for unsafe URLs.
      */
     fun canonicalImageUrl(raw: String): String? {
-        val uri = safeUri(raw, MAX_IMAGE_URL_CHARS) ?: return null
-        if (!uri.scheme.equals("https", ignoreCase = true) || uri.isOpaque) return null
-        val host = uri.host?.lowercase()?.trimEnd('.')?.takeIf { it.isNotEmpty() } ?: return null
-        if (uri.userInfo != null) return null
-        val port = uri.port
-        if (port != -1 && (port < 1 || port > 65535)) return null
-        val normalized = uri.normalize()
-        val path = normalized.rawPath?.ifEmpty { "/" } ?: "/"
-        val query = normalized.rawQuery?.let { "?$it" } ?: ""
-        val portPart = if (port == -1 || port == 443) "" else ":$port"
-        val hostPart = if (host.contains(':') && !host.startsWith("[")) "[$host]" else host
-        return "https://$hostPart$portPart$path$query"
+        val address = WebAddress.parse(raw) ?: return null
+        if (address.scheme != "https" || address.userInfo != null) return null
+        val port = address.port?.takeIf { it != 443 }?.let { ":$it" } ?: ""
+        // The web view asks for a picture with this mark escaped, and then it has to be on the list like that.
+        return "https://" + address.host.trimEnd('.') + port + (address.path + address.query).replace("'", "%27")
     }
 
     /** True only for a GET to an allowed https image after the user taps Show remote images. */
@@ -230,10 +218,10 @@ object HtmlSanitizer {
 
     /** True for known tracker hosts and common tracking pixel paths. */
     fun isTrackerUrl(raw: String): Boolean {
-        val uri = safeUri(raw, MAX_IMAGE_URL_CHARS) ?: return false
-        val host = uri.host?.lowercase()?.trimEnd('.').orEmpty()
-        if (host.isNotEmpty() && TRACKER_HOSTS.any { host == it || host.endsWith(".$it") }) return true
-        val path = uri.path.orEmpty().lowercase()
+        val address = WebAddress.parse(raw) ?: return false
+        val host = address.host.trimEnd('.')
+        if (TRACKER_HOSTS.any { host == it || host.endsWith(".$it") }) return true
+        val path = runCatching { URI(address.path.replace(SLASHES, "/")).path }.getOrNull().orEmpty().lowercase()
         fun domainIs(domain: String): Boolean = host == domain || host.endsWith(".$domain")
         if (domainIs("facebook.com") && path.startsWith("/tr")) return true
         if (domainIs("sendgrid.net") && path.startsWith("/wf/open")) return true
@@ -244,17 +232,6 @@ object HtmlSanitizer {
             path.endsWith("/open.gif") || path.endsWith("/track.gif") || path.endsWith("/1x1.gif")
         ) return true
         return false
-    }
-
-    private fun safeUri(raw: String, maxChars: Int): URI? {
-        val url = raw.trim()
-        if (url.isEmpty() || url.length > maxChars) return null
-        if (url.any { it.code <= 0x20 || it.code == 0x7f || it == '\\' || it == '"' || it == '<' || it == '>' }) return null
-        return try {
-            URI(url)
-        } catch (_: Exception) {
-            null
-        }
     }
 
     private fun cleanCss(css: String, images: MutableList<RemoteImage>): String {

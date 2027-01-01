@@ -1,7 +1,7 @@
 package app.kiri.email.mail
 
 import java.net.IDN
-import java.net.URI
+import java.text.Normalizer
 import java.util.Locale
 import org.jsoup.Jsoup
 
@@ -22,24 +22,37 @@ object LinkCheck {
      * the message. A link to another part of the same site is fine.
      */
     fun otherAddressShown(html: String, url: String): String? {
-        val target = hostOf(url) ?: return null
-        val links = Jsoup.parse(html).select("a[href]").take(MAX_LINKS).filter { hostOf(it.attr("href")) == target }
+        val target = WebAddress.parse(url) ?: return null
+        val links = Jsoup.parse(html).select("a[href]").take(MAX_LINKS)
+            .mapNotNull { link -> WebAddress.parse(link.attr("href"))?.takeIf { it.host == target.host }?.let { link to it } }
         // The web view can write an address a little differently. Then every link to that site counts.
-        val tapped = links.filter { same(it.attr("href"), url) }.ifEmpty { links }
-        return tapped.firstNotNullOfOrNull { link ->
-            val shown = link.text().trim().take(MAX_TEXT_CHARS)
+        val tapped = links.filter { (_, address) -> same(address, target) }.ifEmpty { links }
+        return tapped.firstNotNullOfOrNull { (link, _) ->
+            val shown = visible(link.text()).take(MAX_TEXT_CHARS)
             val named = namedHost(shown)
-            shown.takeIf { named != null && !sameSite(named, target) }
+            shown.takeIf { named != null && !sameSite(named, target.host.trimEnd('.')) }
         }
     }
 
-    /** The host that [text] names, when the whole text is an address. */
+    /**
+     * The host that [text] names. Marks and brackets around the address do not count. With more words after
+     * it, only an address that is clearly one is taken: many names, like Booking.com, look like one too.
+     */
     private fun namedHost(text: String): String? {
-        val match = ADDRESS.find(text) ?: return null
+        val start = text.indexOfFirst { it.isLetterOrDigit() }
+        if (start < 0 || '@' in text.substring(0, start)) return null
+        val word = text.substring(start).takeWhile { !it.isWhitespace() }
+        val alone = text.substring(start + word.length).none { it.isLetterOrDigit() }
+        val match = ADDRESS.find(word.dropLastWhile { !it.isLetterOrDigit() }) ?: return null
         val host = ascii(match.groupValues[2]) ?: return null
-        val clear = match.groupValues[1].isNotEmpty() || host.startsWith("www.") || host.substringAfterLast('.') in USUAL_ENDINGS
-        return host.takeIf { clear }
+        val written = match.groupValues[1].isNotEmpty() || host.startsWith("www.")
+        return host.takeIf { written || (alone && host.substringAfterLast('.') in USUAL_ENDINGS) }
     }
+
+    /** What the reader sees of [text]: without invisible marks, and with every kind of dot as a dot. */
+    private fun visible(text: String): String =
+        Normalizer.normalize(text.filter { it.category != CharCategory.FORMAT && it.category != CharCategory.CONTROL }, Normalizer.Form.NFKC)
+            .replace('\u3002', '.').trim()
 
     private fun sameSite(one: String, other: String): Boolean {
         val a = one.removePrefix("www.")
@@ -47,14 +60,7 @@ object LinkCheck {
         return a == b || a.endsWith(".$b") || b.endsWith(".$a")
     }
 
-    private fun same(one: String, other: String): Boolean = one.trim().trimEnd('/').equals(other.trim().trimEnd('/'), ignoreCase = true)
-
-    private fun hostOf(url: String): String? {
-        if (!url.trim().startsWith("http", ignoreCase = true)) return null
-        val host = runCatching { URI(url.trim()).host }.getOrNull()
-            ?: url.substringAfter("://", "").takeWhile { it !in "/?#" }.substringAfterLast('@').substringBefore(':')
-        return ascii(host)
-    }
+    private fun same(one: WebAddress, other: WebAddress): Boolean = one.toString().trimEnd('/') == other.toString().trimEnd('/')
 
     private fun ascii(host: String): String? = runCatching { IDN.toASCII(host).lowercase(Locale.ROOT) }.getOrNull()?.ifEmpty { null }
 }

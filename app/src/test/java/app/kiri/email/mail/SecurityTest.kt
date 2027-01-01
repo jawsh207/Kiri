@@ -585,6 +585,69 @@ class ReplyAndPresetsTest {
         // Another link of the message says nothing about the one that was tapped.
         val two = "<a href=\"https://a.example/1\">https://bank.example</a> <a href=\"https://a.example/2\">More</a>"
         assertEquals(null, LinkCheck.otherAddressShown(two, "https://a.example/2"))
+        // Marks around the address, and ones that cannot be seen, do not hide it.
+        for (text in listOf("paypal.com.", "&lt;paypal.com&gt;", "\u202Apaypal.com\u202C", "pay\u200Bpal.com", "\u2192 paypal.com/login!", "paypal\u3002com", "\uFF50aypal.com")) {
+            assertNotNull(text, shown(text, "https://evil.example/x"))
+        }
+        assertEquals("https://paypal.com/login now", shown("https://paypal.com/login now", "https://evil.example/"))
+        assertEquals("paypal.com", shown("paypal.com", "https://evil.example/a b|c", "https://evil.example/a%20b%7Cc"))
+        assertEquals("paypal.com", shown("paypal.com", "https://paypal.com@evil.example/"))
+        // A name in a sentence is no address, and neither is one with an @.
+        assertEquals(null, shown("Booking.com has new offers", "https://click.example/"))
+        assertEquals(null, shown("@paypal.com", "https://evil.example/"))
+        assertEquals(null, shown("www.bank.com.", "https://bank.com./"))
+    }
+
+    @Test
+    fun addressesThatBrowsersAcceptKeepWorking() {
+        fun link(href: String) = org.jsoup.Jsoup.parse(HtmlSanitizer.sanitize("<a href=\"$href\">t</a>").html).select("a").attr("href")
+        assertEquals("https://shop.com/a%20b?x=a%7Cb&y=%7B1%7D", link("https://shop.com/a b?x=a|b&y={1}"))
+        assertEquals("https://shop.com/?d=50%25off&e=%20&f[]=%5E", link("https://shop.com/?d=50%off&e=%20&f[]=^"))
+        assertEquals("https://a_b.shop.com/caf%C3%A9/%F0%9F%98%80", link("https://a_b.shop.com/caf\u00e9/\uD83D\uDE00"))
+        assertEquals("https://xn--bcher-kva.de/#a%23b", link("https://B\u00fccher.de/#a#b"))
+        assertEquals("https://shop.com/long", link("https://shop.com/lo\n\tng"))
+        assertEquals("http://shop.com:81?q", link("HTTP://Shop.com:81?q"))
+        assertEquals("https://shop.com/?t=" + "a".repeat(9_000), link("https://shop.com/?t=" + "a".repeat(9_000)))
+        assertEquals("mailto:a@b.co?subject=Order%20%235", link("mailto:a@b.co?subject=Order #5"))
+        assertEquals("Order #5", Mailto.parse("mailto:a@b.co?subject=Order #5")?.subject)
+        // These hide where they go, or mean something else to the next app.
+        for (bad in listOf(
+            "https://evil.com\\@bank.com/", "https:evil.com", "https:/evil.com", "https:///evil.com", "https://ev%69l.com", "https://a b.com",
+            "https://stra\u00dfe.de", "https://a.com:99999/", "https://a@b@c.com/", "https://a..b/", "https://", "java\nscript:alert(1)",
+            "//a.com", "a.com", "https://a.com/\u0001", "https://a.com/?" + "a".repeat(20_000), "mailto:nobody",
+            "https://" + "a.".repeat(8_000), "https://" + "a".repeat(8_000) + "@b.com",
+        )) assertEquals(bad, "", link(bad))
+    }
+
+    @Test
+    fun picturesWithOddAddressesAreShown() {
+        fun picture(src: String) = HtmlSanitizer.sanitize("<img src=\"$src\">").images.singleOrNull()?.url
+        assertEquals("https://cdn.com/my%20pic.png", picture("https://cdn.com/my pic.png"))
+        // A picture service gets the address of the real picture inside its own.
+        assertEquals("https://cdn.com/w=600/https://shop.com/a.png", picture("https://cdn.com/w=600/https://shop.com/a.png"))
+        assertEquals("https://cdn.com/b%27c.png", picture("https://cdn.com/x/.././%2e%2E/b'c.png"))
+        // The web view writes the same address in its own way.
+        assertTrue(HtmlSanitizer.isAllowedImageRequest("GET", "https://cdn.com/caf%C3%A9.png", true, setOf(picture("https://cdn.com/caf\u00e9.png")!!)))
+        assertNull(picture("https://x.list-manage.com//track/open"))
+        assertNull(picture("https://www.facebook.com//tr?id=1"))
+        assertNull(picture("https://a.com/%70ixel.gif"))
+    }
+
+    @Test
+    fun writingOutAnAddressTwiceChangesNothing() {
+        val random = java.util.Random(7)
+        val parts = listOf("https://", "http://", "mailto:", "a.com", "b\u00fc.de", "/", "//", "..", ".", "?", "#", "%", "%2", "%2e", "%41", "@", ":", "80", "\\", " ", "|", "'", "\"", "<", "[", "]", "\uD83D", "\uDE00", "\u202e", "_", "-", "x", "\n", "&", "=")
+        repeat(40_000) {
+            val raw = (if (random.nextInt(4) > 0) "https://a.com" else "") + (0..random.nextInt(9)).joinToString("") { parts[random.nextInt(parts.size)] }
+            val link = HtmlSanitizer.safeLink(raw)
+            if (link != null) {
+                assertEquals(raw, link, HtmlSanitizer.safeLink(link))
+                assertTrue(link, link.all { it.code in 0x21..0x7e && it !in "\"<>\\" })
+                java.net.URI(link)
+            }
+            val picture = HtmlSanitizer.canonicalImageUrl(raw)
+            if (picture != null) assertEquals(raw, picture, HtmlSanitizer.canonicalImageUrl(picture))
+        }
     }
 
     @Test

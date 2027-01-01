@@ -32,6 +32,9 @@ Fixes:
 - Every new-mail notification alerts again, and it counts all new mail since Kiri was last open.
 - A sent message is noted as sent as soon as the server has it.
 - Web and email addresses in plain-text mail can be tapped.
+- Links and pictures whose address has a space, a `|`, an accent or an underscore in it, or is very long, work.
+  So do pictures that come through a service with the real address inside its own. Mail that is already on
+  the phone keeps what it has.
 - Signing out, updating a password and locking no longer wait for a slow server.
 - A draft that you changed on another device is never deleted by this phone, also when an upload broke off,
   or when you send or delete the draft here.
